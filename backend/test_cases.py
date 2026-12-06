@@ -297,6 +297,7 @@ def _clean_cases(db):
     rids = [r.id for r in db.query(main.PhotoReport).filter(
         main.PhotoReport.reporter_id.in_(ids or [-1]))]
     for model, col in ((main.CaseEvent, main.CaseEvent.case_id),
+                       (main.InternalNote, main.InternalNote.case_id),
                        (main.CaseFile, main.CaseFile.case_id),
                        (main.SupportConversation,
                         main.SupportConversation.case_id)):
@@ -316,6 +317,15 @@ def _clean_cases(db):
     db.query(main.SupportMessage).filter(
         main.SupportMessage.user_email.like("cases_%")).delete(
         synchronize_session=False)
+    db.query(main.ConnectNotification).filter(
+        main.ConnectNotification.user_email.like("cases_%")).delete(
+        synchronize_session=False)
+    aids = [a.id for a in db.query(main.ModerationAction).filter(
+        main.ModerationAction.subject_email.like("cases_%"))]
+    db.query(main.ModerationAppeal).filter(main.ModerationAppeal.action_id.in_(
+        aids or [-1])).delete(synchronize_session=False)
+    db.query(main.ModerationAction).filter(main.ModerationAction.id.in_(
+        aids or [-1])).delete(synchronize_session=False)
     db.query(main.PhotoReport).filter(main.PhotoReport.id.in_(
         rids or [-1])).delete(synchronize_session=False)
     db.query(main.VisitPhoto).filter(main.VisitPhoto.user_id.in_(
@@ -548,3 +558,562 @@ def test_the_app_reads_the_enabled_categories_in_order():
         db.get(main.ReportCategory, "legal").enabled = True
         db.commit()
         db.close()
+
+
+# ── the Moderation Centre: admin case routes ─────────────────────────────────
+
+ADMIN = "cases_admin@x.com"       # admin_role NULL: a Super Admin
+MOD = "cases_mod@x.com"
+AGENT = "cases_agent@x.com"
+RO = "cases_ro@x.com"
+REASON = "Your photo at Cliff Walk showed explicit content."
+
+
+@pytest.fixture
+def admins(world):
+    db = _db()
+    for email, role in ((ADMIN, None), (MOD, "moderator"),
+                        (AGENT, "support_agent"), (RO, "read_only")):
+        db.add(main.User(user_name=email.split("@")[0], email=email,
+                         password="x", role="Admin", status="Active",
+                         joined="2026-01-01", admin_role=role))
+    db.commit()
+    db.close()
+    return world
+
+
+def _ha(email=ADMIN):
+    return {"Authorization":
+            f"Bearer {main.create_session_token(email, amr='otp')}"}
+
+
+def _open_case(w, email=REPORTER, **body):
+    r = _report(w, email, **body)
+    assert r.status_code == 200, r.text
+    return _case(w, email)
+
+
+def _case_by_id(case_id):
+    db = _db()
+    try:
+        return db.get(main.PhotoReport, case_id)
+    finally:
+        db.close()
+
+
+def _conv(case_id, party):
+    db = _db()
+    try:
+        return db.query(main.SupportConversation).filter(
+            main.SupportConversation.case_id == case_id,
+            main.SupportConversation.party == party).first()
+    finally:
+        db.close()
+
+
+def _conv_ref(case_id, party):
+    conv = _conv(case_id, party)
+    return conv.ref if conv is not None else None
+
+
+def _events(case_id):
+    db = _db()
+    try:
+        return [(e.event, e.from_value, e.to_value, e.note, e.actor)
+                for e in db.query(main.CaseEvent)
+                .filter(main.CaseEvent.case_id == case_id)
+                .order_by(main.CaseEvent.id)]
+    finally:
+        db.close()
+
+
+def _app_messages(w, email, ref):
+    r = client.get(f"/api/app/support/conversations/{ref}/messages",
+                   headers=_h(w, email))
+    assert r.status_code == 200, r.text
+    return r.json()["messages"]
+
+
+def _cases(**params):
+    r = client.get("/api/admin/cases", params=params, headers=_ha())
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _refs(**params):
+    return {c["case_ref"] for c in _cases(**params)["cases"]}
+
+
+def _patch(case_id, who=ADMIN, **body):
+    return client.patch(f"/api/admin/cases/{case_id}", json=body,
+                        headers=_ha(who))
+
+
+def _photo_action(case_id, action, who=ADMIN, **body):
+    return client.post(f"/api/admin/cases/{case_id}/photo",
+                       json={"action": action, **body}, headers=_ha(who))
+
+
+def _account_action(case_id, who=ADMIN, **body):
+    return client.post(f"/api/admin/cases/{case_id}/account-action",
+                       json=body, headers=_ha(who))
+
+
+def _case_message(case_id, who=ADMIN, **body):
+    return client.post(f"/api/admin/cases/{case_id}/messages", json=body,
+                       headers=_ha(who))
+
+
+def _photo_status(w):
+    db = _db()
+    try:
+        p = db.get(main.VisitPhoto, w["photo"])
+        return p.moderation_status if p is not None else "gone"
+    finally:
+        db.close()
+
+
+def _wall(w, email):
+    r = client.get(f"/api/app/places/{w['place']}/photos",
+                   headers=_h(w, email))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_the_case_list_finds_cases_and_counts_every_status(admins):
+    w = admins
+    one = _open_case(w, REPORTER, reason="explicit",
+                     file_tokens=[_token(w, REPORTER)])
+    two = _open_case(w, REPORTER2, reason="spam")
+    r = client.get("/api/admin/cases", params={"q": "Cliff Walk"},
+                   headers=_ha(RO))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    rows = {c["case_ref"]: c for c in body["cases"]}
+    assert set(rows) >= {one.case_ref, two.case_ref}
+    row = rows[one.case_ref]
+    assert row["id"] == one.id
+    assert row["category_label"] == "Pornography or explicit content"
+    assert (row["status"], row["priority"]) == ("New", "High")
+    assert row["place_name"] == "Cliff Walk"
+    assert row["image_url"] == "/uploads/p.jpg"
+    assert (row["reporter_id"], row["reporter_name"]) == (
+        w["users"][REPORTER][0], "cases_reporter")
+    assert (row["owner_id"], row["owner_name"]) == (
+        w["users"][OWNER][0], "cases_owner")
+    assert row["evidence"] == 1 and row["unread"] == 0
+    assert row["assignee_email"] is None
+    assert rows[two.case_ref]["priority"] == "Normal"
+    assert set(body["counts"]) == set(main.CASE_STATUSES)
+    assert body["counts"]["New"] >= 2
+    assert body["page_size"] == 25 and body["total"] >= 2
+    for email in (OWNER, REPORTER, REPORTER2):
+        assert email not in r.text
+
+
+def test_the_case_list_filters(admins):
+    w = admins
+    one = _open_case(w, REPORTER, reason="explicit")
+    two = _open_case(w, REPORTER2, reason="spam")
+    db = _db()
+    try:
+        row = db.get(main.PhotoReport, two.id)
+        row.assignee_email, row.status = ADMIN, "Under Review"
+        db.commit()
+    finally:
+        db.close()
+    ours = {one.case_ref, two.case_ref}
+    assert _refs(q=one.case_ref.lower()) == {one.case_ref}
+    assert _refs(q="cases_reporter2") & ours == {two.case_ref}
+    assert _refs(q=str(w["users"][REPORTER][0])) & ours == {one.case_ref}
+    assert _refs(q=str(w["users"][OWNER][0])) & ours == ours
+    assert _refs(q="Cliff", status="Under Review") & ours == {two.case_ref}
+    assert _refs(q="Cliff", priority="High") & ours == {one.case_ref}
+    assert _refs(q="Cliff", category="spam") & ours == {two.case_ref}
+    assert _refs(q="Cliff", unassigned=True) & ours == {one.case_ref}
+    assert _refs(q="Cliff", mine=True) & ours == {two.case_ref}
+    assert _refs(q="Cliff", assignee=ADMIN.upper()) & ours == {two.case_ref}
+    day = one.created_at[:10]
+    assert _refs(q="Cliff", date_from=day, date_to=day) & ours == ours
+    assert _refs(q="Cliff", date_to="2000-01-01") & ours == set()
+    for bad in ({"status": "Done"}, {"priority": "Huge"},
+                {"date_from": "soon"}, {"date_to": "2026-13-40"}):
+        r = client.get("/api/admin/cases", params=bad, headers=_ha())
+        assert r.status_code == 400, bad
+
+
+def test_the_case_list_costs_the_same_however_many_rows(admins):
+    from sqlalchemy import event
+    w = admins
+    _open_case(w, REPORTER)
+    statements = []
+
+    def count(*_a, **_k):
+        statements.append(1)
+
+    def run():
+        statements.clear()
+        event.listen(main.engine, "before_cursor_execute", count)
+        try:
+            r = client.get("/api/admin/cases", params={"q": "Cliff"},
+                           headers=_ha())
+        finally:
+            event.remove(main.engine, "before_cursor_execute", count)
+        assert r.status_code == 200, r.text
+        return len(statements), len(r.json()["cases"])
+
+    run()               # the first admin request fills the session caches
+    few, rows = run()
+    _open_case(w, REPORTER2, file_tokens=[_token(w, REPORTER2)])
+    _open_case(w, REPORTER3)
+    many, more = run()
+    assert more == rows + 2
+    assert many == few
+
+
+def test_the_case_view_shows_both_sides_without_a_travellers_address(admins):
+    w = admins
+    report = _open_case(w, description="It shows a person undressed.",
+                        file_tokens=[_token(w, REPORTER), _token(w, REPORTER)])
+    r = client.get(f"/api/admin/cases/{report.id}", headers=_ha(RO))
+    assert r.status_code == 200, r.text
+    v = r.json()
+    assert v["case"]["case_ref"] == report.case_ref
+    assert v["case"]["description"] == "It shows a person undressed."
+    assert v["case"]["status"] == "New" and v["case"]["sensitive"] is True
+    assert v["case"]["category_label"] == "Pornography or explicit content"
+    assert v["photo"]["image_url"] == "/uploads/p.jpg"
+    assert v["photo"]["state"] == "visible"
+    assert len(v["evidence"]) == 2 and all(f["ref"] for f in v["evidence"])
+    assert (v["reporter"]["id"], v["reporter"]["name"]) == (
+        w["users"][REPORTER][0], "cases_reporter")
+    assert v["reporter"]["reports_made"] == 1
+    assert v["reporter"]["reports_upheld"] == 0
+    assert v["owner"]["id"] == w["users"][OWNER][0]
+    assert v["owner"]["photos"] == 1 and v["owner"]["actions"] == []
+    assert v["owner"]["past_cases"] == 0
+    conv = v["conversations"]["reporter"]
+    assert conv["ref"] and conv["status"] == "Open"
+    assert conv["messages"][0]["sender"] == "support"
+    assert v["conversations"]["owner"] is None
+    assert [e["event"] for e in v["events"]] == ["created"]
+    assert v["notes"] == [] and v["actions"] == [] and v["duplicates"] == []
+    for email in (OWNER, REPORTER):
+        assert email not in r.text
+    assert client.get("/api/admin/cases/999999",
+                      headers=_ha()).status_code == 404
+
+
+def test_status_priority_and_assignee_each_leave_an_event(admins):
+    w = admins
+    report = _open_case(w)
+    ref = _conv_ref(report.id, "reporter")
+    r = _patch(report.id, AGENT, status="Under Review", priority="Low",
+               assignee_email=ADMIN.upper(), note="Looking at it")
+    assert r.status_code == 200, r.text
+    c = r.json()["case"]
+    assert (c["status"], c["priority"], c["assignee_email"]) == (
+        "Under Review", "Low", ADMIN)
+    assert _events(report.id)[1:] == [
+        ("status", "New", "Under Review", "Looking at it", AGENT),
+        ("priority", "High", "Low", None, AGENT),
+        ("assigned", None, ADMIN, None, AGENT)]
+    last = _app_messages(w, REPORTER, ref)[-1]
+    assert last["kind"] == "status" and "Under review" in last["text"]
+    assert last["from"] == "support"
+    assert w["pushes"] == []          # an ordinary step is not worth a push
+    # "We need more information" is.
+    assert _patch(report.id, status="Awaiting More Information").status_code == 200
+    assert w["pushes"] == [([REPORTER], "support",
+                            {"title": "GoYo Chat Support", "ref": ref})]
+    # Solving resolves the conversation; reopening opens it again.
+    assert _patch(report.id, status="Resolved").status_code == 200
+    assert _case_by_id(report.id).solved_at
+    assert _conv(report.id, "reporter").status == "Resolved"
+    assert len(w["pushes"]) == 2
+    assert _patch(report.id, status="Under Review").status_code == 200
+    assert _case_by_id(report.id).solved_at is None
+    assert _conv(report.id, "reporter").status == "Open"
+    assert len(w["pushes"]) == 2
+    # The traveller reads the same words for Under Review and Action
+    # Required, so moving between them says nothing.
+    lines = len(_app_messages(w, REPORTER, ref))
+    assert _patch(report.id, status="Action Required").status_code == 200
+    assert len(_app_messages(w, REPORTER, ref)) == lines
+    # null clears the assignee.
+    assert _patch(report.id, assignee_email=None).status_code == 200
+    assert _events(report.id)[-1][:3] == ("assigned", ADMIN, None)
+
+
+def test_a_bad_patch_writes_nothing(admins):
+    w = admins
+    report = _open_case(w)
+    for body in ({"status": "Done"}, {"priority": "Huge"},
+                 {"assignee_email": REPORTER},
+                 {"assignee_email": "nobody@x.com"},
+                 {"escalate": True, "status": "Resolved"},
+                 {"note": "only a note"}, {}):
+        assert _patch(report.id, **body).status_code == 400, body
+    assert _patch(report.id, RO, status="Resolved").status_code == 403
+    assert [e[0] for e in _events(report.id)] == ["created"]
+    assert _patch(999999, status="Resolved").status_code == 404
+
+
+def test_escalating_makes_a_case_urgent_and_counts_on_the_bell(admins):
+    w = admins
+    report = _open_case(w, reason="spam")
+    before = client.get("/api/admin/cases/attention", headers=_ha(RO))
+    assert before.status_code == 200, before.text
+    r = _patch(report.id, AGENT, escalate=True, note="Threats in the photo")
+    assert r.status_code == 200, r.text
+    c = r.json()["case"]
+    assert (c["status"], c["priority"]) == ("Action Required", "Urgent")
+    assert _events(report.id)[-1] == ("escalated", "New", "Action Required",
+                                      "Threats in the photo", AGENT)
+    after = client.get("/api/admin/cases/attention", headers=_ha(RO)).json()
+    assert after == {"new": before.json()["new"] - 1,
+                     "urgent": before.json()["urgent"] + 1}
+
+
+def test_internal_notes_stay_on_the_server(admins):
+    w = admins
+    report = _open_case(w)
+    url = f"/api/admin/cases/{report.id}/notes"
+    r = client.post(url, json={"text": "Owner has two earlier warnings"},
+                    headers=_ha(AGENT))
+    assert r.status_code == 200, r.text
+    v = client.get(f"/api/admin/cases/{report.id}", headers=_ha()).json()
+    assert [(n["text"], n["author_email"]) for n in v["notes"]] == [
+        ("Owner has two earlier warnings", AGENT)]
+    assert client.post(url, json={"text": "  "},
+                       headers=_ha()).status_code == 400
+    assert client.post(url, json={"text": "x"},
+                       headers=_ha(RO)).status_code == 403
+    ref = _conv_ref(report.id, "reporter")
+    seen = (json.dumps(_app_messages(w, REPORTER, ref))
+            + client.get("/api/app/support/conversations",
+                         headers=_h(w, REPORTER)).text)
+    assert "earlier warnings" not in seen
+
+
+def test_hide_and_restore_a_reported_photo(admins):
+    w = admins
+    report = _open_case(w)
+    assert _photo_action(report.id, "hide", AGENT).status_code == 403
+    assert _photo_action(report.id, "bury", MOD).status_code == 400
+    r = _photo_action(report.id, "hide", MOD, note="Checking with legal")
+    assert r.status_code == 200, r.text
+    assert _photo_status(w) == "hidden"
+    assert _wall(w, REPORTER2) == []
+    own = _wall(w, OWNER)
+    assert own[0]["status"] == "pending" and own[0]["hidden"] is True
+    assert _photo_action(report.id, "restore", MOD).status_code == 200
+    assert _photo_status(w) == "approved"
+    assert [p["id"] for p in _wall(w, REPORTER2)] == [w["photo"]]
+    assert _events(report.id)[1:] == [
+        ("photo_hide", None, "hidden", "Checking with legal", MOD),
+        ("photo_restore", "hidden", "approved", None, MOD)]
+
+
+def test_keeping_a_photo_closes_its_reports_and_tells_the_owner(admins):
+    w = admins
+    report = _open_case(w, description="Ask the owner about it.")
+    text = "Someone reported your photo. We checked it, and it stays."
+    r = _photo_action(report.id, "keep", MOD, owner_message=text)
+    assert r.status_code == 200, r.text
+    assert _photo_status(w) == "approved"
+    row = _case_by_id(report.id)
+    assert row.outcome == "kept" and row.closed_at
+    ref = _conv_ref(report.id, "owner")
+    msgs = _app_messages(w, OWNER, ref)
+    assert [(m["text"], m["sender_name"]) for m in msgs] == [
+        (text, "GoYo Chat Support")]
+    assert w["pushes"] == [([OWNER], "support",
+                            {"title": "GoYo Chat Support", "ref": ref})]
+    seen = client.get("/api/app/support/conversations",
+                      headers=_h(w, OWNER)).text + json.dumps(msgs)
+    for secret in (REPORTER, "cases_reporter", "Ask the owner"):
+        assert secret not in seen
+
+
+def test_removing_a_photo_needs_photo_remove_and_deletes_it(admins):
+    w = admins
+    report = _open_case(w)
+    assert _photo_action(report.id, "remove", AGENT).status_code == 403
+    r = _photo_action(report.id, "remove", MOD, note="Explicit")
+    assert r.status_code == 200, r.text
+    assert _photo_status(w) == "gone"
+    row = _case_by_id(report.id)
+    assert row.photo_id is None and row.outcome == "removed"
+    assert _events(report.id)[-1] == ("photo_remove", None, "removed",
+                                      "Explicit", MOD)
+    assert _photo_action(report.id, "hide", MOD).status_code == 409
+    v = client.get(f"/api/admin/cases/{report.id}", headers=_ha()).json()
+    assert v["photo"] is None
+
+
+def test_a_hidden_photo_its_owner_replaces_waits_for_review(admins,
+                                                             monkeypatch):
+    w = admins
+    report = _open_case(w)
+    assert _photo_action(report.id, "hide", MOD).status_code == 200
+    monkeypatch.setattr(main, "_store_upload", lambda *a, **k: (
+        "/uploads/new.jpg", (None, "{}")))
+    r = client.put(f"/api/app/places/{w['place']}/photos/{w['photo']}",
+                   files={"file": ("n.jpg", _jpeg(), "image/jpeg")},
+                   headers=_h(w, OWNER))
+    assert r.status_code == 200, r.text
+    assert r.json()["review"] is True
+    assert _photo_status(w) == "pending"
+
+
+def test_an_upload_restriction_from_a_case_reaches_the_owner(admins,
+                                                             monkeypatch):
+    w = admins
+    report = _open_case(w)
+    assert _account_action(report.id, AGENT, kind="warning",
+                           message=REASON).status_code == 403
+    assert _account_action(report.id, MOD, kind="suspended",
+                           message=REASON).status_code == 403
+    assert _account_action(report.id, MOD, kind="photos_restricted",
+                           message="short").status_code == 422
+    assert _account_action(report.id, MOD, kind="banned",
+                           message=REASON).status_code == 422
+    r = _account_action(report.id, MOD, kind="photos_restricted", days=7,
+                        message=REASON, note="Second time")
+    assert r.status_code == 200, r.text
+    assert OWNER not in r.text
+    db = _db()
+    try:
+        a = db.query(main.ModerationAction).filter(
+            main.ModerationAction.case_id == report.id).one()
+        assert (a.kind, a.subject_email, a.reason, a.internal_note) == (
+            "photos_restricted", OWNER, REASON, "Second time")
+        assert a.expires_at and a.actor == MOD
+    finally:
+        db.close()
+    ref = _conv_ref(report.id, "owner")
+    assert [m["text"] for m in _app_messages(w, OWNER, ref)] == [REASON]
+    convs = client.get("/api/app/support/conversations",
+                       headers=_h(w, OWNER)).json()["conversations"]
+    action = next(c for c in convs if c["ref"] == ref)["case"]["action"]
+    assert action["kind"] == "photos_restricted" and action["can_appeal"]
+    assert _events(report.id)[-1][:3] == ("account_action", None,
+                                          "photos_restricted")
+    v = client.get(f"/api/admin/cases/{report.id}", headers=_ha()).json()
+    assert [a["kind"] for a in v["actions"]] == ["photos_restricted"]
+    assert [a["kind"] for a in v["owner"]["actions"]] == ["photos_restricted"]
+    assert OWNER not in json.dumps(v)
+    # No new spot photos while it is in force.
+    monkeypatch.setattr(main, "_store_upload",
+                        lambda *a, **k: pytest.fail("stored"))
+    r = client.put(f"/api/app/places/{w['place']}/photos/{w['photo']}",
+                   files={"file": ("n.jpg", _jpeg(), "image/jpeg")},
+                   headers=_h(w, OWNER))
+    assert r.status_code == 403
+    assert r.json()["detail"] == main._PHOTOS_RESTRICTED_COPY
+    r = client.post(f"/api/app/places/{w['place']}/photos",
+                    data={"user_email": OWNER},
+                    files={"file": ("n.jpg", _jpeg(), "image/jpeg")},
+                    headers=_h(w, OWNER))
+    assert r.status_code == 403
+    assert r.json()["detail"] == main._PHOTOS_RESTRICTED_COPY
+    # Evidence and replies still go through, so they can answer.
+    _token(w, OWNER)
+
+
+def test_a_duplicate_is_closed_and_linked_both_ways(admins):
+    w = admins
+    first = _open_case(w, REPORTER)
+    second = _open_case(w, REPORTER2)
+    url = f"/api/admin/cases/{second.id}/duplicate"
+    assert client.post(url, json={"of": second.case_ref},
+                       headers=_ha()).status_code == 400
+    assert client.post(url, json={"of": "GY-ZZZZZZ"},
+                       headers=_ha()).status_code == 404
+    assert client.post(url, json={"of": first.case_ref},
+                       headers=_ha(RO)).status_code == 403
+    r = client.post(url, json={"of": first.case_ref.lower()},
+                    headers=_ha(AGENT))
+    assert r.status_code == 200, r.text
+    row = _case_by_id(second.id)
+    assert row.duplicate_of == first.id
+    assert row.status == "Closed" and row.solved_at
+    assert _events(second.id)[-1][:3] == ("duplicate", None, first.case_ref)
+    assert _events(first.id)[-1][:3] == ("duplicate_added", None,
+                                         second.case_ref)
+    back = client.post(f"/api/admin/cases/{first.id}/duplicate",
+                       json={"of": str(second.id)}, headers=_ha())
+    assert back.status_code == 400
+    v = client.get(f"/api/admin/cases/{first.id}", headers=_ha()).json()
+    assert [d["case_ref"] for d in v["duplicates"]] == [second.case_ref]
+    v = client.get(f"/api/admin/cases/{second.id}", headers=_ha()).json()
+    assert v["case"]["duplicate_of"]["case_ref"] == first.case_ref
+
+
+def test_the_first_message_to_the_owner_opens_their_conversation(admins):
+    w = admins
+    report = _open_case(w, description="Ask the owner where this was taken.")
+    for body in ({"party": "owner", "text": "Hi", "identity": "nope"},
+                 {"party": "someone", "text": "Hi"},
+                 {"party": "owner", "text": "  "}):
+        assert _case_message(report.id, **body).status_code == 400, body
+    assert _case_message(report.id, RO, party="owner",
+                         text="Hi").status_code == 403
+    assert _conv_ref(report.id, "owner") is None
+    up = client.post("/api/admin/support/files",
+                     files={"file": ("a.jpg", _jpeg(), "image/jpeg")},
+                     headers=_ha(AGENT))
+    assert up.status_code == 200, up.text
+    token = up.json()["file_token"]
+    r = _case_message(report.id, AGENT, party="owner", identity="goyo_team",
+                      text="Could you tell us where this was taken?",
+                      file_tokens=[token])
+    assert r.status_code == 200, r.text
+    ref = _conv_ref(report.id, "owner")
+    msgs = _app_messages(w, OWNER, ref)
+    assert msgs[-1]["sender_name"] == "GoYo Team"
+    assert msgs[-1]["files"][0]["ref"] == token
+    assert client.get(f"/api/app/support/files/{token}",
+                      headers=_h(w, OWNER)).status_code == 200
+    assert client.get(f"/api/app/support/files/{token}",
+                      headers=_h(w, REPORTER)).status_code == 404
+    assert w["pushes"] == [([OWNER], "support",
+                            {"title": "GoYo Team", "ref": ref})]
+    seen = json.dumps(msgs) + client.get("/api/app/support/conversations",
+                                         headers=_h(w, OWNER)).text
+    for secret in ("Ask the owner", "cases_reporter", REPORTER):
+        assert secret not in seen
+    v = client.get(f"/api/admin/cases/{report.id}", headers=_ha()).json()
+    m = v["conversations"]["owner"]["messages"][-1]
+    assert (m["identity"], m["author_email"]) == ("goyo_team", AGENT)
+    assert m["files"][0]["ref"] == token
+    assert _events(report.id)[-1][:3] == ("message", None, "owner")
+
+
+def test_a_disabled_sender_name_cannot_be_used(admins):
+    w = admins
+    report = _open_case(w)
+    db = _db()
+    try:
+        db.get(main.SupportIdentity, "goyo_team").enabled = False
+        db.commit()
+        assert _case_message(report.id, party="reporter", text="Hi",
+                             identity="goyo_team").status_code == 400
+    finally:
+        db.get(main.SupportIdentity, "goyo_team").enabled = True
+        db.commit()
+        db.close()
+
+
+def test_answering_the_reporter_marks_their_messages_read(admins):
+    w = admins
+    report = _open_case(w)
+    ref = _conv_ref(report.id, "reporter")
+    r = client.post(f"/api/app/support/conversations/{ref}/messages",
+                    json={"text": "One more detail"}, headers=_h(w, REPORTER))
+    assert r.status_code == 200, r.text
+    assert _cases(q=report.case_ref)["cases"][0]["unread"] == 1
+    assert _case_message(report.id, party="reporter",
+                         text="Thank you").status_code == 200
+    assert _cases(q=report.case_ref)["cases"][0]["unread"] == 0

@@ -39,7 +39,7 @@ from trails.timing import normalise_terrain as trails_normalise_terrain
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload
+from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload, aliased
 from typing import Annotated, List, Literal, Optional, Tuple, Union
 import asyncio
 import base64
@@ -12519,6 +12519,7 @@ def add_visit_photo(
     # here -- otherwise anyone can post photos in another traveller's name.
     me = _caller_account(request, db, user_email)
     uid, email = me.id, (me.email or "").strip().lower()
+    _refuse_if_photos_restricted(db, email)
     if not _place_visible(db.query(Place).filter(Place.id == place_id).first(),
                           email):
         raise HTTPException(status_code=404, detail="Place not found")
@@ -12586,6 +12587,8 @@ def replace_visit_photo(
     uid = _visit_photo_caller(request)
     if _my_visit_photo(db, uid, place_id, photo_id) is None:
         raise HTTPException(status_code=404, detail="Photo not found")
+    me = db.get(User, uid)
+    _refuse_if_photos_restricted(db, me.email if me is not None else "")
     _ration_visit_photo(request)
     db.rollback()       # as in add_visit_photo: no transaction across the upload
     url, (status, info) = _store_upload(
@@ -12604,6 +12607,12 @@ def replace_visit_photo(
             status = "pending"
             info = pyjson.dumps({**pyjson.loads(info),
                                  "hidden_by_reports": hidden_by})
+        elif photo.moderation_status == "hidden":
+            # An admin hid the old picture from a case: the new one waits
+            # for an admin as well, or swapping the file would undo the hide.
+            status = "pending"
+            info = pyjson.dumps({**pyjson.loads(info or "{}"),
+                                 "hidden_by_admin": True})
         photo.moderation_status, photo.moderation_info = status, info
         _close_photo_reports(db, PhotoReport.photo_id == photo_id, "replaced")
         job = enqueue_media_deletion(db, [old], reason="visit_photo_replaced")
@@ -12691,9 +12700,12 @@ def get_visit_photos(place_id: int, request: Request, db: Session = Depends(get_
                "image_url": p.image_url, "mine": mine}
         if mine:
             # Only the owner learns a photo is waiting: to everyone else it
-            # simply is not there yet.
-            row["status"] = ("pending" if p.moderation_status == "pending"
-                             else "approved")
+            # simply is not there yet. One an admin hid from a case reads as
+            # waiting too, which is what every app build already shows;
+            # `hidden` lets a newer one say so.
+            row["status"] = ("pending" if p.moderation_status in
+                             ("pending", "hidden") else "approved")
+            row["hidden"] = p.moderation_status == "hidden"
         out.append(row)
     return out
 
@@ -13087,6 +13099,7 @@ def get_photo_review(actor: str = Depends(admin_actor),
             "id": p.id, "place_id": p.place_id, "place_name": place_name,
             "image_url": p.image_url, "created_at": p.created_at,
             "user_id": p.user_id, "pending": p.moderation_status == "pending",
+            "hidden": p.moderation_status == "hidden",
             "verdict": info.get("verdict"), "client": info.get("client"),
             "flags": info.get("flags") or [],
             "scores": info.get("scores"),
@@ -13266,6 +13279,825 @@ def reply_to_photo_report(report_id: int, data: PhotoReportReplySchema,
            detail=f"report #{report_id}")
     return {"status": "sent", "id": report_id, "reply": text_,
             "replied_at": replied_at}
+
+
+# ── Admin: the Moderation Centre (case-support, 2026-12-06) ────────────────
+# A case is a photo report. These routes are the admin's, so they carry
+# account ids and names -- never a traveller's address. Nothing here happens
+# by itself: every change is an admin's, written to the case's timeline
+# (CaseEvent) and the audit log, and whatever a traveller is told goes
+# through _post_support_message like any other support message.
+CASE_PAGE_SIZE = 25
+CASE_NOTE_MAX = 2000
+CASE_PARTIES = ("reporter", "owner")
+# action -> the moderation_status it leaves ("removed": no photo at all)
+CASE_PHOTO_ACTIONS = {"keep": "approved", "hide": "hidden",
+                      "restore": "approved", "remove": "removed"}
+CASE_ACCOUNT_KINDS = ("warning", "photos_restricted", "connect_restricted",
+                      "suspended")
+# The status changes worth a push: the traveller has something to do, or it
+# is over. Every other one is a quiet line in their conversation.
+_CASE_STATUS_PUSH = ("Awaiting More Information",) + CASE_SOLVED
+_CASE_REF_RE = re.compile(r"GY-[0-9A-Z]{6}")
+
+
+def _case_label(report) -> str:
+    """How the timeline and the audit log name a case."""
+    return report.case_ref or f"#{report.id}"
+
+
+def _locked_case(db: Session, case_id: int) -> "PhotoReport":
+    """The case, FOR UPDATE: two admins acting on it at once take turns."""
+    report = (db.query(PhotoReport).filter(PhotoReport.id == case_id)
+              .with_for_update().populate_existing().first())
+    if report is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    return report
+
+
+def _case_event(db: Session, report, actor: str, event: str, from_value=None,
+                to_value=None, note: Optional[str] = None,
+                detail: Optional[str] = None) -> None:
+    db.add(CaseEvent(case_id=report.id, at=datetime.now().isoformat(),
+                     actor=actor, event=event, from_value=from_value,
+                     to_value=to_value, note=note or None, detail=detail))
+
+
+def _case_note_text(raw) -> Optional[str]:
+    text_ = sanitize_text(raw or "").strip()
+    if len(text_) > CASE_NOTE_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Keep a note under {CASE_NOTE_MAX:,} characters")
+    return text_ or None
+
+
+def _support_text(raw) -> str:
+    """What an admin writes to a traveller: cleaned, and refused (not cut)
+    past SUPPORT_MAX_LEN."""
+    text_ = sanitize_text(raw or "").strip()
+    if len(text_) > SUPPORT_MAX_LEN:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Keep a message under {SUPPORT_MAX_LEN:,} characters")
+    return text_
+
+
+def _usable_identity(db: Session, key) -> str:
+    """A sender name an admin may write under: known and switched on."""
+    key = (key or "").strip() or DEFAULT_SUPPORT_IDENTITY
+    row = db.get(SupportIdentity, key)
+    if row is None or not row.enabled:
+        raise HTTPException(status_code=400,
+                            detail="Choose a sender name that is switched on")
+    return key
+
+
+def _public_name(name) -> Optional[str]:
+    """A traveller's name as the admin sees it: never an address (older
+    accounts were named by theirs), as in the photo reports list."""
+    return name if name and "@" not in name else None
+
+
+def _case_owner_id(report, photo) -> Optional[int]:
+    """Whose photo it is: recorded at report time, or (for a report from
+    before cases) read through the photo while it exists."""
+    if report.owner_id is not None:
+        return report.owner_id
+    return photo.user_id if photo is not None else None
+
+
+def _case_party_user(db: Session, report, party: str):
+    if party == "reporter":
+        uid = report.reporter_id
+    else:
+        photo = db.get(VisitPhoto, report.photo_id) if report.photo_id else None
+        uid = _case_owner_id(report, photo)
+    return db.get(User, uid) if uid is not None else None
+
+
+def _case_conversation(db: Session, report, party: str, create: bool = False):
+    """The case's conversation with `party`, made on first use when `create`
+    -- the caller holds the case's row lock, so two admins cannot both make
+    one. None when there is nobody to talk to (the account is gone). A case
+    from before cases gets its reference here, since the traveller's
+    conversation is headed by it."""
+    conv = db.query(SupportConversation).filter(
+        SupportConversation.case_id == report.id,
+        SupportConversation.party == party).first()
+    if conv is not None or not create:
+        return conv
+    user = _case_party_user(db, report, party)
+    if user is None:
+        return None
+    if not report.case_ref:
+        report.case_ref = _new_case_ref(db)
+    now = datetime.now().isoformat()
+    solved = _case_status_of(report) in CASE_SOLVED
+    conv = SupportConversation(
+        ref=_opaque_ref(), user_id=user.id, case_id=report.id, party=party,
+        status="Resolved" if solved else "Open", created_at=now,
+        updated_at=now, resolved_at=now if solved else None)
+    db.add(conv)
+    db.flush()
+    return conv
+
+
+def _set_case_status(db: Session, report, new: str, actor: str,
+                     note: Optional[str] = None, event: bool = True):
+    """Move a case to `new`: (changed, the reporter's status line or None).
+    The line is (text, push?), posted by _post_case_status_line once
+    everything else is written. Solving resolves the case's conversations
+    and starts the evidence clock (solved_at); reopening undoes both. A move
+    the traveller reads the same way (Under Review / Action Required) says
+    nothing to them."""
+    old = _case_status_of(report)
+    if new == old:
+        return False, None
+    report.status = new
+    if event:
+        _case_event(db, report, actor, "status", old, new, note)
+    conv_status = resolved_at = None
+    if new in CASE_SOLVED and old not in CASE_SOLVED:
+        report.solved_at = datetime.utcnow().isoformat()
+        # Off the old Reports tab's waiting list too.
+        report.settled_at = report.settled_at or report.solved_at
+        conv_status, resolved_at = "Resolved", datetime.now().isoformat()
+    elif new not in CASE_SOLVED and old in CASE_SOLVED:
+        report.solved_at = None
+        conv_status = "Open"
+    if conv_status:
+        for conv in db.query(SupportConversation).filter(
+                SupportConversation.case_id == report.id):
+            conv.status, conv.resolved_at = conv_status, resolved_at
+    before = CASE_STATUS_LABELS.get(old, old)
+    after = CASE_STATUS_LABELS.get(new, new)
+    if before == after:
+        return True, None
+    return True, (f"Case status: {after}", new in _CASE_STATUS_PUSH)
+
+
+def _post_case_status_line(db: Session, report, line, actor: str) -> None:
+    """Post a status line into the reporter's conversation, and commit. A
+    reporter whose account is gone is told nothing; the rest still commits."""
+    conv = _case_conversation(db, report, "reporter", create=True)
+    user = db.get(User, conv.user_id) if conv is not None else None
+    if user is None:
+        db.commit()
+        return
+    text_, push = line
+    _post_support_message(db, user=user, conversation=conv, sender="support",
+                          text=text_, author=actor, kind="status", notify=push)
+
+
+def _mark_traveller_read(db: Session, conv) -> None:
+    """An admin answered: what the traveller wrote is no longer waiting."""
+    (db.query(SupportMessage)
+     .filter(SupportMessage.conversation_id == conv.id,
+             SupportMessage.sender == "user",
+             SupportMessage.read.isnot(True))
+     .update({SupportMessage.read: True}, synchronize_session=False))
+
+
+def _admin_file(f) -> dict:
+    return {"ref": f.ref, "uploader": f.uploader,
+            "content_type": f.content_type, "bytes": f.bytes,
+            "width": f.width, "height": f.height, "created_at": f.created_at,
+            "deleted": bool(f.deleted_at)}
+
+
+def _admin_message(m, names: dict, files) -> dict:
+    support = m.sender == "support"
+    return {"id": m.id, "sender": m.sender,
+            "identity": m.identity if support else None,
+            "sender_name": _sender_name(names, m.identity) if support else None,
+            "author_email": m.author_email, "kind": m.kind or "text",
+            "text": m.text or "", "created_at": m.created_at,
+            "read": bool(m.read), "files": [_admin_file(f) for f in files]}
+
+
+def _admin_case_conversation(db: Session, conv, names: dict):
+    if conv is None:
+        return None
+    rows = (db.query(SupportMessage)
+            .filter(SupportMessage.conversation_id == conv.id)
+            .order_by(SupportMessage.id.desc()).limit(SUPPORT_HISTORY).all())
+    rows.reverse()
+    files: dict = {}
+    for f in (db.query(CaseFile)
+              .filter(CaseFile.message_id.in_([m.id for m in rows] or [-1]))
+              .order_by(CaseFile.id)):
+        files.setdefault(f.message_id, []).append(f)
+    return {"id": conv.id, "ref": conv.ref, "status": conv.status,
+            "assignee_email": conv.assignee_email,
+            "created_at": conv.created_at, "resolved_at": conv.resolved_at,
+            "messages": [_admin_message(m, names, files.get(m.id, []))
+                         for m in rows]}
+
+
+def _case_action_item(a) -> dict:
+    """An action as a case shows it: everything but the person's address."""
+    item = _action_item(a)
+    item.pop("subject_email", None)
+    return item
+
+
+def _evidence_filter(case_id):
+    """What the reporter sent with the report: their files on the case that
+    no message claimed."""
+    return and_(CaseFile.case_id == case_id, CaseFile.uploader == "traveller",
+                CaseFile.message_id.is_(None))
+
+
+def _admin_case_view(db: Session, report) -> dict:
+    """Everything the Moderation Centre shows about one case."""
+    labels = _category_labels(db)
+    names = _identity_names(db)
+    photo = db.get(VisitPhoto, report.photo_id) if report.photo_id else None
+    place = db.get(Place, report.place_id) if report.place_id else None
+    reporter = db.get(User, report.reporter_id) if report.reporter_id else None
+    owner_id = _case_owner_id(report, photo)
+    owner = db.get(User, owner_id) if owner_id is not None else None
+    status = _case_status_of(report)
+    target = (db.get(PhotoReport, report.duplicate_of)
+              if report.duplicate_of else None)
+    convs = {c.party: c for c in db.query(SupportConversation).filter(
+        SupportConversation.case_id == report.id)}
+
+    reporter_view = None
+    if reporter is not None:
+        theirs = PhotoReport.reporter_id == reporter.id
+        reporter_view = {
+            "id": reporter.id, "name": _public_name(reporter.user_name),
+            "status": reporter.status,
+            "reports_made": db.query(func.count(PhotoReport.id))
+            .filter(theirs).scalar() or 0,
+            # Upheld: the photo was removed, or an admin resolved the case.
+            # A report from before cases counts only if its photo went.
+            "reports_upheld": db.query(func.count(PhotoReport.id))
+            .filter(theirs, or_(PhotoReport.outcome == "removed",
+                                PhotoReport.status == "Resolved"))
+            .scalar() or 0}
+    owner_view = None
+    if owner is not None:
+        about_theirs = or_(
+            PhotoReport.owner_id == owner.id,
+            and_(PhotoReport.owner_id.is_(None),
+                 PhotoReport.photo_id.in_(select(VisitPhoto.id).where(
+                     VisitPhoto.user_id == owner.id))))
+        owner_view = {
+            "id": owner.id, "name": _public_name(owner.user_name),
+            "status": owner.status,
+            "photos": db.query(func.count(VisitPhoto.id))
+            .filter(VisitPhoto.user_id == owner.id).scalar() or 0,
+            "past_cases": db.query(func.count(PhotoReport.id))
+            .filter(about_theirs, PhotoReport.id != report.id).scalar() or 0,
+            "actions": [_case_action_item(a) for a in _live_actions_of(
+                db, (owner.email or "").strip().lower())]}
+
+    photo_view = None
+    if photo is not None:
+        state = {None: "visible", "approved": "visible", "pending": "held",
+                 "hidden": "hidden"}.get(photo.moderation_status,
+                                         photo.moderation_status)
+        photo_view = {"id": photo.id, "image_url": photo.image_url,
+                      "moderation_status": photo.moderation_status,
+                      "state": state, "created_at": photo.created_at}
+    others = (db.query(PhotoReport)
+              .filter(PhotoReport.id != report.id,
+                      or_(PhotoReport.duplicate_of == report.id,
+                          and_(PhotoReport.photo_id.isnot(None),
+                               PhotoReport.photo_id == report.photo_id)))
+              .order_by(PhotoReport.id).all())
+
+    def brief(r):
+        st = _case_status_of(r)
+        return {"id": r.id, "case_ref": r.case_ref, "label": _case_label(r),
+                "status": st, "created_at": r.created_at}
+
+    return {
+        "case": {
+            "id": report.id, "case_ref": report.case_ref,
+            "label": _case_label(report), "reason": report.reason,
+            "category_label": labels.get(report.reason, report.reason),
+            "description": report.description, "status": status,
+            "status_label": CASE_STATUS_LABELS.get(status, status),
+            "solved": status in CASE_SOLVED,
+            "priority": report.priority or "Normal",
+            "assignee_email": report.assignee_email,
+            "created_at": report.created_at,
+            "updated_at": report.updated_at or report.created_at,
+            "solved_at": report.solved_at, "outcome": report.outcome,
+            "place_name": report.place_name,
+            # The panel blurs evidence on these until an admin clicks it.
+            "sensitive": report.reason in _CASE_HIGH_PRIORITY_REASONS,
+            "duplicate_of": brief(target) if target is not None else None},
+        "photo": photo_view,
+        "place": ({"id": place.id, "name": place.place_name,
+                   "status": place.status} if place is not None else None),
+        "reporter": reporter_view,
+        "owner": owner_view,
+        "evidence": [_admin_file(f) for f in db.query(CaseFile).filter(
+            _evidence_filter(report.id)).order_by(CaseFile.id)],
+        "conversations": {
+            party: _admin_case_conversation(db, convs.get(party), names)
+            for party in CASE_PARTIES},
+        "events": [{"at": e.at, "actor": e.actor, "event": e.event,
+                    "from": e.from_value, "to": e.to_value, "note": e.note,
+                    "detail": e.detail}
+                   for e in db.query(CaseEvent)
+                   .filter(CaseEvent.case_id == report.id)
+                   .order_by(CaseEvent.id)],
+        "notes": [{"id": n.id, "author_email": n.author_email, "text": n.text,
+                   "created_at": n.created_at}
+                  for n in db.query(InternalNote)
+                  .filter(InternalNote.case_id == report.id)
+                  .order_by(InternalNote.id)],
+        "actions": [_case_action_item(a) for a in db.query(ModerationAction)
+                    .filter(ModerationAction.case_id == report.id)
+                    .order_by(ModerationAction.id)],
+        "duplicates": [brief(r) for r in others
+                       if r.duplicate_of == report.id],
+        "related": [brief(r) for r in others
+                    if r.duplicate_of != report.id],
+    }
+
+
+def _case_day(value: str, name: str):
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400,
+                            detail=f"{name} must be a date (YYYY-MM-DD)")
+
+
+@app.get("/api/admin/cases")
+def admin_cases(status: str = "", priority: str = "", category: str = "",
+                assignee: str = "", unassigned: bool = False,
+                mine: bool = False, date_from: str = "", date_to: str = "",
+                q: str = "", page: int = 1,
+                actor: str = Depends(require_perm("case.view")),
+                db: Session = Depends(get_db)):
+    """The case list, newest first, CASE_PAGE_SIZE a page.
+
+    `status` is one of CASE_STATUSES, or "open" for every unsolved case. `q`
+    finds a case reference (GY-XXXXXX, or #id for a case from before
+    references), an account id (reporter or owner), or words in the place
+    name or either traveller's username. `counts` are over every case, so
+    the status buttons never change with the page.
+
+    Six statements, whatever the page holds: the total, the page (with the
+    photo and both names joined in), the category labels, evidence counts,
+    unread counts and the status counts.
+    """
+    status_expr = _case_status_expr()
+    priority_expr = _case_priority_expr()
+    reporter = aliased(User)
+    owner = aliased(User)
+    owner_id = func.coalesce(PhotoReport.owner_id, VisitPhoto.user_id)
+    query = (db.query(PhotoReport, VisitPhoto.image_url,
+                      reporter.user_name, owner.user_name,
+                      owner_id.label("owner_id"))
+             .outerjoin(VisitPhoto, VisitPhoto.id == PhotoReport.photo_id)
+             .outerjoin(reporter, reporter.id == PhotoReport.reporter_id)
+             .outerjoin(owner, owner.id == owner_id))
+
+    wanted = (status or "").strip()
+    if wanted == "open":
+        query = query.filter(status_expr.notin_(CASE_SOLVED))
+    elif wanted:
+        if wanted not in CASE_STATUSES:
+            raise HTTPException(status_code=400, detail="Unknown status")
+        query = query.filter(status_expr == wanted)
+    if priority.strip():
+        if priority.strip() not in CASE_PRIORITIES:
+            raise HTTPException(status_code=400, detail="Unknown priority")
+        query = query.filter(priority_expr == priority.strip())
+    if category.strip():
+        query = query.filter(PhotoReport.reason == category.strip())
+    if assignee.strip():
+        query = query.filter(func.lower(PhotoReport.assignee_email)
+                             == assignee.strip().lower())
+    if unassigned:
+        query = query.filter(PhotoReport.assignee_email.is_(None))
+    if mine:
+        query = query.filter(func.lower(PhotoReport.assignee_email)
+                             == (actor or "").lower())
+    # created_at is an ISO string, so a day compares as a prefix.
+    if date_from.strip():
+        query = query.filter(PhotoReport.created_at
+                             >= _case_day(date_from.strip(), "From").isoformat())
+    if date_to.strip():
+        end = _case_day(date_to.strip(), "To") + timedelta(days=1)
+        query = query.filter(PhotoReport.created_at < end.isoformat())
+    text_q = (q or "").strip()
+    if text_q:
+        digits = text_q[1:] if text_q.startswith("#") else text_q
+        numeric = digits.isdigit() and len(digits) < 12
+        if _CASE_REF_RE.fullmatch(text_q.upper()):
+            query = query.filter(PhotoReport.case_ref == text_q.upper())
+        elif numeric and text_q.startswith("#"):
+            query = query.filter(PhotoReport.id == int(digits))
+        elif numeric:
+            n = int(digits)
+            query = query.filter(or_(PhotoReport.reporter_id == n,
+                                     owner_id == n))
+        else:
+            like = "%" + (text_q.replace("\\", "\\\\").replace("%", "\\%")
+                          .replace("_", "\\_")) + "%"
+            query = query.filter(or_(
+                PhotoReport.place_name.ilike(like, escape="\\"),
+                reporter.user_name.ilike(like, escape="\\"),
+                owner.user_name.ilike(like, escape="\\")))
+
+    total = query.count()
+    page = max(1, page)
+    rows = (query.order_by(PhotoReport.id.desc())
+            .offset((page - 1) * CASE_PAGE_SIZE).limit(CASE_PAGE_SIZE).all())
+    ids = [r[0].id for r in rows] or [-1]
+    labels = _category_labels(db)
+    evidence = dict(db.query(CaseFile.case_id, func.count(CaseFile.id))
+                    .filter(CaseFile.case_id.in_(ids),
+                            CaseFile.uploader == "traveller",
+                            CaseFile.message_id.is_(None))
+                    .group_by(CaseFile.case_id))
+    unread = dict(db.query(SupportConversation.case_id,
+                           func.count(SupportMessage.id))
+                  .join(SupportMessage, SupportMessage.conversation_id
+                        == SupportConversation.id)
+                  .filter(SupportConversation.case_id.in_(ids),
+                          SupportMessage.sender == "user",
+                          func.coalesce(SupportMessage.read, False) == False)  # noqa: E712
+                  .group_by(SupportConversation.case_id))
+    cases = []
+    for report, image_url, reporter_name, owner_name, oid in rows:
+        st = _case_status_of(report)
+        cases.append({
+            "id": report.id, "case_ref": report.case_ref,
+            "label": _case_label(report), "reason": report.reason,
+            "category_label": labels.get(report.reason, report.reason),
+            "status": st, "solved": st in CASE_SOLVED,
+            "priority": report.priority or "Normal",
+            "assignee_email": report.assignee_email,
+            "created_at": report.created_at,
+            "updated_at": report.updated_at or report.created_at,
+            "place_name": report.place_name, "image_url": image_url,
+            "reporter_id": report.reporter_id,
+            "reporter_name": _public_name(reporter_name),
+            "owner_id": oid, "owner_name": _public_name(owner_name),
+            "evidence": evidence.get(report.id, 0),
+            "unread": unread.get(report.id, 0)})
+
+    # Through the same COALESCE as the filter, so the buttons and the list
+    # agree about a case from before cases.
+    counts = {s: 0 for s in CASE_STATUSES}
+    for value, n in (db.query(status_expr, func.count(PhotoReport.id))
+                     .group_by(status_expr).all()):
+        if value in counts:
+            counts[value] = n
+    return {"cases": cases, "total": total, "page": page,
+            "page_size": CASE_PAGE_SIZE, "counts": counts}
+
+
+# ROUTE ORDER: above /api/admin/cases/{case_id}, or the id parameter would
+# take "attention" and answer 422.
+@app.get("/api/admin/cases/attention")
+def admin_cases_attention(actor: str = Depends(require_perm("case.view")),
+                          db: Session = Depends(get_db)):
+    """What the admin bell counts: new cases, and unsolved urgent ones."""
+    status_expr = _case_status_expr()
+    new = (db.query(func.count(PhotoReport.id))
+           .filter(status_expr == "New").scalar() or 0)
+    urgent = (db.query(func.count(PhotoReport.id))
+              .filter(_case_priority_expr() == "Urgent",
+                      status_expr.notin_(CASE_SOLVED)).scalar() or 0)
+    return {"new": new, "urgent": urgent}
+
+
+@app.get("/api/admin/cases/{case_id}")
+def admin_case(case_id: int, actor: str = Depends(require_perm("case.view")),
+               db: Session = Depends(get_db)):
+    report = db.query(PhotoReport).filter(PhotoReport.id == case_id).first()
+    if report is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    return _admin_case_view(db, report)
+
+
+class CaseUpdateSchema(BaseModel):
+    status: Optional[str] = None
+    priority: Optional[str] = None
+    assignee_email: Optional[str] = None
+    note: Optional[str] = None
+    escalate: bool = False
+
+
+@app.patch("/api/admin/cases/{case_id}")
+def admin_update_case(case_id: int, data: CaseUpdateSchema,
+                      actor: str = Depends(require_perm("case.manage")),
+                      db: Session = Depends(get_db)):
+    """Status, priority and assignee: each change its own timeline event,
+    the (internal) note on the first of them. A field left out is left
+    alone; `assignee_email` null clears it, as on the Support page.
+    `escalate` makes the case Urgent and Action Required in one step.
+
+    A status change the reporter would read differently goes into their
+    conversation as a status line; only "we need more information" and the
+    end of a case push. Everything is validated before the case is locked.
+    """
+    if data.status is not None and data.status not in CASE_STATUSES:
+        raise HTTPException(status_code=400, detail="Unknown status")
+    if data.priority is not None and data.priority not in CASE_PRIORITIES:
+        raise HTTPException(status_code=400, detail="Unknown priority")
+    if data.escalate and (data.status is not None or data.priority is not None):
+        raise HTTPException(
+            status_code=400,
+            detail="Escalating sets the status and priority by itself")
+    sets_assignee = "assignee_email" in data.model_fields_set
+    assignee = None
+    if sets_assignee:
+        asked = sanitize_text(data.assignee_email or "").strip()
+        if asked:
+            assignee = _active_admin_addresses(db).get(asked.lower())
+            if assignee is None:
+                raise HTTPException(status_code=400,
+                                    detail="Assignee must be an active admin")
+    note = _case_note_text(data.note)
+    if not (data.escalate or data.status is not None
+            or data.priority is not None or sets_assignee):
+        raise HTTPException(status_code=400, detail="Nothing to change")
+
+    report = _locked_case(db, case_id)
+    changes, line = [], None
+    if data.escalate:
+        old, old_priority = _case_status_of(report), report.priority or "Normal"
+        if (old, old_priority) != ("Action Required", "Urgent"):
+            _changed, line = _set_case_status(db, report, "Action Required",
+                                              actor, event=False)
+            report.priority = "Urgent"
+            _case_event(db, report, actor, "escalated", old,
+                        "Action Required", note,
+                        detail=f"priority {old_priority} → Urgent")
+            note = None
+            changes.append("escalated")
+    if data.status is not None:
+        changed, line = _set_case_status(db, report, data.status, actor, note)
+        if changed:
+            note = None
+            changes.append(f"status {data.status}")
+    if data.priority is not None and data.priority != (report.priority
+                                                        or "Normal"):
+        _case_event(db, report, actor, "priority", report.priority or "Normal",
+                    data.priority, note)
+        note = None
+        report.priority = data.priority
+        changes.append(f"priority {data.priority}")
+    if sets_assignee and ((assignee or "").lower()
+                          != (report.assignee_email or "").lower()):
+        _case_event(db, report, actor, "assigned", report.assignee_email,
+                    assignee, note)
+        note = None
+        report.assignee_email = assignee
+        changes.append(f"assignee {assignee or 'nobody'}")
+    if changes:
+        report.updated_at = datetime.utcnow().isoformat()
+    label = _case_label(report)
+    if line:
+        _post_case_status_line(db, report, line, actor)
+    else:
+        db.commit()
+    if changes:
+        _audit(actor, "case_update", target=label, detail="; ".join(changes))
+    return _admin_case_view(db, report)
+
+
+class CaseNoteSchema(BaseModel):
+    text: str
+
+
+@app.post("/api/admin/cases/{case_id}/notes")
+def admin_case_note(case_id: int, data: CaseNoteSchema,
+                    actor: str = Depends(require_perm("case.message")),
+                    db: Session = Depends(get_db)):
+    """An internal note on a case. Admins only, ever."""
+    text_ = _case_note_text(data.text)
+    if not text_:
+        raise HTTPException(status_code=400, detail="Note is empty")
+    report = db.query(PhotoReport).filter(PhotoReport.id == case_id).first()
+    if report is None:
+        raise HTTPException(status_code=404, detail="Case not found")
+    note = InternalNote(case_id=report.id, author_email=actor, text=text_,
+                        created_at=datetime.now().isoformat())
+    db.add(note)
+    _case_event(db, report, actor, "note_added")
+    db.commit()
+    return {"note": {"id": note.id, "author_email": note.author_email,
+                     "text": note.text, "created_at": note.created_at}}
+
+
+class CasePhotoActionSchema(BaseModel):
+    action: str
+    note: Optional[str] = None
+    owner_message: Optional[str] = None
+
+
+@app.post("/api/admin/cases/{case_id}/photo")
+def admin_case_photo(case_id: int, data: CasePhotoActionSchema,
+                     request: Request,
+                     actor: str = Depends(require_perm("photo.moderate")),
+                     db: Session = Depends(get_db)):
+    """Keep, hide, restore or remove the reported photo.
+
+    keep shows it to everyone and closes every report on it as "kept"; hide
+    takes it off the wall while the case is worked (moderation_status
+    "hidden": its owner still sees it, marked waiting); restore puts it
+    back; remove deletes it for good (_delete_visit_photo) and needs
+    photo.remove. `owner_message`, if given, goes to the photo's owner in
+    their conversation about this case, made if needed.
+    """
+    if data.action not in CASE_PHOTO_ACTIONS:
+        raise HTTPException(status_code=400, detail="Unknown photo action")
+    if (data.action == "remove"
+            and not admin_roles.has(admin_role_of(request), "photo.remove")):
+        raise HTTPException(status_code=403, detail=ADMIN_ROLE_REFUSAL)
+    note = _case_note_text(data.note)
+    message = _support_text(data.owner_message)
+    report = _locked_case(db, case_id)
+    photo = (db.query(VisitPhoto).filter(VisitPhoto.id == report.photo_id)
+             .with_for_update().populate_existing().first()
+             if report.photo_id else None)
+    if photo is None:
+        raise HTTPException(status_code=409,
+                            detail="This photo has already been removed")
+    owner = db.get(User, photo.user_id) if photo.user_id else None
+    if message and owner is None:
+        raise HTTPException(status_code=409,
+                            detail="The photo's owner can no longer be reached")
+    label, place, photo_id = _case_label(report), report.place_name, photo.id
+    _case_event(db, report, actor, f"photo_{data.action}",
+                photo.moderation_status, CASE_PHOTO_ACTIONS[data.action], note)
+    report.updated_at = datetime.utcnow().isoformat()
+    if data.action == "remove":
+        _delete_visit_photo(db, photo, reason="visit_photo_rejected")
+        if message:     # that committed; lock the case again to message
+            report = _locked_case(db, case_id)
+    else:
+        photo.moderation_status = CASE_PHOTO_ACTIONS[data.action]
+        if data.action == "keep":
+            _close_photo_reports(db, PhotoReport.photo_id == photo_id, "kept",
+                                 unlink=False)
+    if message:
+        conv = _case_conversation(db, report, "owner", create=True)
+        _post_support_message(db, user=owner, conversation=conv,
+                              sender="support", text=message, author=actor)
+    else:
+        db.commit()
+    _audit(actor, f"case_photo_{data.action}", target=place,
+           detail=f"{label} · photo #{photo_id}",
+           severity="warning" if data.action == "remove" else "info")
+    return _admin_case_view(db, report)
+
+
+class CaseAccountActionSchema(BaseModel):
+    kind: str
+    days: Optional[int] = None
+    message: str = ""
+    note: Optional[str] = None
+
+
+@app.post("/api/admin/cases/{case_id}/account-action")
+def admin_case_account_action(case_id: int, data: CaseAccountActionSchema,
+                              request: Request,
+                              actor: str = Depends(require_perm("account.restrict")),
+                              db: Session = Depends(get_db)):
+    """A warning, an upload or Connect restriction, or a suspension (which
+    needs account.suspend) on the photo's owner, taken from this case. The
+    Safety page's rules (_issue_moderation_action): `message` is the reason
+    the person is shown, and it is also posted to them in their conversation
+    about this case. A report alone never does this: only an admin, here."""
+    if data.kind not in CASE_ACCOUNT_KINDS:
+        raise HTTPException(status_code=422, detail="Unknown action")
+    note = _case_note_text(data.note)
+    report = _locked_case(db, case_id)
+    owner = _case_party_user(db, report, "owner")
+    if owner is None:
+        raise HTTPException(status_code=409,
+                            detail="The photo's owner can no longer be found")
+    action = _issue_moderation_action(
+        db, request, actor, subject_email=owner.email or "", kind=data.kind,
+        category="photo", reason=data.message, internal_note=note or "",
+        duration_days=data.days, report_ids=[], case_id=report.id)
+    _case_event(db, report, actor, "account_action", None, data.kind, note,
+                detail=f"{data.days} days" if data.days else None)
+    report.updated_at = datetime.utcnow().isoformat()
+    label, reason = _case_label(report), action.reason
+    conv = _case_conversation(db, report, "owner", create=True)
+    _post_support_message(db, user=owner, conversation=conv, sender="support",
+                          text=reason, author=actor)
+    _audit(actor, "moderation_action_issue", target=f"action:{action.id}",
+           detail=f"{data.kind} on account {owner.id} · case {label}",
+           severity="warning")
+    return _admin_case_view(db, report)
+
+
+class CaseDuplicateSchema(BaseModel):
+    of: str
+
+
+def _case_id_from(db: Session, value) -> Optional[int]:
+    """A case named by its reference, "#id" or a bare id."""
+    v = (value or "").strip()
+    if _CASE_REF_RE.fullmatch(v.upper()):
+        row = db.query(PhotoReport.id).filter(
+            PhotoReport.case_ref == v.upper()).first()
+        return row[0] if row else None
+    digits = v[1:] if v.startswith("#") else v
+    if digits.isdigit() and len(digits) < 12:
+        return int(digits)
+    return None
+
+
+@app.post("/api/admin/cases/{case_id}/duplicate")
+def admin_case_duplicate(case_id: int, data: CaseDuplicateSchema,
+                         actor: str = Depends(require_perm("case.manage")),
+                         db: Session = Depends(get_db)):
+    """Close this case as a duplicate of another, with an event on both."""
+    target_id = _case_id_from(db, data.of)
+    if target_id is None:
+        raise HTTPException(status_code=404,
+                            detail="No case with that reference")
+    if target_id == case_id:
+        raise HTTPException(status_code=400,
+                            detail="A case can't be a duplicate of itself")
+    # Locked in id order, so two admins linking the same pair cannot
+    # deadlock.
+    locked = {i: _locked_case(db, i) for i in sorted((case_id, target_id))}
+    report, target = locked[case_id], locked[target_id]
+    if target.duplicate_of == report.id:
+        raise HTTPException(status_code=400,
+                            detail="That case is already a duplicate of this one")
+    if report.duplicate_of == target.id:
+        db.commit()
+        return _admin_case_view(db, report)
+    report.duplicate_of = target.id
+    _changed, line = _set_case_status(db, report, "Closed", actor)
+    _case_event(db, report, actor, "duplicate", None, _case_label(target))
+    _case_event(db, target, actor, "duplicate_added", None, _case_label(report))
+    report.updated_at = target.updated_at = datetime.utcnow().isoformat()
+    label, of = _case_label(report), _case_label(target)
+    if line:
+        _post_case_status_line(db, report, line, actor)
+    else:
+        db.commit()
+    _audit(actor, "case_duplicate", target=label, detail=f"of {of}")
+    return _admin_case_view(db, report)
+
+
+class CaseMessageSchema(BaseModel):
+    party: str
+    identity: Optional[str] = None
+    text: Optional[str] = ""
+    file_tokens: Optional[List[str]] = None
+
+
+@app.post("/api/admin/cases/{case_id}/messages")
+def admin_case_message(case_id: int, data: CaseMessageSchema, request: Request,
+                       actor: str = Depends(require_perm("case.message")),
+                       db: Session = Depends(get_db)):
+    """Write to the reporter or the photo's owner, under a sender name that
+    is switched on, with up to SUPPORT_FILES_PER_MESSAGE of this admin's own
+    uploads. The owner's conversation is made by the first message. Each
+    party sees only their own conversation: nothing of the other's is ever
+    in it unless an admin puts it there."""
+    if data.party not in CASE_PARTIES:
+        raise HTTPException(status_code=400,
+                            detail="Choose who the message is for")
+    identity = _usable_identity(db, data.identity)
+    text_ = _support_text(data.text)
+    report = _locked_case(db, case_id)
+    user = _case_party_user(db, report, data.party)
+    if user is None:
+        raise HTTPException(status_code=409,
+                            detail="This traveller's account no longer exists")
+    files = []
+    if data.file_tokens:
+        me = _caller_account(request, db)
+        files = _claim_case_files(db, data.file_tokens, me.id,
+                                  SUPPORT_FILES_PER_MESSAGE, uploader="admin")
+    if not text_ and not files:
+        raise HTTPException(status_code=400, detail="Message is empty")
+    conv = _case_conversation(db, report, data.party, create=True)
+    _mark_traveller_read(db, conv)
+    _case_event(db, report, actor, "message", None, data.party,
+                detail=identity)
+    report.updated_at = datetime.utcnow().isoformat()
+    label, conv_id, conv_ref = _case_label(report), conv.id, conv.ref
+    msg = _post_support_message(db, user=user, conversation=conv,
+                                sender="support", text=text_, files=files,
+                                identity=identity, author=actor)
+    _audit(actor, "case_message", target=label, detail=f"to the {data.party}")
+    return {"message": _admin_message(msg, _identity_names(db), files),
+            "conversation": {"id": conv_id, "ref": conv_ref}}
+
 
 @app.get("/api/app/places/{place_id}/hours")
 def get_place_week_hours(place_id: int, request: Request, db: Session = Depends(get_db)):
@@ -18385,8 +19217,11 @@ import safety_evidence  # noqa: E402
 
 _ca = nearby_ca.load_ca()
 
+# photos_restricted (case-support, 2026-12-06): no new or replaced spot
+# photos. Evidence and support attachments stay allowed, so the person can
+# still answer the case that led to it.
 ACTION_KINDS = ("warning", "nearby_restricted", "connect_restricted",
-                "suspended")
+                "suspended", "photos_restricted")
 
 
 def _iso_now() -> str:
@@ -18494,6 +19329,18 @@ def _refuse_if_restricted(db: Session, email: str) -> None:
     if (_live_action(db, email, "connect_restricted")
             or _live_action(db, email, "suspended")):
         raise HTTPException(status_code=403, detail=_RESTRICTED_COPY)
+
+
+_PHOTOS_RESTRICTED_COPY = ("Your account can't add photos right now. "
+                           "Open Account → Safety for details.")
+
+
+def _refuse_if_photos_restricted(db: Session, email: str) -> None:
+    """403 when `email` may not add or replace spot photos: a live
+    photos_restricted or suspended action."""
+    if (_live_action(db, email, "photos_restricted")
+            or _live_action(db, email, "suspended")):
+        raise HTTPException(status_code=403, detail=_PHOTOS_RESTRICTED_COPY)
 
 
 def _restricted_subjects():
@@ -19940,55 +20787,58 @@ def admin_moderation_actions(subject: str = "", live: str = "",
             "page": page, "page_size": page_size}
 
 
-@app.post("/api/admin/safety/actions")
-def admin_issue_action(data: ModerationActionSchema, request: Request,
-                       actor: str = Depends(require_perm("account.restrict")),
-                       db: Session = Depends(get_db)):
-    """Record a decision and put it in force.
+def _issue_moderation_action(db: Session, request: Request, actor: str, *,
+                             subject_email: str, kind: str, category: str,
+                             reason: str, internal_note: str,
+                             duration_days: Optional[int], report_ids: list,
+                             case_id: Optional[int] = None) -> "ModerationAction":
+    """Record a decision and put it in force, flushed but not committed: the
+    caller commits and audits. Shared by the Safety page and the Moderation
+    Centre, which names the case the action came from.
 
     The reason is shown to the person, so it is required and must say
     something. A warning lapses on its own after WARNING_DAYS; anything else
     lasts `duration_days`, or until revoked when none is given. Reports named
     here must be about this person, and are closed as Actioned.
     """
-    if data.kind not in ACTION_KINDS:
+    if kind not in ACTION_KINDS:
         raise HTTPException(status_code=422, detail="Unknown action")
-    if (data.kind == "suspended"
+    if (kind == "suspended"
             and not admin_roles.has(admin_role_of(request), "account.suspend")):
         raise HTTPException(status_code=403, detail=ADMIN_ROLE_REFUSAL)
-    reason = sanitize_text(data.reason or "").strip()
+    reason = sanitize_text(reason or "").strip()
     if not 10 <= len(reason) <= 1000:
         raise HTTPException(status_code=422,
                             detail="Write a reason the person will understand.")
-    if data.duration_days is not None and not 1 <= data.duration_days <= 3650:
+    if duration_days is not None and not 1 <= duration_days <= 3650:
         raise HTTPException(status_code=422, detail="Duration out of range")
-    subject = data.subject_email.strip().lower()
+    subject = subject_email.strip().lower()
     u = db.query(User).filter(func.lower(User.email) == subject).first()
     if u is None:
         raise HTTPException(status_code=404, detail="No such account")
-    if data.kind == "suspended" and u.role == "Admin":
+    if kind == "suspended" and u.role == "Admin":
         raise HTTPException(status_code=400,
                             detail="Admin accounts cannot be suspended")
     reports = (db.query(SafetyReport)
-                 .filter(SafetyReport.id.in_(data.report_ids or [0])).all())
-    if (len(reports) != len(set(data.report_ids))
+                 .filter(SafetyReport.id.in_(report_ids or [0])).all())
+    if (len(reports) != len(set(report_ids))
             or any((r.reported_email or "").lower() != subject
                    for r in reports)):
         raise HTTPException(status_code=422,
                             detail="Those reports aren't about this person.")
-    days = data.duration_days or (WARNING_DAYS if data.kind == "warning"
-                                  else None)
+    days = duration_days or (WARNING_DAYS if kind == "warning" else None)
     now = datetime.now()
     action = ModerationAction(
-        subject_email=subject, kind=data.kind,
-        category=sanitize_text(data.category).strip()[:40] or "other",
+        subject_email=subject, kind=kind,
+        category=sanitize_text(category).strip()[:40] or "other",
         reason=reason,
-        internal_note=sanitize_text(data.internal_note).strip()[:2000] or None,
-        report_ids=pyjson.dumps(sorted(set(data.report_ids))), actor=actor,
+        internal_note=sanitize_text(internal_note).strip()[:2000] or None,
+        report_ids=pyjson.dumps(sorted(set(report_ids))), actor=actor,
         created_at=now.isoformat(),
-        expires_at=(now + timedelta(days=days)).isoformat() if days else None)
+        expires_at=(now + timedelta(days=days)).isoformat() if days else None,
+        case_id=case_id)
     db.add(action)
-    if data.kind == "suspended" and u.status == "Active":
+    if kind == "suspended" and u.status == "Active":
         # This action now owns the status, so its end may restore it. Only
         # from Active: taking over a Deleted or Pending account would let the
         # suspension's end make it Active, undoing a deletion.
@@ -19997,10 +20847,24 @@ def admin_issue_action(data: ModerationActionSchema, request: Request,
     db.flush()
     for r in reports:
         _close_report(db, r, "Actioned")
+    return action
+
+
+@app.post("/api/admin/safety/actions")
+def admin_issue_action(data: ModerationActionSchema, request: Request,
+                       actor: str = Depends(require_perm("account.restrict")),
+                       db: Session = Depends(get_db)):
+    """Record a decision and put it in force (_issue_moderation_action)."""
+    action = _issue_moderation_action(
+        db, request, actor, subject_email=data.subject_email, kind=data.kind,
+        category=data.category, reason=data.reason,
+        internal_note=data.internal_note, duration_days=data.duration_days,
+        report_ids=data.report_ids)
     db.commit()
     db.refresh(action)
     _audit(actor, "moderation_action_issue", target=f"action:{action.id}",
-           detail=f"{data.kind} on {subject}", severity="warning")
+           detail=f"{data.kind} on {data.subject_email.strip().lower()}",
+           severity="warning")
     return {"action": _action_item(action)}
 
 
