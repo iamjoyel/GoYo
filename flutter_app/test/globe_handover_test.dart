@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter_app/services/globe_handover.dart';
 import 'package:flutter_app/widgets/globe_config.dart';
 import 'package:flutter_test/flutter_test.dart';
