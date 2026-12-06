@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/services/globe_assets.dart';
 import 'package:flutter_app/services/globe_geometry.dart';
 import 'package:flutter_app/widgets/globe_config.dart';
@@ -210,6 +211,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(SchedulerBinding.instance.transientCallbackCount, 0);
     expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('the location ring lies under the spots, never over a count',
+      (tester) async {
+    // Found on the OnePlus: from a world away "you" and every spot share a
+    // point, and a ring painted last covered the cluster's "99+". On the map
+    // the pin's head sits above its point, so nothing is hidden there either.
+    await pumpGlobe(tester, here: const LatLng(0, 0));
+    final globe = tester.renderObject(find.descendant(
+        of: find.byType(GlobeView), matching: find.byType(CustomPaint)).first);
+    // `paints` matches each drawCircle in turn: the ring's three, then the
+    // first spot's white edge and its fill.
+    expect(
+        globe,
+        paints
+          ..circle(radius: 13, color: GoYo.verdigris.withValues(alpha: 0.25))
+          ..circle(radius: 7.5, color: Colors.white)
+          ..circle(radius: 5.5, color: GoYo.verdigris)
+          ..circle(color: Colors.white)
+          ..circle(color: GoYo.abyss));
   });
 
   testWidgets('assets lost while shown fall back to the map', (tester) async {

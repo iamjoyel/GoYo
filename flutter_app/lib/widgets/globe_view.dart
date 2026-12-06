@@ -381,8 +381,10 @@ class _GlobePainter extends CustomPainter {
         // where u jumps from 1 to 0, would draw a line down the Pacific.
         ..setImageSampler(0, texture, filterQuality: FilterQuality.low);
       canvas.drawRect(Offset.zero & size, Paint()..shader = s);
-      _paintMarkers(canvas, cam, alpha);
+      // Under the spots: from this far out "you" share a point with them,
+      // and a ring on top would cover a cluster's count.
       _paintHere(canvas, cam, alpha);
+      _paintMarkers(canvas, cam, alpha);
     } catch (e) {
       hits.clusters = const [];
       final line = e.toString().split('\n').first;
