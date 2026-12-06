@@ -65,10 +65,24 @@ def _accounts():
         db.add(main.User(user_name=email.split("@")[0], email=email,
                          password="x", role=role, status="Active",
                          joined="2026-01-01", admin_role=admin_role))
+    # Other suites' admins stay in the shared CI database, and with a NULL
+    # role each counts as a Super Admin. Set them aside for the test, so the
+    # "last Super Admin" rules see only these accounts, then put them back.
+    others = {u.id: u.admin_role for u in db.query(main.User).filter(
+        main.User.role == "Admin", ~main.User.email.like("roles_%"))}
+    for uid in others:
+        db.query(main.User).filter(main.User.id == uid).update(
+            {main.User.admin_role: "read_only"})
     db.commit()
     db.close()
     main._TOKEN_VERSIONS.clear()
     yield
+    db = main.SessionLocal()
+    for uid, role in others.items():
+        db.query(main.User).filter(main.User.id == uid).update(
+            {main.User.admin_role: role})
+    db.commit()
+    db.close()
 
 
 def _h(email):
