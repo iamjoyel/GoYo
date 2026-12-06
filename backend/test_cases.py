@@ -1117,3 +1117,300 @@ def test_answering_the_reporter_marks_their_messages_read(admins):
     assert _case_message(report.id, party="reporter",
                          text="Thank you").status_code == 200
     assert _cases(q=report.case_ref)["cases"][0]["unread"] == 0
+
+
+# ── the Support inbox: case conversations beside the general threads ────────
+
+def _inbox(**params):
+    params.setdefault("page_size", 100)
+    r = client.get("/api/admin/support", params=params, headers=_ha())
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _say(w, email, ref, text):
+    r = client.post(f"/api/app/support/conversations/{ref}/messages",
+                    json={"text": text}, headers=_h(w, email))
+    assert r.status_code == 200, r.text
+
+
+def test_the_inbox_lists_case_conversations_beside_the_general_thread(admins):
+    w = admins
+    report = _open_case(w)
+    case_ref = _conv_ref(report.id, "reporter")
+    _say(w, REPORTER, "general", "A general question")
+    _say(w, REPORTER, case_ref, "About my report")
+    rows = [t for t in _inbox(q=REPORTER)["threads"]
+            if t["email"] == REPORTER]
+    by_kind = {t["kind"]: t for t in rows}
+    assert set(by_kind) == {"general", "case"} and len(rows) == 2
+    general, case = by_kind["general"], by_kind["case"]
+    assert general["conversation_id"] is None and general["case_ref"] is None
+    assert (general["preview"], general["unread"]) == ("A general question", 1)
+    assert case["conversation_id"] == _conv(report.id, "reporter").id
+    assert (case["case_ref"], case["case_id"], case["party"]) == (
+        report.case_ref, report.id, "reporter")
+    assert case["category_label"] == "Pornography or explicit content"
+    assert (case["preview"], case["unread"]) == ("About my report", 1)
+    assert case["status"] == "Open"
+    assert {t["kind"] for t in _inbox(q=REPORTER, kind="case")["threads"]
+            if t["email"] == REPORTER} == {"case"}
+    assert [t["conversation_id"] for t in _inbox(
+        case_ref=report.case_ref.lower())["threads"]] == [case["conversation_id"]]
+    assert client.get("/api/admin/support", params={"kind": "other"},
+                      headers=_ha()).status_code == 400
+    # waiting and counts are per conversation.
+    db = _db()
+    try:
+        pairs = (db.query(main.SupportMessage.user_email,
+                          main.SupportMessage.conversation_id)
+                 .filter(main.SupportMessage.sender == "user",
+                         main.SupportMessage.read == False)  # noqa: E712
+                 .distinct().count())
+    finally:
+        db.close()
+    whole = _inbox()
+    assert whole["waiting"] == pairs
+    assert sum(whole["counts"].values()) == whole["total"]
+
+
+def test_the_general_thread_no_longer_carries_case_messages(admins):
+    w = admins
+    report = _open_case(w)
+    _say(w, REPORTER, "general", "A general question")
+    _say(w, REPORTER, _conv_ref(report.id, "reporter"), "About my report")
+    r = client.get(f"/api/admin/support/{REPORTER}", headers=_ha())
+    assert r.status_code == 200, r.text
+    assert [m["text"] for m in r.json()["messages"]] == ["A general question"]
+
+
+def test_a_general_reply_reaches_the_traveller_by_push_and_bell(admins):
+    w = admins
+    report = _open_case(w)
+    _say(w, REPORTER, "general", "A general question")
+    _say(w, REPORTER, _conv_ref(report.id, "reporter"), "About my report")
+    r = client.post("/api/admin/support/reply",
+                    json={"email": REPORTER, "text": "Happy to help",
+                          "identity": "goyo_team"}, headers=_ha(AGENT))
+    assert r.status_code == 200, r.text
+    assert w["pushes"] == [([REPORTER], "support",
+                            {"title": "GoYo Team", "ref": "general"})]
+    db = _db()
+    try:
+        bells = [json.loads(n.payload) for n in db.query(
+            main.ConnectNotification).filter(
+            main.ConnectNotification.user_email == REPORTER)]
+    finally:
+        db.close()
+    assert [(b["kind"], b["ref"]) for b in bells] == [
+        ("support_message", "general")]
+    msgs = _app_messages(w, REPORTER, "general")
+    assert (msgs[-1]["text"], msgs[-1]["sender_name"]) == (
+        "Happy to help", "GoYo Team")
+    # Answering the general thread leaves the case's question waiting.
+    rows = {t["kind"]: t for t in _inbox(q=REPORTER)["threads"]}
+    assert (rows["general"]["unread"], rows["case"]["unread"]) == (0, 1)
+    assert client.post("/api/admin/support/reply",
+                       json={"email": REPORTER, "text": "x",
+                             "identity": "nope"},
+                       headers=_ha()).status_code == 400
+
+
+def test_a_case_conversation_is_worked_from_the_inbox(admins):
+    w = admins
+    report = _open_case(w)
+    conv = _conv(report.id, "reporter")
+    _say(w, REPORTER, conv.ref, "About my report")
+    url = f"/api/admin/support/conversations/{conv.id}"
+    r = client.get(url, headers=_ha(RO))
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["conversation"]["party"] == "reporter"
+    assert d["conversation"]["user_id"] == w["users"][REPORTER][0]
+    assert d["conversation"]["user_name"] == "cases_reporter"
+    assert d["case"]["case_ref"] == report.case_ref and d["case"]["id"] == report.id
+    assert [m["text"] for m in d["messages"]][-1] == "About my report"
+    assert d["notes"] == []
+    assert client.get("/api/admin/support/conversations/999999",
+                      headers=_ha()).status_code == 404
+    assert client.patch(url, json={"status": "Resolved"},
+                        headers=_ha(RO)).status_code == 403
+    assert client.patch(url, json={"status": "Closed"},
+                        headers=_ha()).status_code == 400
+    r = client.patch(url, json={"status": "Resolved", "assignee_email": AGENT},
+                     headers=_ha(AGENT))
+    assert r.status_code == 200, r.text
+    c = _conv(report.id, "reporter")
+    assert (c.status, c.assignee_email) == ("Resolved", AGENT) and c.resolved_at
+    r = client.post(f"{url}/messages", json={"text": "Thanks, we're on it"},
+                    headers=_ha(AGENT))
+    assert r.status_code == 200, r.text
+    assert w["pushes"] == [([REPORTER], "support",
+                            {"title": "GoYo Chat Support", "ref": conv.ref})]
+    assert _events(report.id)[-1][:3] == ("message", None, "reporter")
+    assert [t["unread"] for t in _inbox(q=REPORTER)["threads"]
+            if t["kind"] == "case"] == [0]
+    r = client.post(f"{url}/notes", json={"text": "Reporter seems sincere"},
+                    headers=_ha(AGENT))
+    assert r.status_code == 200, r.text
+    d = client.get(url, headers=_ha()).json()
+    assert [n["text"] for n in d["notes"]] == ["Reporter seems sincere"]
+    v = client.get(f"/api/admin/cases/{report.id}", headers=_ha()).json()
+    assert [n["text"] for n in v["notes"]] == ["Reporter seems sincere"]
+    seen = json.dumps(_app_messages(w, REPORTER, conv.ref))
+    assert "sincere" not in seen
+
+
+def test_general_thread_notes_are_kept_by_account(admins):
+    w = admins
+    _say(w, REPORTER, "general", "A general question")
+    url = f"/api/admin/support/notes/{REPORTER}"
+    assert client.post(url, json={"text": " "},
+                       headers=_ha()).status_code == 400
+    assert client.post(url, json={"text": "x"},
+                       headers=_ha(RO)).status_code == 403
+    assert client.post("/api/admin/support/notes/nobody@x.com",
+                       json={"text": "x"}, headers=_ha()).status_code == 404
+    r = client.post(url, json={"text": "Asked twice about refunds"},
+                    headers=_ha(AGENT))
+    assert r.status_code == 200, r.text
+    d = client.get(f"/api/admin/support/{REPORTER}", headers=_ha()).json()
+    assert [(n["text"], n["author_email"]) for n in d["notes"]] == [
+        ("Asked twice about refunds", AGENT)]
+    db = _db()
+    try:
+        note = db.query(main.InternalNote).filter(
+            main.InternalNote.text == "Asked twice about refunds").one()
+        assert note.user_id == w["users"][REPORTER][0]
+        assert note.case_id is None and note.conversation_id is None
+        db.delete(note)
+        db.commit()
+    finally:
+        db.close()
+    assert "refunds" not in json.dumps(_app_messages(w, REPORTER, "general"))
+
+
+# ── settings: report categories and sender names ────────────────────────────
+
+def test_categories_are_added_relabelled_and_switched_off_never_deleted(admins):
+    w = admins
+    url = "/api/admin/report-categories"
+    made = []
+    try:
+        r = client.get(url, headers=_ha(RO))
+        assert r.status_code == 200, r.text
+        cats = {c["key"]: c for c in r.json()["categories"]}
+        assert {k for k, c in cats.items() if c["seeded"]} == set(
+            main.PHOTO_REPORT_REASONS)
+        assert cats["explicit"]["hides_photo"] is True
+        body = {"label": "Privacy issue", "hides_photo": True,
+                "default_priority": "High"}
+        assert client.post(url, json=body, headers=_ha(MOD)).status_code == 403
+        assert client.post(url, json={"label": " "},
+                           headers=_ha()).status_code == 400
+        assert client.post(url, json={**body, "default_priority": "Huge"},
+                           headers=_ha()).status_code == 400
+        r = client.post(url, json=body, headers=_ha())
+        assert r.status_code == 200, r.text
+        made.append(r.json()["category"]["key"])
+        assert made[0] == "privacy_issue"
+        r = client.post(url, json=body, headers=_ha())
+        made.append(r.json()["category"]["key"])
+        assert made[1] == "privacy_issue_2"
+        app = client.get("/api/app/report-categories").json()["categories"]
+        assert "Privacy issue" in [c["label"] for c in app]
+        r = client.patch(f"{url}/privacy_issue",
+                         json={"label": "Privacy", "enabled": False},
+                         headers=_ha())
+        assert r.status_code == 200, r.text
+        assert r.json()["category"]["label"] == "Privacy"
+        app = client.get("/api/app/report-categories").json()["categories"]
+        assert "privacy_issue" not in [c["key"] for c in app]
+        assert _report(w, reason="privacy_issue").status_code == 400
+        assert client.patch(f"{url}/explicit", json={"label": "Explicit"},
+                            headers=_ha()).status_code == 200
+        assert client.patch(f"{url}/nope", json={"label": "Nope"},
+                            headers=_ha()).status_code == 404
+        assert client.delete(f"{url}/privacy_issue",
+                             headers=_ha()).status_code == 405
+    finally:
+        db = _db()
+        try:
+            db.query(main.ReportCategory).filter(
+                main.ReportCategory.key.in_(made or ["-"])).delete(
+                synchronize_session=False)
+            db.get(main.ReportCategory, "explicit").label = (
+                main.PHOTO_REPORT_REASONS["explicit"])
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_the_last_enabled_category_cannot_be_switched_off(admins):
+    db = _db()
+    others = [c.key for c in db.query(main.ReportCategory).filter(
+        main.ReportCategory.enabled == True,           # noqa: E712
+        main.ReportCategory.key != "spam")]
+    try:
+        for key in others:
+            db.get(main.ReportCategory, key).enabled = False
+        db.commit()
+        r = client.patch("/api/admin/report-categories/spam",
+                         json={"enabled": False}, headers=_ha())
+        assert r.status_code == 400
+    finally:
+        for key in others:
+            db.get(main.ReportCategory, key).enabled = True
+        db.commit()
+        db.close()
+
+
+def test_sender_names_are_added_and_the_default_stays_on(admins):
+    w = admins
+    url = "/api/admin/support-identities"
+    try:
+        r = client.get(url, headers=_ha(AGENT))
+        assert r.status_code == 200, r.text
+        names = {i["key"]: i for i in r.json()["identities"]}
+        assert names["goyo_support"]["is_default"] is True
+        assert names["goyo_team"]["display_name"] == "GoYo Team"
+        assert client.post(url, json={"display_name": "GoYo Safety"},
+                           headers=_ha(MOD)).status_code == 403
+        r = client.post(url, json={"display_name": "GoYo Safety"},
+                        headers=_ha())
+        assert r.status_code == 200, r.text
+        assert r.json()["identity"]["key"] == "goyo_safety"
+        assert client.post(url, json={"display_name": "goyo safety"},
+                           headers=_ha()).status_code == 409
+        assert client.patch(f"{url}/goyo_support", json={"enabled": False},
+                            headers=_ha()).status_code == 400
+        r = client.patch(f"{url}/goyo_safety", json={"is_default": True},
+                         headers=_ha())
+        assert r.status_code == 200, r.text
+        names = {i["key"]: i for i in client.get(url, headers=_ha())
+                 .json()["identities"]}
+        assert [k for k, i in names.items() if i["is_default"]] == [
+            "goyo_safety"]
+        report = _open_case(w)
+        assert _case_message(report.id, party="reporter",
+                             text="Hello").status_code == 200
+        msgs = _app_messages(w, REPORTER, _conv_ref(report.id, "reporter"))
+        assert msgs[-1]["sender_name"] == "GoYo Safety"
+        assert client.patch(f"{url}/goyo_support", json={"is_default": True},
+                            headers=_ha()).status_code == 200
+        assert client.patch(f"{url}/goyo_safety", json={"enabled": False},
+                            headers=_ha()).status_code == 200
+        assert client.delete(f"{url}/goyo_safety",
+                             headers=_ha()).status_code == 405
+    finally:
+        db = _db()
+        try:
+            db.query(main.SupportIdentity).filter(
+                main.SupportIdentity.key == "goyo_safety").delete(
+                synchronize_session=False)
+            for row in db.query(main.SupportIdentity):
+                row.is_default = row.key == "goyo_support"
+                row.enabled = True
+            db.commit()
+        finally:
+            db.close()

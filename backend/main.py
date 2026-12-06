@@ -7995,13 +7995,15 @@ SUPPORT_PAGE_SIZE_MAX = 100
 
 def _support_status_expr():
     """`COALESCE(status, 'Open')`, which is the ONLY safe way to read a
-    thread's status.
+    thread's status. A case conversation (support_conversations) has its
+    own, which comes first; the query must join both tables.
 
     support_threads rows are lazy: most conversations have no row at all, so
     `SupportThread.status == "Open"` excludes every conversation nobody has
     touched -- and an operator reads the resulting empty list as "no work".
     """
-    return func.coalesce(SupportThread.status, "Open")
+    return func.coalesce(SupportConversation.status, SupportThread.status,
+                         "Open")
 
 def _support_unread_case():
     """1 for a question still waiting on a reply, 0 for anything else.
@@ -8016,7 +8018,8 @@ def _support_unread_case():
         else_=0)
 
 def _support_previews(db: Session, addresses: list) -> dict:
-    """{address: the newest message's text} for one page, in ONE query.
+    """{(address, conversation id or None): the newest message's text} for
+    one page, in ONE query.
 
     The window does the picking inside the database, so this returns one row
     per address instead of one per message. A correlated subquery per row, or
@@ -8028,25 +8031,34 @@ def _support_previews(db: Session, addresses: list) -> dict:
         return {}
     ranked = (db.query(
                   SupportMessage.user_email.label("email"),
+                  SupportMessage.conversation_id.label("conv_id"),
                   SupportMessage.text.label("text"),
                   func.row_number().over(
-                      partition_by=SupportMessage.user_email,
+                      partition_by=[SupportMessage.user_email,
+                                    SupportMessage.conversation_id],
                       # Same ordering as the MAX(created_at) the list sorts
                       # on, or the preview could belong to a different message
                       # than last_at reports.
                       order_by=[SupportMessage.created_at.desc(),
                                 SupportMessage.id.desc()]).label("row_no"))
               .filter(SupportMessage.user_email.in_(addresses)).subquery())
-    return {r.email: r.text for r in
-            db.query(ranked.c.email, ranked.c.text)
+    return {(r.email, r.conv_id): r.text for r in
+            db.query(ranked.c.email, ranked.c.conv_id, ranked.c.text)
               .filter(ranked.c.row_no == 1).all()}
 
 @app.get("/api/admin/support")
 def admin_support_threads(page: int = 1,
                           page_size: int = SUPPORT_PAGE_SIZE_DEFAULT,
                           status: str = "", assignee: str = "",
+                          kind: str = "", case_ref: str = "", q: str = "",
                           db: Session = Depends(get_db)):
     """One page of conversation SUMMARIES, most recently active first.
+
+    A conversation is a traveller's general thread (messages with no
+    conversation_id, decorated by the lazy support_threads row) or one of
+    their case conversations (support_conversations). `kind` narrows to
+    general or case, `case_ref` to one case, and `q` searches the address,
+    the username and the case reference.
 
     No messages: the history of a conversation arrives from
     GET /api/admin/support/{email} when one is opened. What this endpoint used
@@ -8062,20 +8074,39 @@ def admin_support_threads(page: int = 1,
     shrink as the admin paged forward with nothing to say so.
     """
     status_expr = _support_status_expr()
-    # A thread is still whatever you get by grouping the messages; the row in
-    # support_threads only decorates it, which is why the grouping comes first
-    # and the two LEFT JOINs hang off it.
+    assignee_expr = func.coalesce(SupportConversation.assignee_email,
+                                  SupportThread.assignee_email)
+    # A thread is still whatever you get by grouping the messages; the rows
+    # in support_threads and support_conversations only decorate it, which
+    # is why the grouping comes first and the LEFT JOINs hang off it.
     grouped = (db.query(SupportMessage.user_email.label("email"),
+                        SupportMessage.conversation_id.label("conv_id"),
                         func.max(SupportMessage.created_at).label("last_at"),
                         func.sum(_support_unread_case()).label("unread"))
-               .group_by(SupportMessage.user_email)
+               .group_by(SupportMessage.user_email,
+                         SupportMessage.conversation_id)
                .subquery())
-    query = (db.query(grouped.c.email, grouped.c.last_at, grouped.c.unread,
-                      status_expr.label("status"),
-                      SupportThread.assignee_email, User.user_name)
-             .select_from(grouped)
-             .outerjoin(SupportThread,
-                        SupportThread.user_email == grouped.c.email)
+
+    def decorated(q_):
+        # The thread row belongs to the general thread only.
+        return (q_.outerjoin(SupportThread,
+                             and_(SupportThread.user_email == grouped.c.email,
+                                  grouped.c.conv_id.is_(None)))
+                .outerjoin(SupportConversation,
+                           SupportConversation.id == grouped.c.conv_id))
+
+    query = (decorated(
+                db.query(grouped.c.email, grouped.c.conv_id, grouped.c.last_at,
+                         grouped.c.unread, status_expr.label("status"),
+                         assignee_expr.label("assignee_email"),
+                         User.user_name, SupportConversation.party,
+                         PhotoReport.id.label("case_id"), PhotoReport.case_ref,
+                         PhotoReport.reason,
+                         ReportCategory.label.label("category_label"))
+                .select_from(grouped))
+             .outerjoin(PhotoReport,
+                        PhotoReport.id == SupportConversation.case_id)
+             .outerjoin(ReportCategory, ReportCategory.key == PhotoReport.reason)
              # The join that kills the N+1: the traveller's name arrives with
              # the page instead of one query per thread.
              .outerjoin(User, User.email == grouped.c.email))
@@ -8092,31 +8123,58 @@ def admin_support_threads(page: int = 1,
         query = query.filter(status_expr == wanted)
     who = (assignee or "").strip()
     if who:
-        query = query.filter(SupportThread.assignee_email == who)
+        query = query.filter(assignee_expr == who)
+    if kind.strip():
+        if kind.strip() not in ("general", "case"):
+            raise HTTPException(status_code=400, detail="Unknown kind")
+        query = query.filter(grouped.c.conv_id.is_(None)
+                             if kind.strip() == "general"
+                             else grouped.c.conv_id.isnot(None))
+    if case_ref.strip():
+        query = query.filter(PhotoReport.case_ref == case_ref.strip().upper())
+    text_q = (q or "").strip()
+    if text_q:
+        like = "%" + (text_q.replace("\\", "\\\\").replace("%", "\\%")
+                      .replace("_", "\\_")) + "%"
+        query = query.filter(or_(
+            grouped.c.email.ilike(like, escape="\\"),
+            User.user_name.ilike(like, escape="\\"),
+            PhotoReport.case_ref == text_q.upper()))
 
     total = query.count()
     page_size = max(1, min(page_size, SUPPORT_PAGE_SIZE_MAX))
     page = max(1, page)
     # email breaks ties, so two conversations whose newest messages share a
     # timestamp keep a stable order and neither slips between two pages.
-    rows = (query.order_by(grouped.c.last_at.desc(), grouped.c.email.asc())
+    rows = (query.order_by(grouped.c.last_at.desc(), grouped.c.email.asc(),
+                           grouped.c.conv_id.asc())
             .limit(page_size).offset((page - 1) * page_size).all())
 
-    previews = _support_previews(db, [r.email for r in rows])
+    previews = _support_previews(db, list({r.email for r in rows}))
     threads = [{"email": r.email,
                 # Falls back to the address: a null here renders as a blank
                 # line, and support conversations outlive accounts.
                 "user_name": r.user_name or r.email,
                 "last_at": r.last_at,
-                "preview": previews.get(r.email, ""),
+                "preview": previews.get((r.email, r.conv_id), ""),
                 "unread": int(r.unread or 0),
                 "status": r.status,
-                "assignee_email": r.assignee_email} for r in rows]
+                "assignee_email": r.assignee_email,
+                "kind": "general" if r.conv_id is None else "case",
+                "conversation_id": r.conv_id, "party": r.party,
+                "case_id": r.case_id, "case_ref": r.case_ref,
+                "category_label": (
+                    (r.category_label
+                     or PHOTO_REPORT_REASONS.get(r.reason, r.reason))
+                    if r.reason else None)} for r in rows]
 
-    waiting = (db.query(func.count(func.distinct(SupportMessage.user_email)))
-               .filter(SupportMessage.sender == "user",
-                       func.coalesce(SupportMessage.read, False) == False)  # noqa: E712
-               .scalar() or 0)
+    # Per conversation: a traveller waiting in two conversations is two.
+    pairs = (db.query(SupportMessage.user_email,
+                      SupportMessage.conversation_id)
+             .filter(SupportMessage.sender == "user",
+                     func.coalesce(SupportMessage.read, False) == False)  # noqa: E712
+             .distinct().subquery())
+    waiting = db.query(func.count()).select_from(pairs).scalar() or 0
 
     # Every status present even at zero, so a missing key never has to be read
     # as "none". Counted over conversations rather than messages, and through
@@ -8124,13 +8182,8 @@ def admin_support_threads(page: int = 1,
     # every untouched conversation lands under a null key, so the chips and
     # the list disagree and neither is wrong.
     counts = {s: 0 for s in SUPPORT_STATUSES}
-    for value, n in (db.query(status_expr,
-                              func.count(func.distinct(
-                                  SupportMessage.user_email)))
-                     .select_from(SupportMessage)
-                     .outerjoin(SupportThread,
-                                SupportThread.user_email ==
-                                SupportMessage.user_email)
+    for value, n in (decorated(db.query(status_expr, func.count())
+                               .select_from(grouped))
                      .group_by(status_expr).all()):
         if value in counts:
             counts[value] = n
@@ -8141,6 +8194,8 @@ def admin_support_threads(page: int = 1,
 class SupportReplySchema(BaseModel):
     email: str
     text: str
+    identity: Optional[str] = None
+    file_tokens: Optional[List[str]] = None
 
 class AdminNoticeSchema(BaseModel):
     title: str
@@ -8200,11 +8255,22 @@ def admin_send_notice(data: AdminNoticeSchema,
     return {"status": "sent", "recipients": len(recipients)}
 
 @app.post("/api/admin/support/reply")
-def admin_support_reply(data: SupportReplySchema,
+def admin_support_reply(data: SupportReplySchema, request: Request,
                         actor: str = Depends(require_perm("case.message")),
                         db: Session = Depends(get_db)):
-    text = sanitize_text(data.text).strip()[:SUPPORT_MAX_LEN]
-    if not text:
+    """Answer a traveller's general thread, under a sender name that is
+    switched on (the default when none is named), with up to
+    SUPPORT_FILES_PER_MESSAGE of this admin's own uploads. Goes through
+    _post_support_message, so a traveller with an account gets the push and
+    the bell row; one whose account is gone still has the words stored."""
+    text = sanitize_text(data.text or "").strip()[:SUPPORT_MAX_LEN]
+    identity = _usable_identity(db, data.identity)
+    files = []
+    if data.file_tokens:
+        me = _caller_account(request, db)
+        files = _claim_case_files(db, data.file_tokens, me.id,
+                                  SUPPORT_FILES_PER_MESSAGE, uploader="admin")
+    if not text and not files:
         raise HTTPException(status_code=400, detail="Reply is empty")
     email = data.email.strip().lower()
     # The same rule the sibling PATCH applies (and the detail GET before it):
@@ -8220,16 +8286,18 @@ def admin_support_reply(data: SupportReplySchema,
     # thread, and the broadcast notice composer is the tool for reaching
     # everyone else.
     known = (db.query(SupportMessage.id)
-               .filter(SupportMessage.user_email == email).first() is not None
+               .filter(SupportMessage.user_email == email,
+                       SupportMessage.conversation_id.is_(None))
+               .first() is not None
              or db.query(SupportThread.user_email)
                   .filter(SupportThread.user_email == email).first() is not None)
     if not known:
         raise HTTPException(status_code=404, detail="No such conversation")
-    db.add(SupportMessage(user_email=email, sender="support", text=text,
-                          created_at=datetime.now().isoformat(), read=False))
     # The traveller's questions are answered — stop them counting as waiting.
+    # The general thread's only: a case conversation is answered in its own.
     (db.query(SupportMessage)
        .filter(SupportMessage.user_email == email,
+               SupportMessage.conversation_id.is_(None),
                SupportMessage.sender == "user")
        .update({SupportMessage.read: True}, synchronize_session=False))
     # Touch the thread record, get-or-create: rows are lazy, so for most
@@ -8244,9 +8312,216 @@ def admin_support_reply(data: SupportReplySchema,
         thread = SupportThread(user_email=email, status="Open")
         db.add(thread)
     thread.updated_at = datetime.now().isoformat()
-    db.commit()
+    user = db.query(User).filter(func.lower(User.email) == email).first()
+    if user is not None:
+        _post_support_message(db, user=user, conversation=None,
+                              sender="support", text=text, files=files,
+                              identity=identity, author=actor)
+    else:
+        if files:
+            raise HTTPException(
+                status_code=409,
+                detail="This traveller's account is gone, so it can't "
+                       "receive images")
+        db.add(SupportMessage(user_email=email, sender="support", text=text,
+                              created_at=datetime.now().isoformat(),
+                              read=False, identity=identity,
+                              author_email=actor, kind="text"))
+        db.commit()
     _audit(actor, "support_reply", target=email)
     return {"status": "sent"}
+
+
+# ── Admin: case conversations in the Support inbox (case-support) ──────────
+# ROUTE ORDER: literal /api/admin/support/<word>/... paths, declared above
+# the /api/admin/support/{email} pair below for the reason given there.
+
+def _admin_note(n) -> dict:
+    return {"id": n.id, "author_email": n.author_email, "text": n.text,
+            "created_at": n.created_at}
+
+
+def _admin_conversation(db: Session, conv_id: int, lock: bool = False):
+    q = db.query(SupportConversation).filter(SupportConversation.id == conv_id)
+    if lock:
+        q = q.with_for_update().populate_existing()
+    conv = q.first()
+    if conv is None:
+        raise HTTPException(status_code=404, detail="No such conversation")
+    return conv
+
+
+def _admin_conversation_view(db: Session, conv) -> dict:
+    """One case conversation as the Support inbox opens it: the traveller
+    (id and name, never the address), the case it is about, its messages,
+    and the case's internal notes."""
+    names = _identity_names(db)
+    user = db.get(User, conv.user_id) if conv.user_id else None
+    report = db.get(PhotoReport, conv.case_id) if conv.case_id else None
+    body = _admin_case_conversation(db, conv, names)
+    messages = body.pop("messages")
+    case_view = None
+    if report is not None:
+        st = _case_status_of(report)
+        case_view = {"id": report.id, "case_ref": report.case_ref,
+                     "label": _case_label(report),
+                     "category_label": _category_labels(db).get(
+                         report.reason, report.reason),
+                     "status": st, "solved": st in CASE_SOLVED,
+                     "priority": report.priority or "Normal",
+                     "assignee_email": report.assignee_email,
+                     "place_name": report.place_name}
+    notes = db.query(InternalNote).filter(
+        InternalNote.case_id == conv.case_id if conv.case_id
+        else InternalNote.conversation_id == conv.id)
+    return {"conversation": {**body, "party": conv.party,
+                             "user_id": conv.user_id,
+                             "user_name": (_public_name(user.user_name)
+                                           if user is not None else None),
+                             "user_status": (user.status if user is not None
+                                             else None)},
+            "case": case_view, "messages": messages,
+            "notes": [_admin_note(n) for n in notes.order_by(InternalNote.id)]}
+
+
+@app.get("/api/admin/support/conversations/{conv_id}")
+def admin_support_conversation(conv_id: int,
+                               actor: str = Depends(require_perm("case.view")),
+                               db: Session = Depends(get_db)):
+    return _admin_conversation_view(db, _admin_conversation(db, conv_id))
+
+
+class SupportConversationUpdateSchema(BaseModel):
+    status: Optional[str] = None
+    assignee_email: Optional[str] = None
+
+
+@app.patch("/api/admin/support/conversations/{conv_id}")
+def admin_update_support_conversation(
+        conv_id: int, data: SupportConversationUpdateSchema,
+        actor: str = Depends(require_perm("case.manage")),
+        db: Session = Depends(get_db)):
+    """Resolve, reopen or assign one case conversation, on the general
+    thread's PATCH rules: a field left out is left alone, an explicit null
+    assignee clears it, and everything is checked before the row is
+    touched. The case keeps its own status (PATCH /api/admin/cases/{id}),
+    which moves its conversations when it is solved or reopened."""
+    status = None
+    if data.status is not None:
+        if data.status not in SUPPORT_STATUSES:
+            raise HTTPException(status_code=400, detail="Unknown status")
+        status = data.status
+    sets_assignee = "assignee_email" in data.model_fields_set
+    assignee = None
+    if sets_assignee:
+        asked = sanitize_text(data.assignee_email or "").strip()
+        if asked:
+            assignee = _active_admin_addresses(db).get(asked.lower())
+            if assignee is None:
+                raise HTTPException(status_code=400,
+                                    detail="Assignee must be an active admin")
+    conv = _admin_conversation(db, conv_id, lock=True)
+    now = datetime.now().isoformat()
+    if status is not None:
+        conv.status = status
+        conv.resolved_at = now if status == "Resolved" else None
+    if sets_assignee:
+        conv.assignee_email = assignee
+    conv.updated_at = now
+    db.commit()
+    _audit(actor, "support_conversation_update",
+           target=f"conversation:{conv_id}", detail=conv.status)
+    return _admin_conversation_view(db, conv)
+
+
+class SupportConversationPostSchema(BaseModel):
+    identity: Optional[str] = None
+    text: Optional[str] = ""
+    file_tokens: Optional[List[str]] = None
+
+
+@app.post("/api/admin/support/conversations/{conv_id}/messages")
+def admin_support_conversation_post(
+        conv_id: int, data: SupportConversationPostSchema, request: Request,
+        actor: str = Depends(require_perm("case.message")),
+        db: Session = Depends(get_db)):
+    """Answer a case conversation from the inbox: the same message the
+    Moderation Centre sends (admin_case_message), to whoever this
+    conversation is with."""
+    identity = _usable_identity(db, data.identity)
+    text_ = _support_text(data.text)
+    conv = _admin_conversation(db, conv_id, lock=True)
+    user = db.get(User, conv.user_id) if conv.user_id else None
+    if user is None:
+        raise HTTPException(status_code=409,
+                            detail="This traveller's account no longer exists")
+    files = []
+    if data.file_tokens:
+        me = _caller_account(request, db)
+        files = _claim_case_files(db, data.file_tokens, me.id,
+                                  SUPPORT_FILES_PER_MESSAGE, uploader="admin")
+    if not text_ and not files:
+        raise HTTPException(status_code=400, detail="Message is empty")
+    _mark_traveller_read(db, conv)
+    report = db.get(PhotoReport, conv.case_id) if conv.case_id else None
+    if report is not None:
+        _case_event(db, report, actor, "message", None, conv.party,
+                    detail=identity)
+        report.updated_at = datetime.utcnow().isoformat()
+    msg = _post_support_message(db, user=user, conversation=conv,
+                                sender="support", text=text_, files=files,
+                                identity=identity, author=actor)
+    _audit(actor, "support_conversation_message",
+           target=f"conversation:{conv_id}")
+    return {"message": _admin_message(msg, _identity_names(db), files)}
+
+
+class SupportNoteSchema(BaseModel):
+    text: str
+
+
+@app.post("/api/admin/support/conversations/{conv_id}/notes")
+def admin_support_conversation_note(
+        conv_id: int, data: SupportNoteSchema,
+        actor: str = Depends(require_perm("case.message")),
+        db: Session = Depends(get_db)):
+    """An internal note on a case conversation. It belongs to the case, so
+    the Moderation Centre shows it too."""
+    text_ = _case_note_text(data.text)
+    if not text_:
+        raise HTTPException(status_code=400, detail="Note is empty")
+    conv = _admin_conversation(db, conv_id)
+    note = InternalNote(case_id=conv.case_id, conversation_id=conv.id,
+                        user_id=conv.user_id, author_email=actor, text=text_,
+                        created_at=datetime.now().isoformat())
+    db.add(note)
+    report = db.get(PhotoReport, conv.case_id) if conv.case_id else None
+    if report is not None:
+        _case_event(db, report, actor, "note_added")
+    db.commit()
+    return {"note": _admin_note(note)}
+
+
+@app.post("/api/admin/support/notes/{email}")
+def admin_support_general_note(email: str, data: SupportNoteSchema,
+                               actor: str = Depends(require_perm("case.message")),
+                               db: Session = Depends(get_db)):
+    """An internal note on a traveller's general thread, kept by their
+    account id: an address can move to another account, a note must not."""
+    text_ = _case_note_text(data.text)
+    if not text_:
+        raise HTTPException(status_code=400, detail="Note is empty")
+    address = (email or "").strip().lower()
+    user = db.query(User).filter(func.lower(User.email) == address).first()
+    if user is None:
+        raise HTTPException(status_code=404,
+                            detail="No account with that address")
+    note = InternalNote(user_id=user.id, author_email=actor, text=text_,
+                        created_at=datetime.now().isoformat())
+    db.add(note)
+    db.commit()
+    return {"note": _admin_note(note)}
+
 
 # ROUTE ORDER: FastAPI matches in declaration order, and an address is just a
 # path segment -- /api/admin/support/{email} matches "reply", "export.csv" or
@@ -8293,7 +8568,8 @@ def admin_support_thread(email: str, db: Session = Depends(get_db)):
     """
     address = (email or "").strip().lower()
     rows = (db.query(SupportMessage)
-            .filter(SupportMessage.user_email == address)
+            .filter(SupportMessage.user_email == address,
+                    SupportMessage.conversation_id.is_(None))
             .order_by(SupportMessage.created_at.desc(),
                       SupportMessage.id.desc())
             .limit(SUPPORT_MESSAGE_MAX).all())
@@ -8306,11 +8582,32 @@ def admin_support_thread(email: str, db: Session = Depends(get_db)):
         # leave the admin unable to open something they can see.
         raise HTTPException(status_code=404, detail="No such conversation")
 
+    names = _identity_names(db)
+    files: dict = {}
+    for f in (db.query(CaseFile)
+              .filter(CaseFile.message_id.in_([r.id for r in rows] or [-1]))
+              .order_by(CaseFile.id)):
+        files.setdefault(f.message_id, []).append(f)
+    user = db.query(User).filter(func.lower(User.email) == address).first()
+    notes = (db.query(InternalNote)
+             .filter(InternalNote.user_id == user.id,
+                     InternalNote.case_id.is_(None),
+                     InternalNote.conversation_id.is_(None))
+             .order_by(InternalNote.id).all() if user is not None else [])
     return {
         "thread": _support_thread_payload(db, address, row),
+        # The fields from before cases first; the rest say who sent it,
+        # under which name, and what came with it.
         "messages": [{"id": r.id, "sender": r.sender, "text": r.text,
-                      "created_at": r.created_at, "read": bool(r.read)}
+                      "created_at": r.created_at, "read": bool(r.read),
+                      "identity": r.identity,
+                      "sender_name": (_sender_name(names, r.identity)
+                                      if r.sender == "support" else None),
+                      "author_email": r.author_email,
+                      "kind": r.kind or "text",
+                      "files": [_admin_file(f) for f in files.get(r.id, [])]}
                      for r in rows],
+        "notes": [_admin_note(n) for n in notes],
     }
 
 class SupportThreadUpdateSchema(BaseModel):
@@ -8367,7 +8664,8 @@ def admin_update_support_thread(email: str, data: SupportThreadUpdateSchema,
            .filter(SupportThread.user_email == address).first())
     if row is None:
         has_messages = (db.query(SupportMessage.id)
-                        .filter(SupportMessage.user_email == address)
+                        .filter(SupportMessage.user_email == address,
+                                SupportMessage.conversation_id.is_(None))
                         .first() is not None)
         if not has_messages:
             # The detail GET's rule exactly: no messages and no row is not a
@@ -13344,8 +13642,15 @@ def _support_text(raw) -> str:
 
 
 def _usable_identity(db: Session, key) -> str:
-    """A sender name an admin may write under: known and switched on."""
-    key = (key or "").strip() or DEFAULT_SUPPORT_IDENTITY
+    """A sender name an admin may write under: known and switched on. None
+    or blank is the default the admins chose (is_default)."""
+    key = (key or "").strip()
+    if not key:
+        row = (db.query(SupportIdentity.key)
+               .filter(SupportIdentity.is_default == True,      # noqa: E712
+                       SupportIdentity.enabled == True)          # noqa: E712
+               .first())
+        key = row[0] if row else DEFAULT_SUPPORT_IDENTITY
     row = db.get(SupportIdentity, key)
     if row is None or not row.enabled:
         raise HTTPException(status_code=400,
@@ -14097,6 +14402,237 @@ def admin_case_message(case_id: int, data: CaseMessageSchema, request: Request,
     _audit(actor, "case_message", target=label, detail=f"to the {data.party}")
     return {"message": _admin_message(msg, _identity_names(db), files),
             "conversation": {"id": conv_id, "ref": conv_ref}}
+
+
+# ── Admin: report categories and sender names (case-support) ──────────────
+# Written by Super Admins only (settings.moderation); every admin may read
+# them, since the case and support pages show them. Nothing is ever deleted:
+# reports keep a category's key and messages a sender's.
+SETTINGS_LABEL_MAX = 60
+
+
+def _settings_label(raw, what: str) -> str:
+    label = sanitize_text(raw or "").strip()
+    if not 2 <= len(label) <= SETTINGS_LABEL_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail=f"A {what} needs 2 to {SETTINGS_LABEL_MAX} characters")
+    return label
+
+
+def _settings_key(db: Session, model, label: str, fallback: str) -> str:
+    """A key made once from the first label and never changed after: lower
+    case, underscores, and a number if it is taken."""
+    base = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")[:40] or fallback
+    key, n = base, 2
+    while db.get(model, key) is not None:
+        key, n = f"{base}_{n}", n + 1
+    return key
+
+
+def _category_item(c) -> dict:
+    return {"key": c.key, "label": c.label, "enabled": bool(c.enabled),
+            "hides_photo": bool(c.hides_photo),
+            "default_priority": c.default_priority or "Normal",
+            "sort_order": c.sort_order or 0,
+            "seeded": c.key in PHOTO_REPORT_REASONS,
+            "created_at": c.created_at, "updated_at": c.updated_at}
+
+
+@app.get("/api/admin/report-categories")
+def admin_report_categories(actor: str = Depends(require_perm("case.view")),
+                            db: Session = Depends(get_db)):
+    rows = (db.query(ReportCategory)
+            .order_by(ReportCategory.sort_order, ReportCategory.key).all())
+    return {"categories": [_category_item(c) for c in rows]}
+
+
+class ReportCategoryCreateSchema(BaseModel):
+    label: str
+    hides_photo: bool = False
+    default_priority: str = "Normal"
+    enabled: bool = True
+
+
+class ReportCategoryUpdateSchema(BaseModel):
+    label: Optional[str] = None
+    hides_photo: Optional[bool] = None
+    default_priority: Optional[str] = None
+    enabled: Optional[bool] = None
+    sort_order: Optional[int] = None
+
+
+@app.post("/api/admin/report-categories")
+def admin_add_report_category(
+        data: ReportCategoryCreateSchema,
+        actor: str = Depends(require_perm("settings.moderation")),
+        db: Session = Depends(get_db)):
+    """A new reason a photo can be reported. `hides_photo`: enough reports
+    of it hold the photo until an admin looks (never a penalty on anyone)."""
+    label = _settings_label(data.label, "category")
+    if data.default_priority not in CASE_PRIORITIES:
+        raise HTTPException(status_code=400, detail="Unknown priority")
+    now = datetime.now().isoformat()
+    last = db.query(func.max(ReportCategory.sort_order)).scalar() or 0
+    row = ReportCategory(
+        key=_settings_key(db, ReportCategory, label, "category"), label=label,
+        enabled=data.enabled, hides_photo=data.hides_photo,
+        default_priority=data.default_priority, sort_order=last + 1,
+        created_at=now, updated_at=now)
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Try again")
+    _audit(actor, "report_category_add", target=row.key, detail=label)
+    return {"category": _category_item(row)}
+
+
+@app.patch("/api/admin/report-categories/{key}")
+def admin_update_report_category(
+        key: str, data: ReportCategoryUpdateSchema,
+        actor: str = Depends(require_perm("settings.moderation")),
+        db: Session = Depends(get_db)):
+    """Relabel, reorder, switch on or off, or change what a category does.
+    The key never changes; the last category switched on stays on, or
+    travellers would have no way to report a photo."""
+    label = (_settings_label(data.label, "category")
+             if data.label is not None else None)
+    if (data.default_priority is not None
+            and data.default_priority not in CASE_PRIORITIES):
+        raise HTTPException(status_code=400, detail="Unknown priority")
+    row = (db.query(ReportCategory).filter(ReportCategory.key == key)
+           .with_for_update().first())
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such category")
+    if data.enabled is False and row.enabled:
+        others = (db.query(func.count(ReportCategory.key))
+                  .filter(ReportCategory.enabled == True,        # noqa: E712
+                          ReportCategory.key != key).scalar())
+        if not others:
+            raise HTTPException(status_code=400,
+                                detail="Keep at least one category switched on")
+    if label is not None:
+        row.label = label
+    for field in ("hides_photo", "default_priority", "enabled", "sort_order"):
+        value = getattr(data, field)
+        if value is not None:
+            setattr(row, field, value)
+    row.updated_at = datetime.now().isoformat()
+    db.commit()
+    _audit(actor, "report_category_update", target=key,
+           detail=", ".join(sorted(data.model_fields_set)))
+    return {"category": _category_item(row)}
+
+
+def _identity_item(i) -> dict:
+    return {"key": i.key, "display_name": i.display_name,
+            "enabled": bool(i.enabled), "is_default": bool(i.is_default),
+            "sort_order": i.sort_order or 0,
+            "seeded": i.key in dict(_SEED_SUPPORT_IDENTITIES),
+            "created_at": i.created_at, "updated_at": i.updated_at}
+
+
+def _identity_name_taken(db: Session, name: str, except_key=None) -> bool:
+    q = db.query(SupportIdentity.key).filter(
+        func.lower(SupportIdentity.display_name) == name.lower())
+    if except_key is not None:
+        q = q.filter(SupportIdentity.key != except_key)
+    return q.first() is not None
+
+
+@app.get("/api/admin/support-identities")
+def admin_support_identities(actor: str = Depends(require_perm("case.view")),
+                             db: Session = Depends(get_db)):
+    rows = (db.query(SupportIdentity)
+            .order_by(SupportIdentity.sort_order, SupportIdentity.key).all())
+    return {"identities": [_identity_item(i) for i in rows]}
+
+
+class SupportIdentityCreateSchema(BaseModel):
+    display_name: str
+
+
+class SupportIdentityUpdateSchema(BaseModel):
+    display_name: Optional[str] = None
+    enabled: Optional[bool] = None
+    is_default: Optional[bool] = None
+    sort_order: Optional[int] = None
+
+
+@app.post("/api/admin/support-identities")
+def admin_add_support_identity(
+        data: SupportIdentityCreateSchema,
+        actor: str = Depends(require_perm("settings.moderation")),
+        db: Session = Depends(get_db)):
+    """A new name support messages can go out under. Two senders never
+    share a name: a traveller could not tell them apart."""
+    name = _settings_label(data.display_name, "sender name")
+    if _identity_name_taken(db, name):
+        raise HTTPException(status_code=409,
+                            detail="Another sender already uses that name")
+    now = datetime.now().isoformat()
+    last = db.query(func.max(SupportIdentity.sort_order)).scalar() or 0
+    row = SupportIdentity(
+        key=_settings_key(db, SupportIdentity, name, "sender"),
+        display_name=name, enabled=True, is_default=False,
+        sort_order=last + 1, created_at=now, updated_at=now)
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Try again")
+    _audit(actor, "support_identity_add", target=row.key, detail=name)
+    return {"identity": _identity_item(row)}
+
+
+@app.patch("/api/admin/support-identities/{key}")
+def admin_update_support_identity(
+        key: str, data: SupportIdentityUpdateSchema,
+        actor: str = Depends(require_perm("settings.moderation")),
+        db: Session = Depends(get_db)):
+    """Rename, reorder, switch on or off, or make the default. The default
+    stays switched on, and stops being the default only when another one
+    becomes it."""
+    name = (_settings_label(data.display_name, "sender name")
+            if data.display_name is not None else None)
+    if name is not None and _identity_name_taken(db, name, except_key=key):
+        raise HTTPException(status_code=409,
+                            detail="Another sender already uses that name")
+    row = (db.query(SupportIdentity).filter(SupportIdentity.key == key)
+           .with_for_update().first())
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such sender")
+    if data.is_default is False and row.is_default:
+        raise HTTPException(status_code=400,
+                            detail="Make another sender the default first")
+    if data.enabled is False and row.is_default:
+        raise HTTPException(status_code=400,
+                            detail="The default sender can't be switched off")
+    if data.is_default and (data.enabled is False
+                            or (data.enabled is None and not row.enabled)):
+        raise HTTPException(status_code=400,
+                            detail="Switch this sender on first")
+    if name is not None:
+        row.display_name = name
+    if data.enabled is not None:
+        row.enabled = data.enabled
+    if data.sort_order is not None:
+        row.sort_order = data.sort_order
+    if data.is_default:
+        for other in db.query(SupportIdentity).filter(
+                SupportIdentity.key != key,
+                SupportIdentity.is_default == True):            # noqa: E712
+            other.is_default = False
+        row.is_default = True
+    row.updated_at = datetime.now().isoformat()
+    db.commit()
+    _audit(actor, "support_identity_update", target=key,
+           detail=", ".join(sorted(data.model_fields_set)))
+    return {"identity": _identity_item(row)}
+
 
 
 @app.get("/api/app/places/{place_id}/hours")
