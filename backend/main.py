@@ -328,6 +328,12 @@ MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
 # framing around it. The Caddyfile's request_body is a little larger, so it only
 # catches what gets past this one.
 MAX_REQUEST_BODY_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024  # 9 MB
+# Evidence and support attachments (case_files) may be 10 MB each, the owner's
+# choice (2026-12-06), so their two upload routes, and only those, get a body
+# cap to match. The Caddyfile makes the same exception.
+CASE_FILE_MAX_BYTES = 10 * 1024 * 1024
+CASE_FILE_REQUEST_BODY_BYTES = CASE_FILE_MAX_BYTES + 1024 * 1024  # 11 MB
+CASE_FILE_UPLOAD_PATHS = ("/api/app/support/files", "/api/admin/support/files")
 
 # ── Media storage backend ────────────────────────────────────────────────
 # Cloudflare R2 (S3-compatible) when all five vars are set, else local disk.
@@ -433,6 +439,51 @@ def _put_object(file_name: str, data: bytes, content_type: str,
             buffer.write(data)
 
 
+# Where private objects live when there is no R2: evidence/ (sealed case
+# files). Never mounted, unlike ./uploads, which anyone can read locally.
+PRIVATE_UPLOAD_DIR = "private_uploads"
+# Never cached anywhere: a case file is read through an authenticated route,
+# and the bucket only ever holds its ciphertext.
+CASE_FILE_CACHE_CONTROL = "private, no-store"
+
+
+def _local_object_path(key: str) -> str:
+    """Where an object key lives on local disk."""
+    root = PRIVATE_UPLOAD_DIR if key.startswith("evidence/") else "uploads"
+    return os.path.join(root, *key.split("/"))
+
+
+def _put_private_object(key: str, blob: bytes) -> None:
+    """Store a sealed case file: R2 in production, PRIVATE_UPLOAD_DIR locally."""
+    if _USE_R2:
+        _r2_client().put_object(Bucket=R2_BUCKET, Key=key, Body=blob,
+                                ContentType="application/octet-stream",
+                                CacheControl=CASE_FILE_CACHE_CONTROL)
+        return
+    path = _local_object_path(key)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(blob)
+
+
+def _get_private_object(key: str) -> Optional[bytes]:
+    """A stored case file's sealed bytes, or None when it is not there. Any
+    other storage failure raises: a file that could not be fetched is not a
+    file that does not exist."""
+    if _USE_R2:
+        try:
+            return _r2_client().get_object(Bucket=R2_BUCKET, Key=key)["Body"].read()
+        except Exception as exc:
+            if _storage_not_found(exc):
+                return None
+            raise
+    try:
+        with open(_local_object_path(key), "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
 def _store_variants(file_name: str, img,
                     cache_control: str = PUBLIC_MEDIA_CACHE_CONTROL) -> None:
     """Write the _md/_th WebP derivatives beside the original.
@@ -465,7 +516,7 @@ def _sanitized_animation(data: bytes, kind: str):
         raise HTTPException(status_code=400, detail=str(refused))
 
 
-def _check_image_bytes(data: bytes) -> str:
+def _check_image_bytes(data: bytes, max_bytes: int = MAX_UPLOAD_BYTES) -> str:
     """Everything that can be said about an upload from its bytes alone, before a
     decoder runs on it: the size, the type from the magic bytes, and the picture's
     dimensions from its header. Returns the type, or raises the 400 to send.
@@ -473,8 +524,10 @@ def _check_image_bytes(data: bytes) -> str:
     Order is the point (audit 2026-10-31, finding 10). A bomb costs memory only when
     it is decoded, and OpenCV decodes more formats than we allow, at any size, so
     nothing may be decoded until all of this has passed."""
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="Image too large (8 MB max)")
+    if len(data) > max_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Image too large ({max_bytes // (1024 * 1024)} MB max)")
     if len(data) < 12:
         raise HTTPException(status_code=400, detail="That file is not a valid image")
 
@@ -610,6 +663,78 @@ def _store_upload(file: UploadFile, personal: bool = False, gate=None):
     return f"/uploads/{file_name}", passed
 
 
+# Long edge of a stored case file: enough to read a screenshot's small print.
+CASE_FILE_MAX_EDGE = 2400
+
+
+def _store_case_file(db: Session, data: bytes, *, uploader: str,
+                     uploader_id: Optional[int], user_id: Optional[int]):
+    """Clean, seal and store an evidence image; returns its CaseFile row, added
+    to `db` and unclaimed. Never commits.
+
+    JPEG, PNG and WebP only, up to CASE_FILE_MAX_BYTES, checked from the bytes
+    before anything decodes them (_check_image_bytes). Then written again: the
+    camera's rotation goes into the pixels, the long edge is capped at
+    CASE_FILE_MAX_EDGE, and everything else the file carried (location,
+    camera, time) is dropped; an animation keeps its first frame. The clean
+    bytes are sealed under the object's own key (key_service.seal_file), so
+    the bucket, public through the CDN, holds only ciphertext.
+
+    Not put through the photo safety check: proof of something explicit has
+    to reach the admins."""
+    kind = _check_image_bytes(data, CASE_FILE_MAX_BYTES)
+    if kind not in ("jpg", "png", "webp"):
+        raise HTTPException(status_code=400,
+                            detail="Use a JPEG, PNG or WebP image")
+    from PIL import Image as _Img, ImageOps as _ImgOps
+    try:
+        img = _Img.open(io.BytesIO(data))
+        img.load()
+    except Exception:
+        raise HTTPException(status_code=400,
+                            detail="That file is not a valid image")
+    img = _ImgOps.exif_transpose(img)
+    if max(img.size) > CASE_FILE_MAX_EDGE:
+        img.thumbnail((CASE_FILE_MAX_EDGE, CASE_FILE_MAX_EDGE))
+    fmt = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP"}[kind]
+    if fmt == "JPEG" and img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    elif fmt != "JPEG" and img.mode not in ("RGB", "RGBA", "L", "LA"):
+        img = img.convert("RGBA")
+    out = io.BytesIO()
+    img.save(out, fmt, **({"optimize": True} if fmt == "PNG"
+                          else {"quality": 88}))
+    clean = out.getvalue()
+    key = f"evidence/{uuid.uuid4()}.bin"
+    _put_private_object(key, key_service.seal_file(key, clean))
+    row = CaseFile(ref=_opaque_ref(), storage_key=key, user_id=user_id,
+                   uploader=uploader, uploader_id=uploader_id,
+                   content_type=_MIME_BY_KIND[kind], bytes=len(clean),
+                   width=img.size[0], height=img.size[1],
+                   sha256=hashlib.sha256(clean).hexdigest(),
+                   created_at=datetime.now().isoformat())
+    db.add(row)
+    return row
+
+
+def _case_file_response(row) -> Response:
+    """A case file's clean bytes, never cached. 404 when the object is gone or
+    will not open; 503 when storage could not be reached."""
+    try:
+        blob = _get_private_object(row.storage_key)
+    except Exception:
+        raise HTTPException(status_code=503,
+                            detail="Couldn't load this file. Try again.")
+    raw = key_service.open_file(row.storage_key, blob) if blob else None
+    if raw is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    return Response(content=raw,
+                    media_type=row.content_type or "application/octet-stream",
+                    headers={"Cache-Control": CASE_FILE_CACHE_CONTROL,
+                             "X-Content-Type-Options": "nosniff",
+                             "Content-Disposition": "inline"})
+
+
 # What a traveller is told when the photo safety check refuses a photo.
 PHOTO_REFUSED = ("This photo goes against GoYo's content guidelines, so it "
                  "can't be uploaded.")
@@ -687,15 +812,17 @@ def media_object_keys(url: Optional[str]) -> list:
     original would leave them behind forever, since nothing else knows their
     keys. A voice clip is its one object, kept under its voice/ prefix --
     taking the basename would turn "voice/<id>.bin" into "<id>.bin" and delete
-    nothing while reporting success."""
+    nothing while reporting success. A case file (evidence/) is the same: one
+    sealed object, no derivatives."""
     if not url or not isinstance(url, str) or not url.startswith("/uploads/"):
         return []
     rest = url[len("/uploads/"):]
-    if rest.startswith("voice/"):
-        name = rest[len("voice/"):]
-        if not name or "/" in name or "\\" in name or ".." in name:
-            return []
-        return [rest]
+    for prefix in ("voice/", "evidence/"):
+        if rest.startswith(prefix):
+            name = rest[len(prefix):]
+            if not name or "/" in name or "\\" in name or ".." in name:
+                return []
+            return [rest]
     if not rest or "/" in rest or "\\" in rest or ".." in rest:
         return []
     return [rest] + [variant_key(rest, s) for s in IMAGE_VARIANTS]
@@ -786,9 +913,14 @@ _MEDIA_JOB_LOCK = 0x476F4D64
 
 def _media_in_use(db: Session, url: str) -> bool:
     """True while a row still points at this object, so it is not ours to
-    delete yet. A voice clip belongs to the one message holding its URL."""
+    delete yet. A voice clip belongs to the one message holding its URL; a
+    case file to its row, until that row is marked deleted."""
     if url.startswith("/uploads/voice/"):
         return bool(db.scalar(select(exists().where(ConnectMessage.audio_url == url))))
+    if url.startswith("/uploads/evidence/"):
+        return bool(db.scalar(select(exists().where(
+            CaseFile.storage_key == url[len("/uploads/"):],
+            CaseFile.deleted_at.is_(None)))))
     return _upload_in_use(db, url)
 
 
@@ -855,7 +987,7 @@ def _delete_object_key(key: str) -> None:
             raise
         return
     try:
-        os.remove(os.path.join("uploads", *key.split("/")))
+        os.remove(_local_object_path(key))
     except FileNotFoundError:
         return
 
@@ -1280,8 +1412,11 @@ class RequestBodyGuard:
         # JSON keeps its own, much smaller cap. SanitizationMiddleware enforces it only
         # after buffering the body, so without this a chunked JSON stream could fill
         # memory up to the 9 MB upload cap first.
-        limit = (min(self.max_bytes, MAX_JSON_BODY_BYTES)
-                 if b"application/json" in kinds else self.max_bytes)
+        base = self.max_bytes
+        if scope.get("path") in CASE_FILE_UPLOAD_PATHS:
+            base = max(base, CASE_FILE_REQUEST_BODY_BYTES)
+        limit = (min(base, MAX_JSON_BODY_BYTES)
+                 if b"application/json" in kinds else base)
         if any(n.isdigit() and int(n) > limit for n in lengths):
             await self._refuse(send, 413, "Request body too large")
             return
@@ -3107,6 +3242,9 @@ if _USE_R2:
     # r2.dev URL to a custom domain later needs no data change.
     @app.get("/uploads/{key:path}")
     def serve_upload(key: str):
+        if key.startswith("evidence/"):
+            # Sealed case files are read only through the file routes.
+            raise HTTPException(status_code=404, detail="Not found")
         # Cache the REDIRECT too, not just the object it points at. Without
         # this every image cost a round trip to this server before the CDN was
         # ever reached, on every load, forever — the keys are UUIDs and the
@@ -7436,6 +7574,91 @@ def get_support_unread(email: str, request: Request,
                  SupportMessage.sender == "support",
                  SupportMessage.read == False).count())
     return {"unread": n}
+
+# ── Case files: evidence and support attachments ─────────────────────────────
+CASE_FILE_UPLOADS_PER_HOUR = 30
+
+
+def _upload_bytes(file: UploadFile) -> bytes:
+    return file.file.read(CASE_FILE_MAX_BYTES + 1)
+
+
+@app.post("/api/app/support/files")
+def upload_support_file(request: Request, file: UploadFile = File(...),
+                        db: Session = Depends(get_db)):
+    """One image for a report or a support message. Returns a token, which a
+    report or message then claims; a token nothing claims is swept after a
+    day. The image itself is private (_store_case_file)."""
+    user = _caller_account(request, db)
+    _spend("case_file", f"acct:{user.id}", CASE_FILE_UPLOADS_PER_HOUR, 3600.0)
+    row = _store_case_file(db, _upload_bytes(file), uploader="traveller",
+                           uploader_id=user.id, user_id=user.id)
+    db.commit()
+    return {"file_token": row.ref, "width": row.width, "height": row.height,
+            "bytes": row.bytes}
+
+
+@app.get("/api/app/support/files/{ref}")
+def read_support_file(ref: str, request: Request,
+                      db: Session = Depends(get_db)):
+    """A traveller's own upload, or a file an admin sent into one of their
+    conversations. Anything else is a 404: it does not say whether the file
+    exists."""
+    user = _caller_account(request, db)
+    row = db.query(CaseFile).filter(CaseFile.ref == ref).first()
+    mine = row is not None and row.deleted_at is None and (
+        row.uploader_id == user.id if row.uploader == "traveller"
+        else row.user_id == user.id and row.claimed_at is not None)
+    if not mine:
+        raise HTTPException(status_code=404, detail="File not found")
+    return _case_file_response(row)
+
+
+@app.post("/api/admin/support/files")
+def admin_upload_support_file(request: Request, file: UploadFile = File(...),
+                              admin: str = Depends(require_perm("case.message")),
+                              db: Session = Depends(get_db)):
+    """An image an admin will attach to a message. Unclaimed, and readable by
+    no traveller, until a message sends it."""
+    me = _caller_account(request, db)
+    row = _store_case_file(db, _upload_bytes(file), uploader="admin",
+                           uploader_id=me.id, user_id=None)
+    db.commit()
+    return {"file_token": row.ref, "width": row.width, "height": row.height,
+            "bytes": row.bytes}
+
+
+@app.get("/api/admin/support/files/{ref}")
+def admin_read_support_file(ref: str, request: Request,
+                            admin: str = Depends(require_perm("case.view")),
+                            db: Session = Depends(get_db)):
+    """A case file. What a traveller sent needs evidence.view, and each
+    admin's first look in an hour goes on the case's timeline; an admin's own
+    attachments need only case.view. 410 once deleted."""
+    row = db.query(CaseFile).filter(CaseFile.ref == ref).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    if row.uploader == "traveller":
+        if not admin_roles.has(admin_role_of(request), "evidence.view"):
+            raise HTTPException(status_code=403, detail=ADMIN_ROLE_REFUSAL)
+    if row.deleted_at:
+        raise HTTPException(status_code=410,
+                            detail="Deleted after its case was solved")
+    response = _case_file_response(row)
+    if row.uploader == "traveller" and row.case_id is not None:
+        now = datetime.now()
+        seen = db.query(CaseEvent.id).filter(
+            CaseEvent.case_id == row.case_id,
+            CaseEvent.event == "evidence_viewed",
+            CaseEvent.actor == admin, CaseEvent.to_value == row.ref,
+            CaseEvent.at >= (now - timedelta(hours=1)).isoformat()).first()
+        if not seen:
+            db.add(CaseEvent(case_id=row.case_id, at=now.isoformat(),
+                             actor=admin, event="evidence_viewed",
+                             to_value=row.ref))
+            db.commit()
+    return response
+
 
 SUPPORT_PAGE_SIZE_DEFAULT = 25
 # There is no "all". The endpoint this replaced had no limit of any kind --
