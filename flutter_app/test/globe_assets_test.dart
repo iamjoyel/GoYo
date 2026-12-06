@@ -72,7 +72,8 @@ void main() {
       expect(assets.state, GlobeAssetState.failed);
       expect(assets.failed, isTrue);
       expect(reports, hasLength(1));
-      expect(reports.single, contains('StateError'));
+      // The message, which survives obfuscation; a runtimeType would not.
+      expect(reports.single, contains('shader would not compile'));
 
       expect(await assets.warm(), isFalse);
       expect(source.programCalls, 1, reason: 'the session does not retry');
