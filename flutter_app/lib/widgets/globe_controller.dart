@@ -112,6 +112,11 @@ class GlobeController extends ChangeNotifier {
   bool get interactive =>
       phase == GlobePhase.shown || (_kind == _Morph.enter && _settling);
 
+  /// Something is animating: a morph, a spin-out, a size spring. A touch
+  /// that lands now stops it, and only stops it.
+  bool get moving =>
+      _morph.isAnimating || _spin.isAnimating || _zoom.isAnimating;
+
   double get restRadius => _restRadius;
   Offset get restDisc => _restDisc;
   double get _minRadius => _restRadius * GlobeConfig.minRadiusFactor;
