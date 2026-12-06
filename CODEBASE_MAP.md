@@ -156,6 +156,39 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 (The rows above 9090 are as anchored on 10-18; everything after the Nearby models moved down by ~270 lines and the
 Secure Nearby block added ~1,650 — main.py is 13,491 lines, 164 HTTP routes, 57 tables after PR 1 of Secure Nearby.)
 
+### Cases, GoYo Chat Support and admin roles (case-support, 2026-12-06)
+
+Anchored on the `feat/case-support` branch, when main.py was 22,309 lines with
+225 HTTP routes and 72 tables. A photo report **is** a case: there is no second
+reports table. The design and the task list are in `.claude/workflow/case-support/`.
+
+| Line (≈) | Symbol |
+|---|---|
+| 255–290 | Reserved names: `_RESERVED_NAME_LETTERS`, `reserved_name(*parts)` (NFKC, casefold, lookalikes, letters only, substring), `RESERVED_NAME_COPY`. Used by `validate_username`, `signup_complete`, the profile PUT and the Connect profile setter, refusing only a NEW reserved name |
+| 700 | `_store_case_file`: magic bytes and pixel cap, re-encode (metadata goes), `key_service.seal_file`, `evidence/<uuid>.bin` (R2) or `private_uploads/` (local, never mounted); `serve_upload` 404s `evidence/` |
+| 2190–2330 | Models `ReportCategory` (the six shipped keys never renamed; `hides_photo` replaced `PHOTO_REPORT_HIDING_REASONS`), `SupportConversation` (one per case and party, `ref` is the app's only name for it), `CaseFile`, `CaseEvent` (the timeline), `InternalNote`, `SupportIdentity` (sender names). New `photo_reports` columns: `case_ref` (GY-XXXXXX, partial unique index), `description`, `client_ref`, `owner_id`, `status`, `priority`, `assignee_email`, `duplicate_of`, `updated_at`, `solved_at`. Read status and priority only through `_case_status_expr` / `_case_priority_expr` |
+| 2730–2790 | `_LATE_ADDITIVE_COLUMNS` (`moderation_actions.case_id`, applied after the second `create_all`) and `_ADDITIVE_PARTIAL_UNIQUE_INDEXES` |
+| 3536–3560 | `ADMIN_ROLE_REFUSAL`, `admin_role_of`, `require_perm(perm)` (a 403, never a 401: the panel signs out on a 401). AccessGuard decides the areas a role may enter (`admin_roles.allows`); `require_perm` is the finer rule. `backend/admin_roles.py` holds the matrix; NULL `admin_role` on an Admin means Super Admin |
+| 6555–6615 | `_super_admin_count` (rows locked), `PUT /api/admin/users/{id}/admin-role`, `GET /api/admin/me`. A new promotion to Admin starts Read-only |
+| 7645–7720 | Case files: `POST`/`GET /api/app/support/files`, `POST`/`GET /api/admin/support/files` (evidence needs `evidence.view`; each admin's first look in an hour is a timeline event) |
+| 7727–8060 | **App support conversations**: `GENERAL_REF` ("general" = the old thread), `_post_support_message` (the one writer for new messages: bell row, push and socket after the commit, never the text; a traveller writing again reopens a resolved general thread), `GET /api/app/support/conversations`, `GET`/`POST …/{ref}/messages`, `POST …/{ref}/appeal`. The legacy `GET /api/app/support/messages/{email}` also returns case messages, each prefixed `[Report GY-…]`, for builds 1.0.5 and earlier |
+| 8104–8300 | Admin Support list: groups by (address, conversation). **`kind` defaults to general** (the old panel keys rows by address); `kind=all` or `case` lists case conversations; `waiting` and `counts` follow `kind` |
+| 8450–8560 | Admin case conversations: `GET`/`PATCH /api/admin/support/conversations/{id}`, `…/messages`, `…/notes`, `POST /api/admin/support/notes/{email}` (general-thread notes, by account id); all above the `{email}` routes |
+| 11900 | `_delete_case_children(db, case_ids)`: files, both conversations and their messages, notes, timeline and their bell rows; actions keep standing without the link. Used by `purge_personal_data` (which also takes the person's side of cases about their photos and blanks `owner_id`) and by `retention.py`'s photo_reports policy |
+| 12533–12680 | Sweeps in `run_deletion_maintenance`: `expire_case_files` (7 days after the case's `solved_at` or the general thread's `resolved_at`, and each file a week old itself; per-case row lock), `sweep_unclaimed_case_files` (24 h), `sweep_orphaned_case_objects` (R2 only) |
+| 13374–13700 | Case constants (`CASE_STATUSES`, `CASE_STATUS_LABELS` is what travellers read, `CASE_FILE_KEEP_DAYS` = 7), `seed_case_defaults` (insert-only, at startup), `_claim_case_files`, `report_visit_photo` (opens the case, the reporter's conversation and its receipt message; `client_ref` makes a retry safe; the old `{reason}` body still works), `GET /api/app/report-categories` |
+| 13926–14790 | **Moderation Centre**: `_set_case_status` (solving sets `solved_at` and `closed_at`, resolves both conversations; reopening undoes it), `GET /api/admin/cases` (+ `/attention` for the bell), `GET`/`PATCH /api/admin/cases/{id}`, `…/notes`, `…/photo` (keep / hide / restore (from hidden only) / remove), `…/account-action`, `…/duplicate`, `…/messages` |
+| 14791–14990 | Report categories and sender names (`/api/admin/report-categories`, `/api/admin/support-identities`; written by Super Admins only, never deleted) |
+| 20229–20245 | `_refuse_unless_may_lift` (lifting a suspension needs `account.suspend`), `_refuse_if_photos_restricted` (spot photo add/replace) |
+| 21689 | `_issue_moderation_action`: shared by the Safety page and the case account action; `photos_restricted` is a new `ACTION_KINDS` entry |
+
+`_close_photo_reports` records `owner_id` before letting go of a photo, so a
+case from before cases can still reach its owner; the owner's purge passes
+`keep_owner=False`. Push kind `support` is in `push_service.py`; byte sealing
+(`seal_file`/`open_file`) is in `key_service.py`. Tests: `test_cases.py`,
+`test_case_files.py`, `test_support_conversations.py`, `test_admin_roles.py`,
+`test_admin_role_routes.py`.
+
 ### Tables (57)
 
 Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
@@ -185,6 +218,8 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
   `owner_state`; every address column is classified in `ACCOUNT_EMAIL_COLUMNS`
 - **Content & ops** `highlights` `destinations` `app_config`
   `support_messages` `support_threads` (lazy: no row = Open, unassigned)
+- **Cases & support (2026-12-06)** `photo_reports` (the case) `report_categories`
+  `support_conversations` `case_files` `case_events` `internal_notes` `support_identities`
   `app_feedback` `feedback_events` (per-item triage history) `telemetry_events`
 
 ### `backend/itinerary/` — the planning pipeline (17 modules)

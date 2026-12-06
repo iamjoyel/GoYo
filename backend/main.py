@@ -6554,12 +6554,15 @@ def update_user_role(user_id: int, data: UserRoleSchema,
 
 def _super_admin_count(db: Session) -> int:
     """Active admins acting as Super Admin (admin_role NULL counts, see
-    admin_roles.effective)."""
-    return (db.query(User)
-              .filter(User.role == "Admin", User.status == "Active",
-                      or_(User.admin_role.is_(None), User.admin_role == "",
-                          User.admin_role == admin_roles.SUPER_ADMIN))
-              .count())
+    admin_roles.effective), their rows locked: two Super Admins demoting
+    each other at once take turns, and the second counts again after the
+    first commits, so neither can leave the panel without one. (Counted in
+    Python: Postgres refuses FOR UPDATE beside an aggregate.)"""
+    return len(db.query(User.id)
+               .filter(User.role == "Admin", User.status == "Active",
+                       or_(User.admin_role.is_(None), User.admin_role == "",
+                           User.admin_role == admin_roles.SUPER_ADMIN))
+               .with_for_update().all())
 
 class AdminRoleSchema(BaseModel):
     admin_role: str
@@ -7805,6 +7808,15 @@ def _post_support_message(db: Session, *, user: "User", conversation,
         f.case_id = conversation.case_id if conversation else None
     if conversation is not None:
         conversation.updated_at = now
+    elif not support:
+        # Writing again reopens a resolved general thread: it is a new
+        # question, and its images are kept until that one is settled too
+        # (expire_case_files goes by resolved_at).
+        thread = (db.query(SupportThread)
+                  .filter(SupportThread.user_email == address).first())
+        if thread is not None and thread.status == "Resolved":
+            thread.status, thread.resolved_at = "Open", None
+            thread.updated_at = now
     ref = conversation.ref if conversation is not None else GENERAL_REF
     tell = support and notify and user.status == "Active"
     title = _sender_name(_identity_names(db), msg.identity) if tell else None
@@ -8098,9 +8110,12 @@ def admin_support_threads(page: int = 1,
 
     A conversation is a traveller's general thread (messages with no
     conversation_id, decorated by the lazy support_threads row) or one of
-    their case conversations (support_conversations). `kind` narrows to
-    general or case, `case_ref` to one case, and `q` searches the address,
-    the username and the case reference.
+    their case conversations (support_conversations). `kind` is general
+    (the default), case or all: the panel from before cases keys its rows
+    by address and opens them by address, so it must keep seeing general
+    threads only, and `waiting` and `counts` follow the same choice.
+    `case_ref` narrows to one case (and implies all), and `q` searches the
+    address, the username and the case reference.
 
     No messages: the history of a conversation arrives from
     GET /api/admin/support/{email} when one is opened. What this endpoint used
@@ -8116,6 +8131,17 @@ def admin_support_threads(page: int = 1,
     shrink as the admin paged forward with nothing to say so.
     """
     status_expr = _support_status_expr()
+    scope = kind.strip() or ("all" if case_ref.strip() else "general")
+    if scope not in ("general", "case", "all"):
+        raise HTTPException(status_code=400, detail="Unknown kind")
+
+    def in_scope(conv_col):
+        if scope == "general":
+            return conv_col.is_(None)
+        if scope == "case":
+            return conv_col.isnot(None)
+        return literal(True)
+
     assignee_expr = func.coalesce(SupportConversation.assignee_email,
                                   SupportThread.assignee_email)
     # A thread is still whatever you get by grouping the messages; the rows
@@ -8166,12 +8192,7 @@ def admin_support_threads(page: int = 1,
     who = (assignee or "").strip()
     if who:
         query = query.filter(assignee_expr == who)
-    if kind.strip():
-        if kind.strip() not in ("general", "case"):
-            raise HTTPException(status_code=400, detail="Unknown kind")
-        query = query.filter(grouped.c.conv_id.is_(None)
-                             if kind.strip() == "general"
-                             else grouped.c.conv_id.isnot(None))
+    query = query.filter(in_scope(grouped.c.conv_id))
     if case_ref.strip():
         query = query.filter(PhotoReport.case_ref == case_ref.strip().upper())
     text_q = (q or "").strip()
@@ -8214,7 +8235,8 @@ def admin_support_threads(page: int = 1,
     pairs = (db.query(SupportMessage.user_email,
                       SupportMessage.conversation_id)
              .filter(SupportMessage.sender == "user",
-                     func.coalesce(SupportMessage.read, False) == False)  # noqa: E712
+                     func.coalesce(SupportMessage.read, False) == False,  # noqa: E712
+                     in_scope(SupportMessage.conversation_id))
              .distinct().subquery())
     waiting = db.query(func.count()).select_from(pairs).scalar() or 0
 
@@ -8226,6 +8248,7 @@ def admin_support_threads(page: int = 1,
     counts = {s: 0 for s in SUPPORT_STATUSES}
     for value, n in (decorated(db.query(status_expr, func.count())
                                .select_from(grouped))
+                     .filter(in_scope(grouped.c.conv_id))
                      .group_by(status_expr).all()):
         if value in counts:
             counts[value] = n
@@ -11886,6 +11909,16 @@ def _delete_case_children(db: Session, case_ids) -> list:
         return []
     convs = select(SupportConversation.id).where(
         SupportConversation.case_id.in_(ids))
+    # The bell rows that open these conversations: they would name nothing.
+    for (ref,) in db.query(SupportConversation.ref).filter(
+            SupportConversation.case_id.in_(ids)):
+        (db.query(ConnectNotification)
+         .filter(ConnectNotification.type == "admin",
+                 ConnectNotification.payload.contains(
+                     '"kind": "support_message"', autoescape=True),
+                 ConnectNotification.payload.contains(
+                     f'"ref": "{ref}"', autoescape=True))
+         .delete(synchronize_session=False))
     files = db.query(CaseFile).filter(or_(CaseFile.case_id.in_(ids),
                                           CaseFile.conversation_id.in_(convs)))
     urls = [_case_file_url(k) for (k,) in files.filter(
@@ -12198,7 +12231,8 @@ def purge_personal_data(db: Session, email: str,
            .filter(PhotoReport.reporter_id == owner)
            .delete(synchronize_session=False))
         _close_photo_reports(db, PhotoReport.photo_id.in_(
-            select(VisitPhoto.id).where(VisitPhoto.user_id == owner)), "removed")
+            select(VisitPhoto.id).where(VisitPhoto.user_id == owner)), "removed",
+            keep_owner=False)
     _n("visit_photos", _owned_rows(VisitPhoto)
        .delete(synchronize_session=False))
     _n("place_visits", _owned_rows(PlaceVisit)
@@ -13228,18 +13262,30 @@ def delete_visit_photo(place_id: int, photo_id: int, request: Request,
     return {"status": "deleted", "id": photo_id}
 
 def _close_photo_reports(db: Session, which, outcome: str,
-                         unlink: bool = True) -> None:
+                         unlink: bool = True, keep_owner: bool = True) -> None:
     """Close the open reports `which` selects, saying how it ended. `unlink`
     lets go of the photo as well: it is gone or is a different picture now.
     Done here rather than left to ON DELETE SET NULL, which SQLite does not
     enforce -- and it reuses ids, so a stale report would land on the next
-    photo. The caller commits."""
+    photo. The caller commits.
+
+    Letting go records whose photo it was first (`keep_owner`): a case from
+    before cases has no owner_id and finds its owner through the photo, and
+    without this it could never reach them again. The purge of that owner
+    passes False, having just forgotten them on purpose."""
     (db.query(PhotoReport).filter(which, PhotoReport.closed_at.is_(None))
      .update({PhotoReport.closed_at: datetime.utcnow().isoformat(),
               PhotoReport.outcome: outcome}, synchronize_session=False))
     if unlink:
+        values = {PhotoReport.photo_id: None}
+        if keep_owner:
+            values[PhotoReport.owner_id] = func.coalesce(
+                PhotoReport.owner_id,
+                select(VisitPhoto.user_id)
+                .where(VisitPhoto.id == PhotoReport.photo_id)
+                .scalar_subquery())
         (db.query(PhotoReport).filter(which)
-         .update({PhotoReport.photo_id: None}, synchronize_session=False))
+         .update(values, synchronize_session=False))
 
 
 def _delete_visit_photo(db: Session, photo: VisitPhoto, reason: str) -> None:
@@ -14530,6 +14576,11 @@ def admin_case_photo(case_id: int, data: CasePhotoActionSchema,
     if photo is None:
         raise HTTPException(status_code=409,
                             detail="This photo has already been removed")
+    if data.action == "restore" and photo.moderation_status != "hidden":
+        # Restore undoes a hide. A photo the safety check or its reports
+        # are holding is approved with keep, which closes the reports.
+        raise HTTPException(status_code=409,
+                            detail="Only a hidden photo can be restored")
     owner = db.get(User, photo.user_id) if photo.user_id else None
     if message and owner is None:
         raise HTTPException(status_code=409,
@@ -20171,7 +20222,8 @@ def _refuse_if_restricted(db: Session, email: str) -> None:
 
 
 _PHOTOS_RESTRICTED_COPY = ("Your account can't add photos right now. "
-                           "Open Account → Safety for details.")
+                           "GoYo Chat Support, under Get help, can tell "
+                           "you more.")
 
 
 def _refuse_unless_may_lift(request: Request, action) -> None:

@@ -915,6 +915,24 @@ def test_hide_and_restore_a_reported_photo(admins):
         ("photo_restore", "hidden", "approved", None, MOD)]
 
 
+def test_restore_only_undoes_a_hide(admins):
+    """A photo the safety check held is approved with keep (which closes its
+    reports), never with restore."""
+    w = admins
+    report = _open_case(w)
+    db = _db()
+    try:
+        db.get(main.VisitPhoto, w["photo"]).moderation_status = "pending"
+        db.commit()
+    finally:
+        db.close()
+    assert _photo_action(report.id, "restore", MOD).status_code == 409
+    assert _photo_status(w) == "pending"
+    assert _photo_action(report.id, "restore", MOD).status_code == 409
+    assert _photo_action(report.id, "keep", MOD).status_code == 200
+    assert _photo_status(w) == "approved"
+
+
 def test_keeping_a_photo_closes_its_reports_and_tells_the_owner(admins):
     w = admins
     report = _open_case(w, description="Ask the owner about it.")
@@ -950,6 +968,24 @@ def test_removing_a_photo_needs_photo_remove_and_deletes_it(admins):
     assert _photo_action(report.id, "hide", MOD).status_code == 409
     v = client.get(f"/api/admin/cases/{report.id}", headers=_ha()).json()
     assert v["photo"] is None
+
+
+def test_a_case_from_before_cases_keeps_its_owner_when_the_photo_goes(admins):
+    w = admins
+    report = _open_case(w)
+    _backdate(main.PhotoReport, report.id, owner_id=None)
+    text = "We removed your photo because it broke the rules."
+    r = _photo_action(report.id, "remove", MOD, owner_message=text)
+    assert r.status_code == 200, r.text
+    row = _case_by_id(report.id)
+    assert row.photo_id is None
+    assert row.owner_id == w["users"][OWNER][0]
+    ref = _conv_ref(report.id, "owner")
+    assert ref is not None
+    assert [m["text"] for m in _app_messages(w, OWNER, ref)] == [text]
+    assert text not in json.dumps(_app_messages(w, OWNER, "general"))
+    assert _case_message(report.id, party="owner",
+                         text="Anything else?").status_code == 200
 
 
 def test_a_hidden_photo_its_owner_replaces_waits_for_review(admins,
@@ -1123,6 +1159,7 @@ def test_answering_the_reporter_marks_their_messages_read(admins):
 
 def _inbox(**params):
     params.setdefault("page_size", 100)
+    params.setdefault("kind", "all")
     r = client.get("/api/admin/support", params=params, headers=_ha())
     assert r.status_code == 200, r.text
     return r.json()
@@ -1172,6 +1209,25 @@ def test_the_inbox_lists_case_conversations_beside_the_general_thread(admins):
     whole = _inbox()
     assert whole["waiting"] == pairs
     assert sum(whole["counts"].values()) == whole["total"]
+
+
+def test_by_default_the_inbox_lists_general_threads_as_before(admins):
+    """The panel live today keys rows by address and opens them through
+    /api/admin/support/{email}: until the new panel asks for kind=all, it
+    must see only general threads."""
+    w = admins
+    report = _open_case(w)
+    _say(w, REPORTER, _conv_ref(report.id, "reporter"), "About my report")
+    r = client.get("/api/admin/support", params={"page_size": 100},
+                   headers=_ha())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert all(t["conversation_id"] is None for t in body["threads"])
+    assert REPORTER not in {t["email"] for t in body["threads"]}
+    assert sum(body["counts"].values()) == body["total"]
+    every = _inbox()
+    assert REPORTER in {t["email"] for t in every["threads"]}
+    assert every["waiting"] > body["waiting"]
 
 
 def test_the_general_thread_no_longer_carries_case_messages(admins):
@@ -1574,6 +1630,36 @@ def test_general_thread_images_go_a_week_after_it_is_resolved(admins,
     assert all(f[2] for f in _files(user_id=uid))
 
 
+def test_writing_again_reopens_a_resolved_general_thread(admins, no_jobs):
+    """Its images are kept until the new question is settled too."""
+    w = admins
+    assert client.post("/api/app/support/conversations/general/messages",
+                       json={"text": "First question"},
+                       headers=_h(w, REPORTER)).status_code == 200
+    assert client.patch(f"/api/admin/support/{REPORTER}",
+                        json={"status": "Resolved"},
+                        headers=_ha()).status_code == 200
+    db = _db()
+    try:
+        db.query(main.SupportThread).filter(
+            main.SupportThread.user_email == REPORTER).update(
+            {main.SupportThread.resolved_at: _days_ago(30)})
+        db.commit()
+    finally:
+        db.close()
+    r = client.post("/api/app/support/conversations/general/messages",
+                    json={"text": "A new problem", "file_tokens": [
+                        _token(w, REPORTER)]}, headers=_h(w, REPORTER))
+    assert r.status_code == 200, r.text
+    thread = client.get(f"/api/admin/support/{REPORTER}",
+                        headers=_ha()).json()["thread"]
+    assert (thread["status"], thread["resolved_at"]) == ("Open", None)
+    uid = w["users"][REPORTER][0]
+    _age_files(user_id=uid)
+    assert _sweep(main.expire_case_files) == 0
+    assert not any(f[2] for f in _files(user_id=uid))
+
+
 def test_an_upload_nothing_claims_goes_after_a_day(admins, no_jobs):
     w = admins
     old, fresh = _token(w, REPORTER), _token(w, REPORTER)
@@ -1663,6 +1749,10 @@ def test_purging_the_reporter_takes_their_cases_with_everything_in_them(
                 headers=_ha())
     keys = [f[1] for f in _files(case_id=report.id)]
     convs = [_conv(report.id, p).id for p in ("reporter", "owner")]
+    assert _count(main.ConnectNotification,
+                  main.ConnectNotification.user_email == OWNER,
+                  main.ConnectNotification.payload.contains(
+                      '"kind": "support_message"')) == 1
     _purge(w, REPORTER)
     assert _case_by_id(report.id) is None
     for model, col in ((main.SupportConversation,
@@ -1674,6 +1764,11 @@ def test_purging_the_reporter_takes_their_cases_with_everything_in_them(
     assert _count(main.SupportMessage,
                   main.SupportMessage.conversation_id.in_(convs)) == 0
     assert set(_jobs("account_purge")) >= set(keys)
+    # The owner's bell no longer points at a conversation that is gone.
+    assert _count(main.ConnectNotification,
+                  main.ConnectNotification.user_email == OWNER,
+                  main.ConnectNotification.payload.contains(
+                      '"kind": "support_message"')) == 0
 
 
 def test_purging_the_owner_keeps_the_case_and_forgets_whose_photo_it_was(
@@ -1731,6 +1826,11 @@ def test_a_name_that_reads_like_goyos_own_is_refused(name):
 @pytest.mark.parametrize("name", ["Anna", "goyo_fan", "Team Goa"])
 def test_ordinary_names_pass(name):
     assert not main.reserved_name(name)
+
+
+def test_the_photos_restricted_copy_names_no_missing_screen():
+    assert "Account" not in main._PHOTOS_RESTRICTED_COPY
+    assert "GoYo Chat Support" in main._PHOTOS_RESTRICTED_COPY
 
 
 def test_usernames_and_profile_names_refuse_goyos_own(admins):

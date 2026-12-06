@@ -302,6 +302,7 @@ A verification pass before H also found that a Moderator could lift a Super Admi
 **H4. Finish**
 - **Change:** add the new test files to `.github/workflows/ci-backend.yml`; update the main.py sections in `CODEBASE_MAP.md`; run the full baseline command; run `/code-review high` and write `review.md`.
 - **Done when:** the suite is green, apart from the baseline's recorded failures.
+- **Status (2026-12-06):** done. `/code-review high` found 3 major and 4 minor issues, all fixed test-first; one pre-existing item was left for old builds. The details and the deploy notes are in `review.md`, and `CODEBASE_MAP.md` has a case-support section.
 
 ## Then
 
