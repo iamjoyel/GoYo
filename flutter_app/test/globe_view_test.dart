@@ -320,6 +320,46 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('two fingers lifting together still let go: the surface '
+      'settles, and is never left half curled', (tester) async {
+    await pumpGlobe(tester, show: false);
+    // In the curl, as a pinch from the map leaves it.
+    c
+      ..takeOver(lat: 0, lon: 0, bearing: 0)
+      ..pinchTo(3.4, const Offset(200, 400));
+    await tester.pump();
+    final a = await tester.startGesture(const Offset(150, 400));
+    final b = await tester.startGesture(const Offset(250, 400), pointer: 2);
+    for (var i = 1; i <= 6; i++) {
+      await a.moveTo(Offset(150 - 5.0 * i, 400));
+      await b.moveTo(Offset(250 + 5.0 * i, 400));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(c.zoom, inExclusiveRange(3.5, 4));
+    // Flutter ends a pinch that loses a finger, and starts the drag after it
+    // only once the other finger moves: lifted still, it never says so.
+    await a.up();
+    await b.up();
+    await tester.pumpAndSettle();
+    expect(c.zoom, 4, reason: 'opening: on to the map');
+
+    // Closing, the same: on to the globe.
+    c.pinchTo(3.6, const Offset(200, 400));
+    await tester.pump();
+    final d = await tester.startGesture(const Offset(140, 400));
+    final e = await tester.startGesture(const Offset(260, 400), pointer: 2);
+    for (var i = 1; i <= 6; i++) {
+      await d.moveTo(Offset(140 + 4.0 * i, 400));
+      await e.moveTo(Offset(260 - 4.0 * i, 400));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(c.zoom, inExclusiveRange(3, 3.6));
+    await d.up();
+    await e.up();
+    await tester.pumpAndSettle();
+    expect(c.zoom, lessThanOrEqualTo(3), reason: 'closing: on to the globe');
+  });
+
   testWidgets('hidden, the page behind gets the tap', (tester) async {
     await pumpGlobe(tester, show: false);
     await tester.tap(find.text('behind'));

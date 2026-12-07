@@ -115,6 +115,11 @@ class GlobeController extends ChangeNotifier {
   // floor (pinchTo/settle).
   bool _gesture = false;
   ({double lat, double lon})? _held;
+
+  /// A pinch lost a finger and has not settled: its zoom speed then. The
+  /// finger left either moves, and lets go as a drag, or lifts still, and
+  /// only [fingersUp] hears of it.
+  double? _unsettled;
   bool _gBand = false;
   double _gZoom0 = 0;
   double _gRadius0 = 0;
@@ -363,6 +368,7 @@ class GlobeController extends ChangeNotifier {
   /// stage the moment this notifies.
   void hide() {
     _stopAll();
+    _unsettled = null;
     _fade.stop();
     _fadeDone = null;
     _alpha = 1;
@@ -410,6 +416,7 @@ class GlobeController extends ChangeNotifier {
   /// is on screen, and the surface is the finger's.
   void interrupt() {
     _stopAll();
+    _unsettled = null;
     if (_fade.isAnimating && _fadeTarget == 1) {
       _fade.stop();
       _landFade();
@@ -424,6 +431,8 @@ class GlobeController extends ChangeNotifier {
     interrupt();
     final cam = cameraFor(size);
     _gesture = true;
+    // A drag carrying on from a pinch lets go for both.
+    _unsettled = null;
     _held = placeAt(focal, cam);
     _gBand = _zoom > kEarthBandBottom;
     _gZoom0 = _zoom;
@@ -483,10 +492,30 @@ class GlobeController extends ChangeNotifier {
     if (!_gesture) return;
     _gesture = false;
     _held = null;
-    if (!lastFinger || _phase != GlobePhase.shown) return;
     final vz = scaleVelocity.isFinite && _gScale > 0
         ? scaleVelocity / (math.ln2 * _gScale)
         : 0.0;
+    _unsettled = lastFinger ? null : vz;
+    if (!lastFinger || _phase != GlobePhase.shown) return;
+    _release(vz, velocity);
+  }
+
+  /// Every finger is off the surface.
+  ///
+  /// Flutter ends a pinch at the first finger to lift, and starts the drag
+  /// that follows only once the other finger moves. Two fingers lifting
+  /// together leave that drag unstarted, so nothing ever lets go and the
+  /// surface would stay half curled: it settles here, as the pinch was
+  /// moving. Call it once the lift has reached the gesture (a microtask
+  /// after the pointer event will do).
+  void fingersUp() {
+    final vz = _unsettled;
+    _unsettled = null;
+    if (vz == null || _gesture || _phase != GlobePhase.shown) return;
+    _release(vz, Offset.zero);
+  }
+
+  void _release(double vz, Offset velocity) {
     if (_zoom >= kEarthBandTop) {
       // Opened onto the flat map: the map takes over where the fingers lift.
       _reachFloor(flight: false);

@@ -501,6 +501,52 @@ void main() {
       expect(c.zoom, closeTo(4 + math.log(0.7) / math.ln2, 1e-9));
     });
 
+    testWidgets('the other finger lifting still lets go, as the pinch was '
+        'moving', (tester) async {
+      final c = make()..takeOver(lat: 54.5, lon: -2, bearing: 0);
+      c
+        ..grab(middle)
+        ..follow(focal: middle, scale: 0.7)
+        // Opening at the first lift: on to the map.
+        ..letGo(lastFinger: false, scaleVelocity: 2)
+        ..fingersUp();
+      await tester.pumpAndSettle();
+      expect(c.zoom, 4);
+      expect(floors, hasLength(1));
+
+      // Closing: on to the globe, and only once.
+      c
+        ..grab(middle)
+        ..follow(focal: middle, scale: 0.7)
+        ..letGo(lastFinger: false, scaleVelocity: -2)
+        ..fingersUp();
+      await tester.pumpAndSettle();
+      expect(c.zoom, lessThanOrEqualTo(3));
+      final rested = c.zoom;
+      c.fingersUp();
+      await tester.pumpAndSettle();
+      expect(c.zoom, rested);
+    });
+
+    testWidgets('a drag carrying on from the pinch lets go for both',
+        (tester) async {
+      final c = make()..takeOver(lat: 54.5, lon: -2, bearing: 0);
+      c
+        ..grab(middle)
+        ..follow(focal: middle, scale: 0.7)
+        ..letGo(lastFinger: false, scaleVelocity: 2)
+        // The finger left moved: Flutter starts the drag.
+        ..grab(middle)
+        ..follow(focal: middle + const Offset(4, 0))
+        ..fingersUp();
+      expect(c.moving, isFalse, reason: 'the drag is still down');
+      c.letGo();
+      await tester.pumpAndSettle();
+      // The drag's own still release below 3.5, not the pinch's opening.
+      expect(c.zoom, 3);
+      expect(floors, isEmpty);
+    });
+
     test('nothing moves while hidden', () {
       final c = make()
         ..grab(middle)

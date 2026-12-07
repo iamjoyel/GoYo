@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -89,6 +90,9 @@ class _GlobeViewState extends State<GlobeView> {
   Size? _size;
 
   int _lastPointers = 0;
+
+  /// The fingers on the surface now, for [GlobeController.fingersUp].
+  final _fingers = <int>{};
 
   /// The press landed on a globe in motion, so its tap stops it and opens
   /// nothing, as a moving list ignores the tap that stops it.
@@ -286,10 +290,20 @@ class _GlobeViewState extends State<GlobeView> {
 
   // --------------------------------------------------------------- gestures
 
-  void _onPointerDown(PointerDownEvent _) {
+  void _onPointerDown(PointerDownEvent e) {
+    _fingers.add(e.pointer);
     final c = widget.controller;
     _pressStopped = c.moving;
     c.interrupt();
+  }
+
+  void _onPointerUp(PointerEvent e) {
+    if (!_fingers.remove(e.pointer) || _fingers.isNotEmpty) return;
+    // After the gesture has heard this lift too: it reaches the recognizers
+    // later in the same dispatch, and may let go itself.
+    scheduleMicrotask(() {
+      if (mounted && _fingers.isEmpty) widget.controller.fingersUp();
+    });
   }
 
   void _onTapUp(TapUpDetails d) {
@@ -358,6 +372,8 @@ class _GlobeViewState extends State<GlobeView> {
                 // On the press, not the release: a finger that lands on a
                 // moving globe stops it at once (apple-design: response).
                 onPointerDown: _onPointerDown,
+                onPointerUp: _onPointerUp,
+                onPointerCancel: _onPointerUp,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTapUp: _onTapUp,
@@ -422,6 +438,8 @@ class _GlobeViewState extends State<GlobeView> {
             final c = widget.controller;
             if (!c.visible) {
               _hits.layout = PinLayout.empty;
+              // Fingers still down as it went never lift here.
+              _fingers.clear();
               return const SizedBox.shrink();
             }
             final alpha = c.alpha.clamp(0.0, 1.0);
