@@ -363,14 +363,24 @@ bool paintEarth(Canvas canvas, EarthCamera cam, EarthAtlas? atlas) {
     colors: mesh.colors,
     indices: EarthMesh.indices,
   );
+  // Past the picture's window (a camera gone on ahead of its tiles, as − at
+  // the floor goes round the whole Earth at once) the sea shows, as it does
+  // for a tile that can't come. Clamped, the window's edge was smeared over
+  // the rest of the globe. An axis the window spans in full keeps its edge:
+  // past 85° the map has no tiles, and the poles take their edge rows.
+  final w = atlas.window;
+  final fullHeight = w.rows >= w.tilesAcross;
+  if (!w.wholeWidth || !fullHeight) {
+    canvas.drawVertices(vertices, BlendMode.modulate, Paint()..color = kOsmSea);
+  }
   canvas.drawVertices(
     vertices,
     BlendMode.modulate,
     Paint()
       ..shader = ImageShader(
         atlas.image,
-        atlas.window.wholeWidth ? TileMode.repeated : TileMode.clamp,
-        TileMode.clamp,
+        w.wholeWidth ? TileMode.repeated : TileMode.decal,
+        fullHeight ? TileMode.clamp : TileMode.decal,
         _identity,
         filterQuality: FilterQuality.low,
       ),

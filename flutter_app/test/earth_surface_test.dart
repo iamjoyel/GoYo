@@ -263,6 +263,28 @@ void main() {
       expect(px[i + 3], 255);
     });
 
+    testWidgets('past the picture\'s window the surface is sea, not the '
+        'window\'s edge smeared', (tester) async {
+      // − at the floor: the camera is already round the whole Earth while
+      // the picture is still the floor's few tiles.
+      const size = Size(400, 400);
+      final floor = EarthCamera(lat: 0, lon: 0, zoom: 4, size: size);
+      final atlas = _atlas(_windowOf(floor));
+      final cam = EarthCamera(lat: 0, lon: 0, zoom: 2, size: size);
+      final rec = ui.PictureRecorder();
+      expect(paintEarth(Canvas(rec), cam, atlas), isTrue);
+      final image = rec.endRecording().toImageSync(400, 400);
+      final px = (await tester.runAsync(() => _rgba(image)))!;
+      int green(Offset p) => px[(p.dy.round() * 400 + p.dx.round()) * 4 + 1];
+      // In the window: the picture, whose tiles have no green.
+      expect(green(earthScreen(0, 0, cam)!), 0);
+      // Far outside it, east, west, north and south: the sea's green.
+      for (final (lat, lon) in [(0.0, -60.0), (0.0, 60.0), (55.0, 0.0), (-55.0, 0.0)]) {
+        expect(green(earthScreen(lat, lon, cam)!), greaterThan(60),
+            reason: '$lat, $lon');
+      }
+    });
+
     testWidgets('a paint that throws reports once and draws nothing', (
       tester,
     ) async {
