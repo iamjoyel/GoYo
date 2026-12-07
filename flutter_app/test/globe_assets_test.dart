@@ -314,6 +314,81 @@ void main() {
     });
   });
 
+  testWidgets('ready for a view only once its picture holds all of it, '
+      'every tile tried', (tester) async {
+    await tester.runAsync(() async {
+      final source = _Source();
+      final assets = _assets(source);
+      final warming = assets.warm(_floor());
+      expect(assets.readyFor(_floor()), isFalse);
+      await _land(source);
+      await warming;
+      expect(assets.readyFor(_floor()), isTrue);
+      // 2° east is 23 px at zoom 4: inside the tile kept spare round it.
+      expect(assets.readyFor(_floor(lon: 2)), isTrue);
+      final far = _floor(lat: -33, lon: 151);
+      expect(assets.readyFor(far), isFalse, reason: 'a picture of elsewhere');
+      unawaited(assets.warm(far));
+      expect(assets.readyFor(far), isFalse, reason: 'tiles not tried yet');
+      await _land(source);
+      expect(assets.readyFor(far), isTrue);
+      expect(assets.readyFor(_floor()), isFalse);
+      assets.dispose();
+    });
+  });
+
+  testWidgets('across the antimeridian the picture wraps', (tester) async {
+    await tester.runAsync(() async {
+      final source = _Source();
+      final assets = _assets(source);
+      final warming = assets.warm(_floor(lat: -17, lon: 179));
+      await _land(source);
+      await warming;
+      expect(assets.readyFor(_floor(lat: -17, lon: 179)), isTrue);
+      expect(assets.readyFor(_floor(lat: -17, lon: -179.5)), isTrue);
+      expect(assets.readyFor(_floor(lat: -17, lon: 150)), isFalse);
+      assets.dispose();
+    });
+  });
+
+  testWidgets('readyToDraw waits for the view\'s own picture', (tester) async {
+    await tester.runAsync(() async {
+      final source = _Source();
+      final assets = _assets(source);
+      unawaited(assets.warm(_floor()));
+      await _land(source);
+      final far = _floor(lat: -33, lon: 151);
+      var answer = <bool>[];
+      unawaited(assets.readyToDraw(far).then(answer.add));
+      await _settle();
+      expect(answer, isEmpty, reason: 'the picture on hand is of elsewhere');
+      await _land(source);
+      await _settle();
+      expect(answer, [true]);
+
+      answer = [];
+      unawaited(assets.readyToDraw(_floor()).then(answer.add));
+      await _settle();
+      assets.release();
+      await _settle();
+      expect(answer, [false], reason: 'let go before it came');
+      assets.dispose();
+    });
+  });
+
+  testWidgets('readyToDraw draws what it has once the timeout passes', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final source = _Source();
+      final assets = _assets(source, timeout: const Duration(milliseconds: 40));
+      expect(await assets.readyToDraw(_floor()), isTrue);
+      expect(assets.readyFor(_floor()), isFalse,
+          reason: 'not every tile tried: the pinch still waits');
+      assets.dispose();
+    });
+  });
+
   test('no globe texture or shader ships any more', () {
     // The surface is drawn from the map's own tiles (decision 1); the
     // satellite texture and the shader that sampled it are gone for good.

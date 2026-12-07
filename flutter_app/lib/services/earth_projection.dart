@@ -413,6 +413,19 @@ final double _mercMax = mercatorY(kMercatorMaxLat);
 
 double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
 
+/// Whether space shows anywhere along the line [y] px down the viewport:
+/// some point on it, sampled across the width, has no place under it. The
+/// status bar's icons turn light once it does, over the dark backdrop.
+bool showsSpaceAlong(EarthCamera cam, double y, {int samples = 9}) {
+  if (!cam.isFinite || !y.isFinite) return false;
+  final w = cam.size.width;
+  for (var i = 0; i < samples; i++) {
+    final x = samples == 1 ? w / 2 : w * i / (samples - 1);
+    if (placeAt(Offset(x, y), cam) == null) return true;
+  }
+  return false;
+}
+
 /// The latitude edge of Explore's `CameraConstraint.contain`
 /// (explore_page.dart): the map is kept inside ±85.05° and ±180°.
 const double kFloorBoundLat = 85.05;

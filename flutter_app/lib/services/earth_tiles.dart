@@ -203,6 +203,28 @@ AtlasWindow? cameraWindow(EarthCamera cam, {int maxTiles = kAtlasMaxTiles}) {
   return null;
 }
 
+/// Whether [atlas] holds everything [cam] shows, at the tile zoom
+/// [cameraWindow] would pick for it: the map's own tiles for every place on
+/// screen, so the surface can stand in for the map without a seam.
+bool atlasHolds(EarthAtlas atlas, EarthCamera cam) {
+  final want = cameraWindow(cam);
+  final w = atlas.window;
+  if (want == null || want.z != w.z) return false;
+  final b = _visibleBounds(cam);
+  if (b == null) return false;
+  final s = _worldPx(w.z);
+  final top = math.max(0.0, b.top * s), bottom = math.min(s, b.bottom * s);
+  if (top < w.y0 * _tile || bottom > (w.y0 + w.rows) * _tile) return false;
+  if (w.wholeWidth) return true;
+  final left = b.left * s, right = b.right * s;
+  if (!(right - left <= w.cols * _tile)) return false;
+  // Each end into the window's own copy of the world: both in, in order.
+  final mid = (w.x0 + w.cols / 2) * _tile;
+  double near(double x) => x - s * ((x - mid) / s).roundToDouble();
+  final l = near(left), r = near(right);
+  return l >= w.x0 * _tile && r <= (w.x0 + w.cols) * _tile && r >= l;
+}
+
 /// What [cam] shows, in fractions of the world: x from longitude (taken
 /// within 180° of the centre's), y down from the map's top edge.
 ui.Rect? _visibleBounds(EarthCamera cam) {

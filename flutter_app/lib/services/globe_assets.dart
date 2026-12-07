@@ -54,6 +54,9 @@ class GlobeAssets extends ChangeNotifier {
   bool _worldFetched = false;
   bool _worldFetching = false;
 
+  /// [readyToDraw] calls still waiting, each answered with the value given.
+  final _drawWaiters = <void Function(bool)>{};
+
   /// Bumped by every release, failure and dispose, so work already under way
   /// can tell that nobody wants its result any more.
   int _generation = 0;
@@ -109,6 +112,55 @@ class GlobeAssets extends ChangeNotifier {
     return waiting.future;
   }
 
+  /// Whether the map can hand over to the surface at [floor], its view at
+  /// the floor: the picture holds everything the map shows there, every tile
+  /// of it tried, so the swap shows the same picture.
+  bool readyFor(EarthCamera floor) {
+    final atlas = tiles.atlas;
+    return ready && atlas != null && atlas.complete && atlasHolds(atlas, floor);
+  }
+
+  /// Warms [floor] and answers once the surface can draw it: true once
+  /// [readyFor] holds, or once the timeout has passed with a picture of the
+  /// view drawn from what has landed (sea for the rest, filled in as the
+  /// others arrive); false on failure, or if released or disposed first.
+  Future<bool> readyToDraw(EarthCamera floor) {
+    final warming = warm(floor);
+    if (readyFor(floor)) return Future.value(true);
+    if (_disposed || failed) return Future.value(false);
+    final done = Completer<bool>();
+    Timer? timer;
+    late void Function() check;
+    void finish(bool value) {
+      if (done.isCompleted) return;
+      timer?.cancel();
+      tiles.removeListener(check);
+      removeListener(check);
+      _drawWaiters.remove(finish);
+      done.complete(value);
+    }
+
+    check = () {
+      if (failed || _state == GlobeAssetState.idle) {
+        finish(false);
+      } else if (readyFor(floor)) {
+        finish(true);
+      }
+    };
+    _drawWaiters.add(finish);
+    tiles.addListener(check);
+    addListener(check);
+    timer = Timer(_timeout, () {
+      tiles.composeNow();
+      final atlas = tiles.atlas;
+      finish(ready && atlas != null && atlasHolds(atlas, floor));
+    });
+    warming.then((ok) {
+      if (!ok) finish(false);
+    });
+    return done.future;
+  }
+
   void _onTiles() {
     if (_state != GlobeAssetState.loading || tiles.atlas == null) return;
     _timer?.cancel();
@@ -160,6 +212,9 @@ class GlobeAssets extends ChangeNotifier {
     _timer?.cancel();
     _timer = null;
     _answer(false);
+    for (final finish in _drawWaiters.toList()) {
+      finish(false);
+    }
     tiles.release();
     final art = _art;
     _art = null;

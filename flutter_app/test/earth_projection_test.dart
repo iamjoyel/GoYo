@@ -572,6 +572,30 @@ void main() {
       expect(cam.centre, const Offset(150, 250));
     });
   });
+
+  group('space under the status bar (Task 16)', () {
+    const size = Size(400, 800);
+    test('none on the flat map, at the floor', () {
+      final cam = EarthCamera(lat: 54.5, lon: -2, zoom: 4, size: size);
+      expect(showsSpaceAlong(cam, 12), isFalse);
+    });
+
+    test('some once the globe sits in its band', () {
+      final cam = EarthCamera(
+        lat: 54.5,
+        lon: -2,
+        zoom: 1.2,
+        size: size,
+        anchor: const Offset(200, 325),
+      );
+      expect(showsSpaceAlong(cam, 12), isTrue);
+    });
+
+    test('a NaN line shows nothing', () {
+      final cam = EarthCamera(lat: 0, lon: 0, zoom: 1, size: size);
+      expect(showsSpaceAlong(cam, double.nan), isFalse);
+    });
+  });
 }
 
 /// The orientation of a small cell of the surface at angular distance [rho]
