@@ -7,7 +7,6 @@ import 'package:flutter_app/services/earth_tiles.dart';
 import 'package:flutter_app/services/globe_assets.dart';
 import 'package:flutter_app/widgets/earth_pins.dart';
 import 'package:flutter_app/widgets/earth_surface.dart';
-import 'package:flutter_app/widgets/globe_config.dart';
 import 'package:flutter_app/widgets/globe_controller.dart';
 import 'package:flutter_app/widgets/globe_view.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -138,12 +137,12 @@ void main() {
     await tester.pumpWidget(page(pins: pins, here: here));
     await drawArt(tester);
     if (!show) return;
-    c.enterAnimated(lat: 0, lon: 0, mapZoom: GlobeConfig.floorZoom);
+    c.enterAnimated(lat: 0, lon: 0);
     await tester.pumpAndSettle();
     expect(c.phase, GlobePhase.shown);
   }
 
-  EarthCamera cam() => earthCameraFor(c.camera, const Size(400, 800));
+  EarthCamera cam() => c.cameraFor(const Size(400, 800));
 
   /// The middle of a pin's head: where a finger taps it.
   Offset head(double lat, double lon) => earthScreen(lat, lon, cam())! + kPinHead;
@@ -155,7 +154,7 @@ void main() {
     expect(
       c.restRadius,
       closeTo(0.45 * 350, 1e-9),
-      reason: 'beginEnter needs a resting size while still hidden',
+      reason: 'the take-over needs the viewport while still hidden',
     );
     expect(find.byType(EarthSurface), findsNothing);
   });
@@ -258,7 +257,7 @@ void main() {
 
   testWidgets('a far-side spot cannot be tapped', (tester) async {
     await pumpGlobe(tester, pins: const [EarthPin(id: 9, lat: 0, lon: 180)]);
-    await tester.tapAt(c.camera.disc + kPinHead);
+    await tester.tapAt(c.camera!.centre + kPinHead);
     expect(taps, isEmpty);
   });
 
@@ -266,7 +265,9 @@ void main() {
     tester,
   ) async {
     await pumpGlobe(tester);
-    c.endDrag(const Offset(300, 0));
+    c
+      ..grab(c.camera!.centre)
+      ..letGo(velocity: const Offset(300, 0));
     await tester.pump(const Duration(milliseconds: 16));
     expect(c.moving, isTrue);
     await tester.tapAt(head(lone.lat, lone.lon));
@@ -284,26 +285,28 @@ void main() {
     await pumpGlobe(tester);
     // Slow enough that the coast after it stays well short of a wrap.
     await tester.timedDragFrom(
-      c.camera.disc,
+      c.camera!.centre,
       const Offset(80, 0),
       const Duration(milliseconds: 500),
     );
     await tester.pumpAndSettle();
-    expect(c.camera.lon, inExclusiveRange(-120, -20));
+    expect(c.camera!.lon, inExclusiveRange(-120, -20));
   });
 
   testWidgets('the tiles under the globe are asked for as it turns', (
     tester,
   ) async {
     await pumpGlobe(tester);
-    c.dragBy(const Offset(120, 40));
+    c
+      ..grab(c.camera!.centre)
+      ..follow(focal: c.camera!.centre + const Offset(120, 40));
     await tester.pump();
     expect(assets.tiles.wanted, cameraWindow(cam()));
   });
 
   testWidgets('a pinch grows the globe', (tester) async {
     await pumpGlobe(tester);
-    final rest = c.camera.radius;
+    final rest = c.camera!.radius;
     final a = await tester.startGesture(const Offset(160, 325));
     final b = await tester.startGesture(const Offset(240, 325), pointer: 2);
     for (var i = 1; i <= 8; i++) {
@@ -311,7 +314,7 @@ void main() {
       await b.moveTo(Offset(240 + 5.0 * i, 325));
       await tester.pump();
     }
-    expect(c.camera.radius, greaterThan(rest * 1.3));
+    expect(c.camera!.radius, greaterThan(rest * 1.3));
     await a.up();
     await b.up();
     await tester.pumpAndSettle();
@@ -325,7 +328,7 @@ void main() {
 
   testWidgets('leaving, the page behind gets the tap', (tester) async {
     await pumpGlobe(tester);
-    c.beginLeave(lat: 0, lon: 0, mapZoom: GlobeConfig.exitZoom);
+    c.handBack();
     await tester.pump(const Duration(milliseconds: 16));
     expect(c.phase, GlobePhase.leaving);
     await tester.tapAt(const Offset(200, 400));
@@ -392,9 +395,12 @@ void main() {
     await pumpGlobe(tester);
     EarthSurface.debugPaintFailure = StateError('surface lost\nsecond line');
     addTearDown(() => EarthSurface.debugPaintFailure = null);
-    c.dragBy(const Offset(10, 0));
+    final from = c.camera!.centre;
+    c
+      ..grab(from)
+      ..follow(focal: from + const Offset(10, 0));
     await tester.pump();
-    c.dragBy(const Offset(10, 0));
+    c.follow(focal: from + const Offset(20, 0));
     await tester.pump();
     await tester.pump();
     expect(

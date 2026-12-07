@@ -18,14 +18,10 @@ abstract final class GlobeConfig {
   /// Explore's minZoom, so every zoom from 4 to 18 behaves as it did before.
   static const double floorZoom = 4.0;
 
-  /// Closing to 85% of the spread at the floor engages; less is a wobble.
-  static const double pinchPastFloor = 0.85;
-
-  /// Spread ratio at progress 1: far enough to feel deliberate in one hand.
-  static const double pinchFull = 0.35;
-
-  /// Half a step above the floor, so the hand-back cannot re-engage at once.
-  static const double exitZoom = 4.5;
+  /// A pinch closing past the floor engages the Earth surface once it asks
+  /// for less than this zoom (a 3% closer spread); less is a wobble. The curl
+  /// there is a twentieth of a pixel at the screen's edge.
+  static const double pinchEngageZoom = 3.96;
 
   /// Load the floor's tiles as the map nears it; the pinch never waits.
   static const double warmBelowZoom = floorZoom + 1;
@@ -33,11 +29,20 @@ abstract final class GlobeConfig {
   /// A zoom's gap above the warm line, so panning near it cannot thrash.
   static const double releaseAboveZoom = floorZoom + 2;
 
-  /// × rest radius: open enough to be meant, before the disc outgrows a phone.
-  static const double exitRadiusFactor = 2.4;
+  /// The resting globe's radius, as a share of the shorter side of the band
+  /// the search chips and the list leave clear.
+  static const double restRadiusShare = 0.45;
+
+  /// × the zoom-3 globe at the equator: the resting globe is never bigger, so
+  /// it is never half curled, wherever it faces.
+  static const double restRadiusCap = 0.85;
 
   /// × rest radius: any smaller and the spots are too close to tap apart.
   static const double minRadiusFactor = 0.6;
+
+  /// A pinch on the globe opened past the floor goes on as the flat map up
+  /// to here, and resists beyond; the map takes over where the fingers lift.
+  static const double gestureCeilingZoom = floorZoom + 1;
 
   /// Tiles slower than this are not waited for: the globe is drawn with the
   /// ones that have landed, sea for the rest, and fills in as they arrive.

@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -6,26 +5,12 @@ import 'package:flutter/scheduler.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../app_theme.dart';
-import '../services/earth_projection.dart';
 import '../services/earth_tiles.dart';
 import '../services/globe_assets.dart';
-import '../services/globe_geometry.dart';
 import 'earth_pins.dart';
 import 'earth_surface.dart';
 import 'globe_controller.dart';
 import 'widget_raster.dart';
-
-/// The Earth camera for the globe controller's [cam] in a viewport of [size]:
-/// the zoom whose scale at the centre is the globe's radius, the map's
-/// bearing for its roll, and the centre where the disc is.
-EarthCamera earthCameraFor(GlobeCamera cam, Size size) => EarthCamera(
-  lat: cam.lat,
-  lon: cam.lon,
-  zoom: zoomForRadius(cam.radius, cam.lat),
-  bearing: cam.roll * 180 / math.pi,
-  size: size,
-  anchor: cam.disc,
-);
 
 /// Every way a map pin can look, each drawn into a picture once.
 final List<EarthPinLook> _looks = [
@@ -41,9 +26,9 @@ final List<EarthPinLook> _looks = [
 /// inside the list sheet's clip.
 ///
 /// While hidden it is an empty box, so the map underneath gets every touch;
-/// while leaving it ignores touches, so a finger lands on the map, which is
-/// already where it will be (recurring bug 7: an IgnorePointer outside, not a
-/// transparent hit target).
+/// while handing back it ignores touches, so a finger lands on the map, which
+/// is already where it will be (recurring bug 7: an IgnorePointer outside, not
+/// a transparent hit target).
 class GlobeView extends StatefulWidget {
   const GlobeView({
     super.key,
@@ -103,7 +88,6 @@ class _GlobeViewState extends State<GlobeView> {
   TextScaler? _labelScaler;
   Size? _size;
 
-  double _lastScale = 1;
   int _lastPointers = 0;
 
   /// The press landed on a globe in motion, so its tap stops it and opens
@@ -178,7 +162,7 @@ class _GlobeViewState extends State<GlobeView> {
     final size = _size;
     final a = widget.assets;
     if (size == null || !widget.controller.visible || !_wanted) return;
-    final cam = earthCameraFor(widget.controller.camera, size);
+    final cam = widget.controller.cameraFor(size);
     final window = cameraWindow(cam);
     if (window == null) return;
     a.tiles.want(
@@ -320,29 +304,23 @@ class _GlobeViewState extends State<GlobeView> {
   }
 
   void _onScaleStart(ScaleStartDetails d) {
-    widget.controller.interrupt();
-    _lastScale = 1;
+    widget.controller.grab(d.localFocalPoint);
     _lastPointers = d.pointerCount;
   }
 
   void _onScaleUpdate(ScaleUpdateDetails d) {
-    final c = widget.controller;
     _lastPointers = d.pointerCount;
-    if (d.pointerCount >= 2 && _lastScale > 0 && d.scale > 0) {
-      c.scaleBy(d.scale / _lastScale);
-      _lastScale = d.scale;
-    }
-    c.dragBy(d.focalPointDelta);
+    widget.controller.follow(focal: d.localFocalPoint, scale: d.scale);
   }
 
   void _onScaleEnd(ScaleEndDetails d) {
-    final c = widget.controller;
-    c.endScale();
-    // Only a last finger lifting throws the globe; a pinch losing one of
-    // its two fingers carries on as a drag.
-    if (d.pointerCount == 0 && _lastPointers <= 1) {
-      c.endDrag(d.velocity.pixelsPerSecond);
-    }
+    // A pinch losing one of its fingers carries on as a drag, and only a
+    // drag throws the globe: two fingers lifting together leave it still.
+    widget.controller.letGo(
+      velocity: _lastPointers <= 1 ? d.velocity.pixelsPerSecond : Offset.zero,
+      scaleVelocity: d.scaleVelocity,
+      lastFinger: d.pointerCount == 0,
+    );
   }
 
   @override
@@ -357,8 +335,8 @@ class _GlobeViewState extends State<GlobeView> {
     }
     return LayoutBuilder(
       builder: (context, box) {
-        // Always laid out, hidden or not: beginEnter needs the resting size
-        // before the first frame of the globe is ever drawn.
+        // Always laid out, hidden or not: the take-over needs the viewport
+        // before the first frame of the surface is ever drawn.
         widget.controller.layout(
           box.biggest,
           top: widget.restTop,
@@ -391,8 +369,7 @@ class _GlobeViewState extends State<GlobeView> {
                     children: [
                       EarthSurface(
                         tiles: widget.assets.tiles,
-                        camera: (size) =>
-                            earthCameraFor(widget.controller.camera, size),
+                        camera: widget.controller.cameraFor,
                         repaint: widget.controller,
                         onFailed: widget.assets.fail,
                       ),
@@ -502,7 +479,7 @@ class _PinsPainter extends CustomPainter {
       return;
     }
     try {
-      final cam = earthCameraFor(controller.camera, size);
+      final cam = controller.cameraFor(size);
       final layout = layoutPins(cam, pins, here: here);
       hits.layout = layout;
       paintPins(canvas, layout, art, badge: badge);

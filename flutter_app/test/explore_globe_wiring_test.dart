@@ -1,17 +1,10 @@
 import 'dart:io';
-import 'dart:math' as math;
 
-import 'package:flutter/widgets.dart';
-import 'package:flutter_app/explore_page.dart';
-import 'package:flutter_app/services/globe_geometry.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:latlong2/latlong.dart';
 
 /// How Explore hands over to the globe and back. The globe's own pieces have
 /// their own tests; this pins the lines in explore_page.dart that connect
-/// them, none of which another test would miss, and the one piece of maths
-/// that lives there.
+/// them, none of which another test would miss.
 void main() {
   String source(String path) =>
       File(path).readAsStringSync().replaceAll('\r\n', '\n');
@@ -24,8 +17,14 @@ void main() {
   String body(String signature) {
     final open = s.indexOf(signature, s.indexOf('class _ExplorePageState'));
     expect(open, isNonNegative, reason: '$signature is gone');
+    // Past the parameters first: a `{required ...}` there is not the body.
+    var params = s.indexOf('(', open);
+    for (var depth = 0; params < s.length; params++) {
+      if (s[params] == '(') depth++;
+      if (s[params] == ')' && --depth == 0) break;
+    }
     var depth = 0;
-    for (var i = s.indexOf('{', open); i < s.length; i++) {
+    for (var i = s.indexOf('{', params); i < s.length; i++) {
       if (s[i] == '{') depth++;
       if (s[i] == '}' && --depth == 0) return s.substring(open, i + 1);
     }
@@ -94,9 +93,12 @@ void main() {
       expect(args, contains("'https://www.openstreetmap.org/copyright'"));
     });
 
-    test('the status bar turns light while the globe covers the map', () {
+    test('the status bar turns light only where space shows behind it', () {
       final region = s.substring(s.indexOf('AnnotatedRegion<'));
-      expect(region.substring(0, 200), contains('_globeCovers'));
+      expect(region.substring(0, 200), contains('_globeLightBar'));
+      final changed = body('void _onGlobeChanged(');
+      expect(changed, contains('showsSpaceAlong('));
+      expect(changed, contains('_statusBarHeight / 2'));
     });
   });
 
@@ -128,50 +130,142 @@ void main() {
       expect(body('void _zoom('), contains('GlobeConfig.enabled'));
     });
 
-    test('every programmatic move while the globe is up brings the map back',
+    test('every programmatic move while the surface is up flies it there',
         () {
       final e = body('void _onMapEvent(');
       expect(e, contains('MapEventWithMove'));
       expect(e, contains('MapEventSource.mapController'));
-      expect(e, contains('beginLeave'));
+      expect(e, contains('_movingMapForGlobe'), reason: 'not its own moves');
+      expect(e, contains('_flyGlobeTo('));
+      expect(body('void _flyGlobeTo('), contains('_globe.flyTo('));
       expect(s, contains('onMapEvent: _onMapEvent,'));
+    });
+
+    test('a move of the map while handing back ends the surface at once', () {
+      final e = body('void _onMapEvent(');
+      expect(e, contains('GlobePhase.leaving'));
+      expect(e, contains('_dropHandBack()'));
+      expect(body('void _dropHandBack('), contains('_globe.hide()'));
+    });
+
+    test('off screen mid hand-back, it finishes at once', () {
+      expect(body('void didUpdateWidget(ExplorePage'),
+          contains('_finishHandBack()'));
+    });
+
+    test('dispose frees the map\'s last stretch', () {
+      expect(body('void dispose()'), contains('_mapTween.dispose()'));
     });
   });
 
-  group('globeRollForMap', () {
-    // The map's own camera, turned; the globe at the same centre with the
-    // roll Explore hands it. North (and east) must point the same way on
-    // both, or the hand-over twists by twice the map's rotation.
-    for (final degrees in [0.0, 30.0, -75.0, 160.0]) {
-      test('matches a map turned $degrees°', () {
-        const centre = LatLng(50, 10);
-        final map = MapCamera(
-          crs: const Epsg3857(),
-          center: centre,
-          zoom: 4,
-          rotation: degrees,
-          nonRotatedSize: const Size(400, 800),
-        );
-        final globe = GlobeCamera(
-          lat: centre.latitude,
-          lon: centre.longitude,
-          radius: 300,
-          disc: const Offset(200, 400),
-          roll: globeRollForMap(degrees),
-        );
-        double angleOn(Offset Function(LatLng) at, LatLng to) {
-          final d = at(to) - at(centre);
-          return math.atan2(d.dy, d.dx);
-        }
+  group('one Earth, handed over', () {
+    test('the old hand-over is gone', () {
+      for (final old in [
+        'beginEnter',
+        'setEnterProgress',
+        'settleEnter',
+        'cancelEnter',
+        'beginLeave',
+        'globeRollForMap',
+        'exitZoom',
+        '_leaveGlobe',
+        'HandoverEnd',
+        'onExitRequested',
+      ]) {
+        expect(s, isNot(contains(old)), reason: old);
+      }
+    });
 
-        for (final to in const [LatLng(50.5, 10), LatLng(50, 10.5)]) {
-          final onMap = angleOn(map.latLngToScreenOffset, to);
-          final onGlobe = angleOn((p) => project(globe, p.latitude, p.longitude)!, to);
-          var diff = (onMap - onGlobe).abs() % (2 * math.pi);
-          if (diff > math.pi) diff = 2 * math.pi - diff;
-          expect(diff, lessThan(0.02), reason: 'towards $to');
-        }
-      });
-    }
+    test('the controller tells Explore when the surface reaches the floor',
+        () {
+      expect(s,
+          contains('GlobeController(vsync: this, onFloor: _onGlobeFloor)'));
+    });
+
+    test('the pinch takes over only where the surface can draw the map',
+        () {
+      final m = body('void _onMapPointerMove(');
+      final ready = m.indexOf('_globeAssets.readyFor(_floorCamera())');
+      final take = m.indexOf('_globe.takeOver(');
+      expect(ready, isNonNegative);
+      expect(take, greaterThan(ready));
+      expect(m, contains('bearing: camera.rotation'),
+          reason: 'turned as the map is turned');
+      expect(m, contains('_globe.pinchTo('));
+    });
+
+    test('the pinch is read where the surface is drawn', () {
+      expect(body('void _onMapPointerDown('), contains('e.localPosition'));
+      final m = body('void _onMapPointerMove(');
+      expect(m, contains('e.localPosition'));
+      expect(m, contains('time: e.timeStamp'), reason: 'the speed at the lift');
+      expect(m, contains('_pinch.zoom'));
+      expect(m, contains('_pinch.focal'));
+    });
+
+    test('a surface gone from under the pinch no longer follows it', () {
+      expect(body('void _onMapPointerMove('),
+          contains('if (_pinchDrives && _globe.phase != GlobePhase.shown) '
+              '_pinchDrives = false;'));
+    });
+
+    test('opening back past the floor is the map\'s own pinch again', () {
+      final m = body('void _onMapPointerMove(');
+      expect(m, contains('zoom > GlobeConfig.floorZoom'));
+      expect(m, contains('_onGlobeFloor('));
+    });
+
+    test('letting go settles in the direction of motion', () {
+      final e = body('void _endPinch(PinchEnd');
+      expect(e, contains('_globe.settle(zoomVelocity:'));
+      expect(e, contains('end.cancelled'));
+    });
+
+    test('at the floor the map is put exactly where the surface is', () {
+      final f = body('void _onGlobeFloor(');
+      final watch = f.indexOf('_mapTiles.start()');
+      final move = f.indexOf('_moveMapForGlobe(');
+      final back = f.indexOf('_globe.handBack()');
+      expect(watch, isNonNegative);
+      expect(move, greaterThan(watch),
+          reason: 'the tiles the move asks for are the ones watched');
+      expect(back, greaterThan(move),
+          reason: 'the map is in place before it is uncovered');
+      expect(f, contains('camera.bearing'));
+      final m = body('void _moveMapForGlobe(');
+      expect(m, contains('_movingMapForGlobe = true'));
+      expect(m, contains('moveAndRotate('));
+      expect(m, contains('finally'));
+    });
+
+    test('the surface leaves only once the map\'s tiles are on screen', () {
+      final f = body('void _onGlobeFloor(');
+      expect(f, contains('_mapTiles.readyFor(_mapController.camera)'));
+      expect(f, contains('_handBackTimeout'));
+      expect(f, contains('_finishHandBack()'));
+      expect(body('void _finishHandBack('), contains('_globe.hide()'));
+      expect(s, contains('tileBuilder: _mapTiles.build,'));
+    });
+
+    test('after a flight the map goes on to where code wanted it', () {
+      expect(body('void _onGlobeFloor('),
+          contains('flight ? _flightTarget : null'));
+      expect(body('void _finishHandBack('), contains('_mapGoOn('));
+    });
+
+    test('− at the floor waits until the surface can draw, then curls', () {
+      final b = body('Future<void> _enterGlobeByButton(');
+      final wait = b.indexOf('_globeAssets.readyToDraw(');
+      final enter = b.indexOf('_globe.enterAnimated(');
+      expect(wait, isNonNegative);
+      expect(enter, greaterThan(wait));
+      expect(b, contains('bearing: camera.rotation'));
+    });
+
+    test('a cluster fit that moves nothing still flies the surface', () {
+      final c = body('void _flyToCluster(');
+      expect(c, contains('_flights'));
+      expect(c, contains('_flyGlobeTo('));
+    });
   });
 }

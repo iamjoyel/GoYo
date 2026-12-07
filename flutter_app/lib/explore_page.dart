@@ -27,7 +27,7 @@ import 'services/location_access.dart';
 import 'services/plurals.dart';
 import 'services/tile_cache.dart';
 import 'services/earth_tiles.dart' show kOsmTileUrl, kMapUserAgentPackage;
-import 'services/earth_projection.dart' show EarthCamera;
+import 'services/earth_projection.dart' show EarthCamera, showsSpaceAlong;
 import 'services/foreground_poller.dart';
 import 'services/tab_refresh.dart';
 import 'services/visit_photos.dart';
@@ -36,6 +36,7 @@ import 'widgets/safe_map_camera.dart';
 import 'widgets/under_sheet.dart';
 import 'services/globe_assets.dart';
 import 'services/globe_handover.dart';
+import 'services/map_tile_watch.dart';
 import 'widgets/globe_config.dart';
 import 'widgets/earth_pins.dart' show EarthPin;
 import 'widgets/globe_controller.dart';
@@ -279,11 +280,6 @@ double placesSheetRestSize({
   return (needed / screenHeight).clamp(0.4, 0.62);
 }
 
-/// The globe's twist that matches a map turned [degrees] (flutter_map's
-/// `camera.rotation`), so the globe starts out turned exactly as the map is
-/// and unwinds to north-up as it shrinks.
-double globeRollForMap(double degrees) => degToRadian(degrees);
-
 /// Where a hold on Explore's nav-bar tab moves the places sheet: down to
 /// [rest] when it is pulled up past it, so the map shows above the list
 /// again. A sheet at rest, or tucked lower to show more map, stays put (null).
@@ -368,19 +364,64 @@ class _ExplorePageState extends State<ExplorePage>
   /// to do it, until the OS froze the process (QA A-09).
   late final ForegroundPoller _refresh;
 
-  /// The globe past the map's floor (widgets/globe_view.dart). Its tiles
-  /// are loaded as the map nears the floor and freed once it is well above.
+  /// The Earth surface past the map's floor (widgets/globe_view.dart). Its
+  /// tiles are loaded as the map nears the floor and freed once it is well
+  /// above.
   final GlobeAssets _globeAssets = GlobeAssets();
   late final GlobeController _globe;
   final PinchPastFloor _pinch = PinchPastFloor();
 
-  /// Mirrors of the globe's `covers` and `visible`, so this page rebuilds
-  /// when they flip, not on every frame of a morph.
+  /// Which of the map's tiles have landed, so the surface leaves a hand-back
+  /// only once the map under it shows the same picture.
+  final MapTileWatch _mapTiles = MapTileWatch();
+
+  /// This pinch on the map is driving the surface.
+  bool _pinchDrives = false;
+
+  /// This pinch went past the floor before the surface could draw it.
+  bool _pinchLate = false;
+
+  /// How far past the floor the fingers were when a late take-over came:
+  /// the surface starts at the map's own picture and follows the fingers
+  /// from there, rather than jump to catch up with them.
+  double _pinchLag = 0;
+
+  /// Explore is moving the map itself, under the surface: not code asking
+  /// to go somewhere.
+  bool _movingMapForGlobe = false;
+
+  /// Where code wanted the map while the surface was up: the surface flies
+  /// there and hands back, and the map goes on to this. [_flights] counts
+  /// them, so a cluster tap can tell whether its fit moved anything.
+  ({LatLng centre, double zoom})? _flightTarget;
+  int _flights = 0;
+
+  /// One number per hand-back, so the wait of one outlived by another stops;
+  /// and where the map goes on to once the surface has gone.
+  int _handBacks = 0;
+  ({LatLng centre, double zoom})? _afterHandBack;
+
+  /// The longest the surface waits over the map for the map's tiles (no
+  /// signal, a slow network): then the map shows as it is.
+  static const _handBackTimeout = Duration(milliseconds: 800);
+
+  /// The map's last stretch after a flight, from its floor to where code
+  /// wanted it.
+  late final AnimationController _mapTween;
+  ({LatLng from, LatLng to, double z0, double z1})? _mapGoing;
+
+  /// Mirrors of the globe's `covers` and `visible`, and whether it shows
+  /// space behind the status bar, so this page rebuilds when they flip, not
+  /// on every frame of a curl.
   bool _globeCovers = false;
   bool _globeVisible = false;
+  bool _globeLightBar = false;
 
-  /// Light icons over the globe's dark backdrop: the dark ones the map needs
-  /// would vanish on it (recurring bug 3).
+  /// The status bar's height, where the surface is looked at for space.
+  double _statusBarHeight = 0;
+
+  /// Light icons over space: the dark ones the map needs would vanish on it
+  /// (recurring bug 3).
   static const _globeStatusBar = SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
@@ -586,8 +627,10 @@ class _ExplorePageState extends State<ExplorePage>
       },
     )..active = widget.active;
     TabRefresh.request.addListener(_onTabRefresh);
-    _globe = GlobeController(vsync: this, onExitRequested: _leaveGlobe)
+    _globe = GlobeController(vsync: this, onFloor: _onGlobeFloor)
       ..addListener(_onGlobeChanged);
+    _mapTween = AnimationController(vsync: this, duration: GoYoMotion.settle)
+      ..addListener(_onMapTween);
   }
 
   /// The list's pull-to-refresh, so a hold on the tab can show the same
@@ -647,6 +690,10 @@ class _ExplorePageState extends State<ExplorePage>
     super.didUpdateWidget(oldWidget);
     _refresh.active = widget.active;
     _globe.active = widget.active;
+    // Off screen mid hand-back: nobody is waiting to see the map's tiles.
+    if (!widget.active && _globe.phase == GlobePhase.leaving) {
+      _finishHandBack();
+    }
     // Off screen with the globe away: its pictures are memory nobody sees.
     if (!widget.active && !_globe.visible) _releaseGlobeAssets();
   }
@@ -737,6 +784,7 @@ class _ExplorePageState extends State<ExplorePage>
     TabRefresh.request.removeListener(_onTabRefresh);
     _globe.removeListener(_onGlobeChanged);
     _globe.dispose();
+    _mapTween.dispose();
     _globeAssets.dispose();
     _refresh.dispose();
     ExploreFocus.instance.removeListener(_consumeExploreFocus);
@@ -900,12 +948,13 @@ class _ExplorePageState extends State<ExplorePage>
     _pinView.value = (bounds: bounds, zoom: camera.zoom);
   }
 
-  /// Every camera change the map makes, by gesture or by code. Two jobs for
-  /// the globe: load its tiles as the map nears its floor and free them well
-  /// above, and bring the map back when code moves the map while the globe
-  /// is up. Search, area search, a Home deep link, Share Place, my location,
-  /// fit-all and a cluster tap all move it that way, so this one seam covers
-  /// them without touching any of them.
+  /// Every camera change the map makes, by gesture or by code. Three jobs
+  /// for the Earth surface: load its tiles as the map nears its floor and
+  /// free them well above; fly it to wherever code moves the map while it is
+  /// up; and end a hand-back the moment the map moves. Search, area search, a
+  /// Home deep link, Share Place, my location, fit-all and a cluster tap all
+  /// move the map by code, so this one seam covers them without touching any
+  /// of them.
   void _onMapEvent(MapEvent e) {
     if (!GlobeConfig.enabled) return;
     final zoom = e.camera.zoom;
@@ -918,13 +967,14 @@ class _ExplorePageState extends State<ExplorePage>
       _releaseGlobeAssets();
     }
     // flutter_map 8 reports fitCamera as a mapController move too.
-    if (e is MapEventWithMove &&
-        e.source == MapEventSource.mapController &&
-        _globe.visible &&
-        _globe.phase != GlobePhase.leaving) {
-      final c = e.camera;
-      _globe.beginLeave(
-          lat: c.center.latitude, lon: c.center.longitude, mapZoom: c.zoom);
+    if (e is! MapEventWithMove || _movingMapForGlobe) return;
+    if (_globe.phase == GlobePhase.leaving) {
+      // The map is moving (a finger, or code): it is the map's turn now,
+      // rather than a still surface over a map that moves.
+      _dropHandBack();
+    } else if (_globe.phase == GlobePhase.shown &&
+        e.source == MapEventSource.mapController) {
+      _flyGlobeTo(e.camera.center, e.camera.zoom);
     }
   }
 
@@ -950,7 +1000,18 @@ class _ExplorePageState extends State<ExplorePage>
   void _onGlobeChanged() {
     if (!mounted) return;
     final covers = _globe.covers, visible = _globe.visible;
-    if (covers == _globeCovers && visible == _globeVisible) return;
+    // Light icons only where the surface shows space behind the status bar:
+    // over its land and sea the map's dark ones read, as over the map.
+    final camera = _globe.camera;
+    final light = visible &&
+        _globe.alpha >= 0.5 &&
+        camera != null &&
+        showsSpaceAlong(camera, _statusBarHeight / 2);
+    if (covers == _globeCovers &&
+        visible == _globeVisible &&
+        light == _globeLightBar) {
+      return;
+    }
     // Never mid-build: wait for the frame to finish, then look again.
     if (SchedulerBinding.instance.schedulerPhase ==
         SchedulerPhase.persistentCallbacks) {
@@ -961,44 +1022,85 @@ class _ExplorePageState extends State<ExplorePage>
     setState(() {
       _globeCovers = covers;
       _globeVisible = visible;
+      _globeLightBar = light;
     });
+    if (!gone) return;
+    _mapTiles.stop();
+    // Gone in mid flight (its tiles failed): the map goes where code wanted
+    // it, as it would have without the surface.
+    final pending = _flightTarget;
+    _flightTarget = null;
+    if (pending != null) {
+      _mapController.moveSafe(pending.centre, pending.zoom,
+          context: 'globe-gone');
+    }
     // Back on a map far below the floor (a search, a deep link) or off
     // screen: the tiles go now rather than at the next map move.
-    if (gone &&
-        (!widget.active ||
-            _mapController.camera.zoom > GlobeConfig.releaseAboveZoom)) {
+    if (!widget.active ||
+        _mapController.camera.zoom > GlobeConfig.releaseAboveZoom) {
       _releaseGlobeAssets();
     }
   }
 
-  void _onMapPointerDown(PointerDownEvent e) =>
-      _pinch.down(e.pointer, e.position);
+  void _onMapPointerDown(PointerDownEvent e) {
+    _pinch.down(e.pointer, e.localPosition);
+    // A finger on the map takes it from the last stretch of a flight.
+    _stopMapGoOn();
+  }
 
-  /// A pinch that carries on closing once the map is at its floor brings the
-  /// globe in under the fingers (services/globe_handover.dart).
+  /// A pinch that carries on closing once the map is at its floor: the Earth
+  /// surface takes over from the map's own picture and curls under the
+  /// fingers by the map's own law, and opening back past the floor is the
+  /// map's own pinch again (services/globe_handover.dart).
   void _onMapPointerMove(PointerMoveEvent e) {
     if (!GlobeConfig.enabled) return;
     final camera = _mapController.camera;
-    _pinch.move(e.pointer, e.position,
-        atFloor: camera.zoom <= GlobeConfig.floorZoom + 0.01);
-    final t = _pinch.progress;
-    if (t == null) return;
-    if (!_globeAssets.ready) {
-      // Normally loaded long ago, as the map passed zoom 5 on its way down.
-      // If not, the pinch catches up on the first move after it lands; a
-      // failure leaves the map exactly as it was.
-      unawaited(_globeAssets.warm(_floorCamera()));
-      return;
-    }
-    if (_globe.phase == GlobePhase.hidden) {
-      _globe.beginEnter(
+    _pinch.move(e.pointer, e.localPosition,
+        atFloor: camera.zoom <= GlobeConfig.floorZoom + 0.01,
+        time: e.timeStamp);
+    final fingers = _pinch.zoom, focal = _pinch.focal;
+    if (fingers == null || focal == null) return;
+    // The surface went from under the pinch (its tiles failed, a hand-back
+    // by +): the map is the pinch's again, where it is.
+    if (_pinchDrives && _globe.phase != GlobePhase.shown) _pinchDrives = false;
+    if (!_pinchDrives) {
+      // Not this pinch's to drive (the surface's own gesture, a settle), or
+      // the fingers are on the map's side of the floor.
+      if (_globe.phase == GlobePhase.shown ||
+          fingers - _pinchLag >= GlobeConfig.floorZoom) {
+        return;
+      }
+      if (!_globeAssets.readyFor(_floorCamera())) {
+        // Normally drawn long ago, as the map passed zoom 5 on its way
+        // down. If not, the map stays at its floor, as before the globe,
+        // until the surface can draw exactly its picture.
+        _pinchLate = true;
+        unawaited(_globeAssets.warm(_floorCamera()));
+        return;
+      }
+      if (_pinchLate) {
+        _pinchLate = false;
+        _pinchLag = fingers - GlobeConfig.floorZoom;
+      }
+      _globe.takeOver(
         lat: camera.center.latitude,
         lon: camera.center.longitude,
-        mapZoom: camera.zoom,
-        mapRotation: globeRollForMap(camera.rotation),
+        bearing: camera.rotation,
       );
+      if (_globe.phase != GlobePhase.shown) return;
+      _pinchDrives = true;
     }
-    _globe.setEnterProgress(t);
+    final zoom = fingers - _pinchLag;
+    if (zoom > GlobeConfig.floorZoom) {
+      // Opened back past the floor: the map's own pinch from here on, from
+      // the surface's picture.
+      _pinchDrives = false;
+      _globe.pinchTo(GlobeConfig.floorZoom, focal);
+      final at = _globe.camera;
+      if (at != null) _onGlobeFloor(at, flight: false);
+      return;
+    }
+    _globe.pinchTo(zoom, focal);
   }
 
   void _onMapPointerUp(PointerUpEvent e) => _endPinch(_pinch.up(e.pointer));
@@ -1006,57 +1108,180 @@ class _ExplorePageState extends State<ExplorePage>
   void _onMapPointerCancel(PointerCancelEvent e) =>
       _endPinch(_pinch.cancel(e.pointer));
 
-  void _endPinch(HandoverEnd end) {
-    if (_globe.phase != GlobePhase.entering) return;
-    if (end == HandoverEnd.commit) _globe.settleEnter();
-    if (end == HandoverEnd.cancel) _globe.cancelEnter();
+  /// The pinch lifted. If it was driving the surface, the surface settles
+  /// the way the fingers were going (decision 4): on to the whole Earth, or
+  /// back to the map. One the system took away goes back to the map, since
+  /// nobody chose to leave it.
+  void _endPinch(PinchEnd end) {
+    // A third finger lifting is not the pinch ending.
+    if (_pinch.focal != null) return;
+    final drove = _pinchDrives;
+    _pinchDrives = false;
+    _pinchLate = false;
+    _pinchLag = 0;
+    if (!drove || _globe.phase != GlobePhase.shown) return;
+    _globe.settle(zoomVelocity: end.cancelled ? 1 : end.zoomVelocity);
   }
 
-  /// The − button at the map's floor: the same morph as the pinch, played by
-  /// itself. Nothing happens if the globe can't load, as before it existed.
+  /// The − button at the map's floor: the whole Earth in one press
+  /// (decision 3), from the map's own picture once the surface can draw it.
+  /// Nothing happens if it can't, as before the globe existed.
   Future<void> _enterGlobeByButton() async {
-    if (!await _globeAssets.warm(_floorCamera()) ||
+    if (!await _globeAssets.readyToDraw(_floorCamera()) ||
         !mounted ||
-        _globe.visible) {
+        _globe.phase == GlobePhase.shown) {
       return;
     }
     final camera = _mapController.camera;
+    // Moved while it waited (a pan, a search): not the picture drawn for.
+    if (camera.zoom > GlobeConfig.floorZoom + 0.01 ||
+        !_globeAssets.readyFor(_floorCamera())) {
+      return;
+    }
     _globe.enterAnimated(
       lat: camera.center.latitude,
       lon: camera.center.longitude,
-      mapZoom: camera.zoom,
-      mapRotation: globeRollForMap(camera.rotation),
+      bearing: camera.rotation,
     );
   }
 
-  /// The globe asked for the map back: pinched past its largest size, or +.
-  /// The globe starts leaving before the map moves, so _onMapEvent does not
-  /// take this move for one that should end the globe again.
-  void _leaveGlobe(double lat, double lon) {
-    final target = LatLng(lat.clamp(-85.0, 85.0), lon);
-    _globe.beginLeave(
-        lat: target.latitude, lon: lon, mapZoom: GlobeConfig.exitZoom);
-    // North up, as the globe always is.
-    if (_mapController.camera.rotation != 0) _mapController.rotate(0);
-    _mapController.moveSafe(target, GlobeConfig.exitZoom,
-        context: 'globe-exit');
+  /// Explore moves the map itself, under the surface: never taken in
+  /// [_onMapEvent] for code asking to go somewhere.
+  void _moveMapForGlobe(LatLng centre, double zoom, double rotation) {
+    if (!zoom.isFinite || !rotation.isFinite) return;
+    _movingMapForGlobe = true;
+    try {
+      _mapController.moveAndRotate(centre, zoom, rotation);
+    } finally {
+      _movingMapForGlobe = false;
+    }
   }
 
-  /// A cluster on the globe: fly the map in until its spots stand apart,
-  /// framed as fit-all frames them. The move itself ends the globe.
+  /// The surface came up to the map's floor (a pinch opened past it, a
+  /// release or + that settled there, the end of a flight): the map is put
+  /// exactly where the surface is, turned as it is, and handed back to. The
+  /// surface stays over it, untouchable, until the map's tiles there have
+  /// landed and faded in, so the hand-back is one picture throughout.
+  void _onGlobeFloor(EarthCamera camera, {required bool flight}) {
+    if (!mounted) return;
+    _afterHandBack = flight ? _flightTarget : null;
+    _flightTarget = null;
+    _mapTiles.start();
+    _moveMapForGlobe(LatLng(camera.lat, camera.lon), GlobeConfig.floorZoom,
+        camera.bearing);
+    _globe.handBack();
+    final handBack = ++_handBacks;
+    Duration? began;
+    void check(Duration now) {
+      if (!mounted || handBack != _handBacks) return;
+      // Taken back by a pinch or −: this hand-back is over.
+      if (_globe.phase == GlobePhase.shown) return;
+      began ??= now;
+      final waiting = _globe.phase == GlobePhase.leaving &&
+          !_mapTiles.readyFor(_mapController.camera) &&
+          now - began! < _handBackTimeout;
+      if (!waiting) {
+        _finishHandBack();
+        return;
+      }
+      SchedulerBinding.instance.addPostFrameCallback(check);
+      SchedulerBinding.instance.scheduleFrame();
+    }
+
+    SchedulerBinding.instance.addPostFrameCallback(check);
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
+  /// The map under the surface shows the same picture (or the wait is over,
+  /// or Explore left the screen): the surface goes, and after a flight the
+  /// map goes on to where code wanted it.
+  void _finishHandBack() {
+    _handBacks++;
+    _mapTiles.stop();
+    final then = _afterHandBack;
+    _afterHandBack = null;
+    _globe.hide();
+    if (then != null) _mapGoOn(then);
+  }
+
+  /// The map moved mid hand-back (a finger, a button, code): the surface
+  /// goes at once, and nothing goes on after it.
+  void _dropHandBack() {
+    _handBacks++;
+    _afterHandBack = null;
+    _mapTiles.stop();
+    _globe.hide();
+  }
+
+  /// Code wants the map somewhere while the surface is up (search, a link,
+  /// a cluster): the surface turns the short way round and climbs to the
+  /// floor there, and the map goes on to [zoom] once it has taken over.
+  void _flyGlobeTo(LatLng centre, double zoom) {
+    final flight = ++_flights;
+    _flightTarget = (centre: centre, zoom: zoom);
+    // Once the code that moved the map is done with the camera it asked
+    // for: under the surface the map then waits at the floor of where it is
+    // going, so its tiles there load during the flight.
+    scheduleMicrotask(() {
+      if (!mounted || flight != _flights || _globe.phase != GlobePhase.shown) {
+        return;
+      }
+      _moveMapForGlobe(
+          centre, GlobeConfig.floorZoom, _mapController.camera.rotation);
+      _globe.flyTo(lat: centre.latitude, lon: centre.longitude);
+    });
+  }
+
+  /// After a flight: the map from its floor on to where code wanted it, in
+  /// one short move, so the curl and this read as one.
+  void _mapGoOn(({LatLng centre, double zoom}) to) {
+    final from = _mapController.camera;
+    _stopMapGoOn();
+    if (_globe.calm || !widget.active) {
+      _mapController.moveSafe(to.centre, to.zoom, context: 'globe-flight');
+      return;
+    }
+    _mapGoing = (from: from.center, to: to.centre, z0: from.zoom, z1: to.zoom);
+    _mapTween.forward(from: 0);
+  }
+
+  void _onMapTween() {
+    final g = _mapGoing;
+    if (g == null) return;
+    final t = Curves.easeInOut.transform(_mapTween.value);
+    // The short way round, across the antimeridian if that is shorter.
+    var dLon = (g.to.longitude - g.from.longitude) % 360;
+    if (dLon > 180) dLon -= 360;
+    var lon = g.from.longitude + dLon * t;
+    if (lon > 180) lon -= 360;
+    if (lon < -180) lon += 360;
+    _mapController.moveSafe(
+      LatLng(g.from.latitude + (g.to.latitude - g.from.latitude) * t, lon),
+      g.z0 + (g.z1 - g.z0) * t,
+      context: 'globe-flight',
+    );
+  }
+
+  void _stopMapGoOn() {
+    _mapGoing = null;
+    if (_mapTween.isAnimating) _mapTween.stop();
+  }
+
+  /// A cluster on the globe: fly in until its spots stand apart, framed as
+  /// fit-all frames them. The fit is a code move, so the surface flies there.
   void _flyToCluster(List<int> ids) {
     final wanted = ids.toSet();
     final targets = _places
         .where((p) => wanted.contains(p.id) && p.hasValidLocation)
         .toList();
     if (targets.isEmpty) return;
+    final flights = _flights;
     _fitPlaces(targets);
     // A fit that lands exactly where the map already was moves nothing and
-    // says nothing, so hand back to the map where it is.
-    if (_globe.phase == GlobePhase.shown) {
+    // says nothing: fly to where the map is.
+    if (_flights == flights && _globe.phase == GlobePhase.shown) {
       final c = _mapController.camera;
-      _globe.beginLeave(
-          lat: c.center.latitude, lon: c.center.longitude, mapZoom: c.zoom);
+      _flyGlobeTo(c.center, c.zoom);
     }
   }
 
@@ -1237,11 +1462,15 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   void _zoom(double delta) {
-    if (_globe.visible && _globe.phase != GlobePhase.leaving) {
-      // The globe's own sizes; + past the largest hands back to the map.
+    if (_globe.phase == GlobePhase.shown) {
+      // The surface's own sizes; + up to the floor hands back to the map.
       _globe.zoomStep(delta > 0 ? 1 : -1);
       return;
     }
+    // Mid hand-back the map is already where the surface was: the press is
+    // the map's.
+    if (_globe.phase == GlobePhase.leaving) _dropHandBack();
+    _stopMapGoOn();
     final camera = _mapController.camera;
     if (GlobeConfig.enabled &&
         delta < 0 &&
@@ -1968,8 +2197,9 @@ class _ExplorePageState extends State<ExplorePage>
     // handset and unreadable. itinerary_map_page already solved exactly this,
     // for exactly this reason -- Explore never got the same treatment.
     _globe.calm = MediaQuery.disableAnimationsOf(context);
+    _statusBarHeight = MediaQuery.paddingOf(context).top;
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: _globeCovers ? _globeStatusBar : const SystemUiOverlayStyle(
+      value: _globeLightBar ? _globeStatusBar : const SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
         statusBarIconBrightness: Brightness.dark,
         statusBarBrightness: Brightness.light,
@@ -2046,6 +2276,9 @@ class _ExplorePageState extends State<ExplorePage>
                 // tile leaves the viewport is what lets the next pan or zoom
                 // try again.
                 evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
+                // Which tiles have landed, so the Earth surface leaves a
+                // hand-back only once the map under it is the same picture.
+                tileBuilder: _mapTiles.build,
               ),
               RichAttributionWidget(
                 alignment: AttributionAlignment.bottomLeft,

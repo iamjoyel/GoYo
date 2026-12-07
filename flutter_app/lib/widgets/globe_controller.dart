@@ -1,153 +1,262 @@
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/widgets.dart';
 
 import '../app_theme.dart';
-import '../services/globe_geometry.dart';
+import '../services/earth_projection.dart';
+import '../services/globe_geometry.dart'
+    show radiusForZoom, wrapLon, zoomForRadius;
 import 'globe_config.dart';
 
-/// Where the globe is in its life on screen.
+/// Where the Earth surface is in its life on screen.
 enum GlobePhase {
-  /// Not on screen; the map is all there is.
+  /// Not drawn; the map is all there is.
   hidden,
 
-  /// Coming in over the map: under the fingers, or settling after them.
-  entering,
-
-  /// On screen and the traveller's to turn and pinch.
+  /// Drawn over the map, which is not painted, and the traveller's to turn
+  /// and pinch.
   shown,
 
-  /// Handing back to the map, which is already where it will be.
+  /// Handing back: still drawn, over a map that is already where it will be
+  /// and on stage underneath, so a touch now belongs to the map.
   leaving,
 }
 
-enum _Morph { none, enter, leave, settle }
+/// Called when the surface comes up to the map's floor: Explore puts the map
+/// at [camera] and hands back to it. [flight] is true only when an unbroken
+/// [GlobeController.flyTo] got there, so Explore knows its target still
+/// stands.
+typedef GlobeFloorCallback = void Function(
+  EarthCamera camera, {
+  required bool flight,
+});
 
-/// The globe's camera, its morphs to and from the flat map, and its own
-/// gestures. Explore owns one and drives it; [GlobeView] paints it.
+/// The one camera below the map's floor, and how it moves.
 ///
-/// Every animation here starts from the value on screen and can be stopped
-/// where it is (apple-design: interruptible, presentation value), and none of
-/// them runs unless something is moving. An idle globe has no ticker at all:
-/// Explore lives in the tab stack and is never disposed, so anything left
-/// ticking here would tick for the life of the process (recurring bug 8).
+/// It stores a free centre, a zoom, and the map's bearing at take-over; the
+/// camera drawn is a pure function of those and the layout ([cameraFor]), so
+/// any zoom path played backwards gives the same frames:
+/// - from zoom 3 up the centre place sits in the middle of the viewport, as
+///   flutter_map's does; between zoom 3 and the resting size it slides down
+///   into the band the search chips and the list leave clear;
+/// - the bearing unwinds over the same stretch, so north comes up as the
+///   globe forms, and once the globe has rested north up it stays cleared;
+/// - between zoom 3 and 4 the centre eases into the range the map accepts at
+///   its floor, so the map takes over a camera it would not move.
+///
+/// Every animation starts from the value on screen and stops where it is
+/// when a finger lands (apple-design: interruptible, presentation value).
+/// None runs unless something moves: Explore lives in the tab stack and is
+/// never disposed, so anything left ticking here would tick for the life of
+/// the process (recurring bug 8).
 class GlobeController extends ChangeNotifier {
-  GlobeController({required TickerProvider vsync, this.onExitRequested})
-      : _morph = AnimationController.unbounded(vsync: vsync),
+  GlobeController({required TickerProvider vsync, this.onFloor})
+      : _zoomAnim = AnimationController.unbounded(vsync: vsync),
         _spin = AnimationController.unbounded(vsync: vsync),
-        _zoom = AnimationController.unbounded(vsync: vsync) {
-    _morph.addListener(_onMorphTick);
+        _flight = AnimationController.unbounded(vsync: vsync),
+        _fade = AnimationController(vsync: vsync) {
+    _zoomAnim.addListener(_onZoomTick);
     _spin.addListener(_onSpinTick);
-    _zoom.addListener(_onZoomTick);
+    _flight.addListener(_onFlightTick);
+    _fade.addListener(_onFadeTick);
   }
 
-  /// The traveller pinched (or pressed +) the globe past its largest size:
-  /// they want the map back, centred where the globe is looking. Called once
-  /// per time on screen; Explore answers with [beginLeave].
-  void Function(double lat, double lon)? onExitRequested;
+  GlobeFloorCallback? onFloor;
 
   /// Critically damped, response 0.4 s: apple-design's default for moving
-  /// something into place. No overshoot: a globe bouncing past its resting
-  /// size would read as the map hesitating.
-  static final SpringDescription _spring = SpringDescription.withDampingRatio(
-    mass: 1,
-    stiffness: math.pow(2 * math.pi / 0.4, 2).toDouble(),
-    ratio: 1,
-  );
+  /// something into place. No overshoot: a curl bouncing past the flat map
+  /// would show the swap.
+  static final SpringDescription _spring = _response(0.4);
 
-  final AnimationController _morph;
+  /// A flight crosses the world, so it takes a little longer to settle.
+  static final SpringDescription _flightSpring = _response(0.5);
+
+  static SpringDescription _response(double seconds) =>
+      SpringDescription.withDampingRatio(
+        mass: 1,
+        stiffness: math.pow(2 * math.pi / seconds, 2).toDouble(),
+        ratio: 1,
+      );
+
+  /// Zoom per zoom/s of release speed that a settle carries on for:
+  /// apple-design's projection at a deceleration rate of 0.995.
+  static const double _projection = 0.2;
+
+  /// Slower than this, zoom/s, a release is still: the nearer end wins.
+  static const double _stillSpeed = 0.25;
+
+  final AnimationController _zoomAnim;
   final AnimationController _spin;
-  final AnimationController _zoom;
-  final ValueNotifier<GlobePhase> _phase = ValueNotifier(GlobePhase.hidden);
+  final AnimationController _flight;
+  final AnimationController _fade;
 
-  GlobeCamera _camera =
-      const GlobeCamera(lat: 0, lon: 0, radius: 0, disc: Offset.zero);
-  double _alpha = 0;
-  Size _size = Size.zero;
-  Offset _restDisc = Offset.zero;
-  double _restRadius = 0;
+  GlobePhase _phase = GlobePhase.hidden;
+  double _lat = 0;
+  double _lon = 0;
+  double _zoom = kEarthBandTop;
+
+  /// The map's bearing at take-over, degrees; drawn unwinding to north up.
+  double _beta = 0;
+  double _alpha = 1;
+
+  Size? _size;
+  double _top = 0;
+  double _bottom = 0;
   bool _active = true;
 
-  /// Reduced motion: automatic morphs become a short fade with the camera
-  /// already at its destination, and a flick does not spin on.
+  /// Reduced motion: what the buttons and code play becomes a short
+  /// crossfade with the camera already at its destination, a release lands
+  /// where it is going, and a flick does not spin on.
   bool calm = false;
 
-  _Morph _kind = _Morph.none;
-  GlobeCamera? _from;
-  GlobeCamera? _to;
-  double _t = 0;
-  bool _settling = false;
-  bool _cancelling = false;
-  bool _fadeOnly = false;
-  GlobeCamera? _fadeCamera;
-  double _fromAlpha = 0;
-  double _toAlpha = 0;
+  // The fingers on the surface (grab/follow/letGo), or on the map past its
+  // floor (pinchTo/settle).
+  bool _gesture = false;
+  ({double lat, double lon})? _held;
+  bool _gBand = false;
+  double _gZoom0 = 0;
+  double _gRadius0 = 0;
+  double _gScale0 = 1;
+  double _gScale = 1;
+  Offset _gFocal = Offset.zero;
 
-  double? _gestureRaw;
   double _zoomTarget = 0;
-  bool _exitFired = false;
   Offset _spinDir = Offset.zero;
   double _spinLast = 0;
+  double _spinRadius = 0;
+  ({double lat, double lon}) _flyFrom = (lat: 0, lon: 0);
+  ({double lat, double lon}) _flyTo = (lat: 0, lon: 0);
+  double _flyZoom0 = 0;
+  double _fadeFrom = 1;
+  double _fadeTarget = 1;
+  VoidCallback? _fadeDone;
 
-  GlobePhase get phase => _phase.value;
-  ValueListenable<GlobePhase> get phaseListenable => _phase;
-  GlobeCamera get camera => _camera;
+  GlobePhase get phase => _phase;
+  bool get visible => _phase != GlobePhase.hidden;
+
+  /// 1 except in a reduced-motion crossfade.
   double get alpha => _alpha;
-  bool get visible => phase != GlobePhase.hidden;
 
-  /// The globe is opaque over the whole map, so the map need not be painted.
-  /// False from the moment a cancel starts, so the map is back on stage
-  /// before the globe begins to fade off it.
-  bool get covers =>
-      (phase == GlobePhase.shown ||
-          (phase == GlobePhase.entering && !_cancelling)) &&
-      _alpha >= 1;
+  /// The surface is opaque over the whole map, so the map need not be
+  /// painted.
+  bool get covers => _phase == GlobePhase.shown && _alpha >= 1;
 
-  /// Touches belong to the globe: when shown, and while it settles after the
-  /// fingers let go, so a new touch can catch it mid-flight. Never while it
-  /// leaves: a touch then belongs to the map, which is already in place.
-  bool get interactive =>
-      phase == GlobePhase.shown || (_kind == _Morph.enter && _settling);
+  /// Touches belong to the surface.
+  bool get interactive => _phase == GlobePhase.shown;
 
-  /// Something is animating: a morph, a spin-out, a size spring. A touch
-  /// that lands now stops it, and only stops it.
+  /// Something is animating. A touch that lands now stops it, and only stops
+  /// it.
   bool get moving =>
-      _morph.isAnimating || _spin.isAnimating || _zoom.isAnimating;
+      _zoomAnim.isAnimating ||
+      _spin.isAnimating ||
+      _flight.isAnimating ||
+      _fade.isAnimating;
 
-  double get restRadius => _restRadius;
-  Offset get restDisc => _restDisc;
-  double get _minRadius => _restRadius * GlobeConfig.minRadiusFactor;
-  double get _exitRadius => _restRadius * GlobeConfig.exitRadiusFactor;
+  /// The zoom: flutter_map's, so 4 is the map's floor and the curl is done
+  /// by 3.
+  double get zoom => _zoom;
 
-  /// Explore is off screen: finish whatever is moving at its end state and
-  /// stop ticking. Something asked for while inactive lands at once.
+  /// The camera for the last layout; null before the first.
+  EarthCamera? get camera {
+    final size = _size;
+    return size == null ? null : cameraFor(size);
+  }
+
+  double get restRadius {
+    final size = _size;
+    return size == null ? 0 : _restFor(size).radius;
+  }
+
+  Offset get restAnchor {
+    final size = _size;
+    return size == null ? Offset.zero : _restFor(size).anchor;
+  }
+
+  /// The zoom at which the globe here is at its resting size.
+  double get restZoom => _restZoomAt(_lat);
+
+  /// Explore is off screen: whatever is moving lands at its end and stops
+  /// ticking. Something asked for while inactive lands at once.
   set active(bool value) {
     if (_active == value) return;
     _active = value;
     if (value) return;
     _spin.stop();
-    if (_zoom.isAnimating) {
-      _zoom.stop();
-      _setRadius(_zoomTarget);
+    if (_zoomAnim.isAnimating) {
+      _zoomAnim.stop();
+      _landZoom();
     }
-    if (_morph.isAnimating) {
-      _morph.stop();
-      _finishMorph();
+    if (_flight.isAnimating) {
+      _flight.stop();
+      _landFlight();
+    }
+    if (_fade.isAnimating) {
+      _fade.stop();
+      _landFade();
     }
   }
 
-  /// Where the globe rests: centred in the band the search chips and the
-  /// places list leave clear, 45% of its shorter side as radius. Called from
-  /// layout, so it never notifies.
+  /// The viewport, and the band the globe rests in: below the chips, [top]
+  /// from the top, and above the list, [bottom] from the bottom. Called from
+  /// layout, so it never notifies; the camera follows on the next paint.
   void layout(Size size, {double top = 0, double bottom = 0}) {
-    // Non-finite insets would make clamp throw; keep the last good layout.
     if (!(size.width > 0) || !(size.height > 0)) return;
+    if (!size.width.isFinite || !size.height.isFinite) return;
     if (!top.isFinite || !bottom.isFinite) return;
-    var bandTop = top.clamp(0.0, size.height);
-    var bandBottom = (size.height - bottom).clamp(bandTop, size.height);
+    _size = size;
+    _top = top;
+    _bottom = bottom;
+  }
+
+  // ------------------------------------------------------------------ camera
+
+  /// The camera drawn in a viewport of [size].
+  EarthCamera cameraFor(Size size) => _cameraAt(_lat, _lon, _zoom, size);
+
+  EarthCamera _cameraAt(double lat, double lon, double zoom, Size size) {
+    final w = _restWeight(lat, zoom, size);
+    final bearing = _beta * (1 - w);
+    var la = lat, lo = lon;
+    final s = _smooth(zoom - kEarthBandBottom);
+    if (s > 0) {
+      final floor = centreAtFloor(lat, lon, size, bearing: bearing);
+      if (floor != null) {
+        la = lat + (floor.lat - lat) * s;
+        lo = lon + (floor.lon - lon) * s;
+      }
+    }
+    return EarthCamera(
+      lat: la,
+      lon: lo,
+      zoom: zoom,
+      bearing: bearing,
+      size: size,
+      anchor: w > 0
+          ? Offset.lerp(size.center(Offset.zero), _restFor(size).anchor, w)
+          : null,
+    );
+  }
+
+  /// How far the globe has come to rest: 0 from zoom 3 up, where the map
+  /// could be on screen and so must be centred, 1 at the resting size and
+  /// below, smoothstep in zoom between.
+  double _restWeight(double lat, double zoom, Size size) {
+    if (!(zoom < kEarthBandBottom)) return 0;
+    final restZ = zoomForRadius(_restFor(size).radius, lat);
+    final span = kEarthBandBottom - restZ;
+    if (!(span > 0)) return 1;
+    return _smooth((kEarthBandBottom - zoom) / span);
+  }
+
+  /// Where the globe rests: centred in the band the search chips and the
+  /// places list leave clear, [GlobeConfig.restRadiusShare] of its shorter
+  /// side as radius, and never as big as the zoom-3 globe at the equator, so
+  /// resting is never half curled anywhere on Earth.
+  ({Offset anchor, double radius}) _restFor(Size size) {
+    var bandTop = _top.clamp(0.0, size.height);
+    var bandBottom = (size.height - _bottom).clamp(bandTop, size.height);
     // A list pulled right up leaves no band worth centring in; the globe
     // then rests in the middle of the page, under the list.
     if (bandBottom - bandTop < size.height * 0.25) {
@@ -155,440 +264,523 @@ class GlobeController extends ChangeNotifier {
       bandBottom = size.height;
     }
     final band = bandBottom - bandTop;
-    _size = size;
-    _restDisc = Offset(size.width / 2, bandTop + band / 2);
-    _restRadius = 0.45 * math.min(size.width, band);
-    // Settled: the disc follows the band (a rotation, the list moving).
-    // While it is still settling it is aimed at [_restDisc] each tick.
-    if (phase == GlobePhase.shown && _kind == _Morph.none) {
-      _camera = _camera.copyWith(disc: _restDisc);
-    }
+    return (
+      anchor: Offset(size.width / 2, bandTop + band / 2),
+      radius: math.min(
+        GlobeConfig.restRadiusShare * math.min(size.width, band),
+        GlobeConfig.restRadiusCap * radiusForZoom(kEarthBandBottom, 0),
+      ),
+    );
   }
 
-  // ---------------------------------------------------------------- entering
+  double _restZoomAt(double lat) => zoomForRadius(restRadius, lat);
 
-  /// The globe appears exactly where the map is: centred on the map's centre,
-  /// at the radius whose ground scale matches the map's zoom there, turned as
-  /// the map is turned, and fully transparent. Only a hidden globe can begin.
-  void beginEnter({
+  double _minZoomAt(double lat) =>
+      zoomForRadius(restRadius * GlobeConfig.minRadiusFactor, lat);
+
+  // ---------------------------------------------------------- from the map
+
+  /// The map hands over at its floor: the surface is drawn as exactly the
+  /// map's picture, centred where it is, at zoom 4, turned as it is turned.
+  /// Also takes it back from a hand-back still under way.
+  void takeOver({
     required double lat,
     required double lon,
-    required double mapZoom,
-    double mapRotation = 0,
+    required double bearing,
   }) {
-    if (phase != GlobePhase.hidden || !(_restRadius > 0)) return;
-    if (!lat.isFinite ||
-        !lon.isFinite ||
-        !mapZoom.isFinite ||
-        !mapRotation.isFinite) {
-      return;
-    }
+    if (!lat.isFinite || !lon.isFinite || !bearing.isFinite) return;
+    if (_phase == GlobePhase.shown) return;
     _stopAll();
-    final la = clampLat(lat);
-    final lo = wrapLon(lon);
-    // Capped so the first frame's numbers stay sane over a pole, where the
-    // globe is nearly transparent anyway.
-    _from = GlobeCamera(
-      lat: la,
-      lon: lo,
-      radius: math.min(radiusForZoom(mapZoom, la), _restRadius * 8),
-      disc: _size.center(Offset.zero),
-      roll: mapRotation,
-    );
-    _to = GlobeCamera(lat: la, lon: lo, radius: _restRadius, disc: _restDisc);
-    _kind = _Morph.enter;
-    _settling = false;
-    _cancelling = false;
-    _fadeOnly = false;
-    _phase.value = GlobePhase.entering;
-    _applyMorph(0);
+    _fade.stop();
+    _lat = lat;
+    _lon = wrapLon(lon);
+    _beta = bearing;
+    _zoom = kEarthBandTop;
+    _alpha = 1;
+    _phase = GlobePhase.shown;
+    notifyListeners();
   }
 
-  /// Follows the fingers: 0 is the map's last frame, 1 the globe at rest.
-  void setEnterProgress(double t) {
-    if (_kind != _Morph.enter || _settling || _cancelling || !t.isFinite) {
+  /// A pinch on the map carried on past its floor: the surface at [zoom],
+  /// with the place that was under the fingers ([focal]) when it began still
+  /// under them, as the map keeps it.
+  void pinchTo(double zoom, Offset focal) {
+    if (_phase != GlobePhase.shown || !zoom.isFinite || !_finite(focal)) {
       return;
     }
-    _morph.stop();
-    _applyMorph(t.clamp(0.0, 1.0));
+    final size = _size;
+    if (size == null) return;
+    _stopAll();
+    _held ??= placeAt(focal, cameraFor(size));
+    _setZoom(_rubber(math.min(zoom, kEarthBandTop)));
+    _holdUnder(focal);
+    notifyListeners();
   }
 
-  /// The fingers let go wanting the globe: spring the rest of the way, from
-  /// where it is and at the speed it was moving.
-  void settleEnter({double velocity = 0}) {
-    if (_kind != _Morph.enter || _settling) return;
-    _settling = true;
-    _cancelling = false;
-    if (calm) {
-      _fade(camera: _to!, toAlpha: 1);
-    } else {
-      _runSpring(_t, 1, velocity.isFinite ? velocity : 0);
-    }
+  /// That pinch let go, closing or opening at [zoomVelocity] zoom/s.
+  void settle({double zoomVelocity = 0}) {
+    _held = null;
+    if (_phase != GlobePhase.shown) return;
+    _settleZoom(zoomVelocity.isFinite ? zoomVelocity : 0);
   }
 
-  /// The fingers let go wanting the map: the globe goes back the way it came.
-  void cancelEnter() {
-    if (_kind != _Morph.enter || _cancelling) return;
-    _cancelling = true;
-    _settling = false;
-    if (calm) {
-      _fade(camera: _camera, toAlpha: 0);
-    } else {
-      _runSpring(_t, 0, 0);
-    }
-  }
-
-  /// The − button at the map's floor: the same morph, played by itself.
+  /// − at the map's floor: the whole Earth, in one press, from the map's own
+  /// picture (decision 3).
   void enterAnimated({
     required double lat,
     required double lon,
-    required double mapZoom,
-    double mapRotation = 0,
+    double bearing = 0,
   }) {
-    beginEnter(lat: lat, lon: lon, mapZoom: mapZoom, mapRotation: mapRotation);
-    if (_kind == _Morph.enter) settleEnter();
-  }
-
-  // ----------------------------------------------------------------- leaving
-
-  /// Hand back to the map, which the caller has already moved to the target.
-  /// The globe turns to face the target, grows towards the map's scale there
-  /// and fades as it goes, the reverse of the way in (apple-design: leave by
-  /// the path you came). Asking again mid-flight re-aims from where it is.
-  void beginLeave({
-    required double lat,
-    required double lon,
-    required double mapZoom,
-  }) {
-    if (phase == GlobePhase.hidden || !(_restRadius > 0)) return;
-    if (!lat.isFinite || !lon.isFinite || !mapZoom.isFinite) return;
-    _stopAll();
-    final la = clampLat(lat);
-    _from = _camera;
-    _fromAlpha = _alpha;
-    _to = GlobeCamera(
-      lat: la,
-      lon: wrapLon(lon),
-      radius: math.min(radiusForZoom(mapZoom, la), _restRadius * 6),
-      disc: _size.center(Offset.zero),
-    );
-    _kind = _Morph.leave;
-    _settling = false;
-    _cancelling = false;
-    _fadeOnly = false;
-    _phase.value = GlobePhase.leaving;
+    if (_phase == GlobePhase.shown) return;
+    takeOver(lat: lat, lon: lon, bearing: bearing);
+    if (_phase != GlobePhase.shown) return;
+    final target = restZoom;
     if (calm) {
-      _fade(camera: _camera, toAlpha: 0);
-    } else {
-      _applyMorph(0);
-      _runSpring(0, 1, 0);
-    }
-  }
-
-  /// A finger came down on the globe. Whatever was moving stops where it is
-  /// on screen, and the globe is the finger's.
-  void interrupt() {
-    _spin.stop();
-    if (_zoom.isAnimating) _zoom.stop();
-    if (_kind == _Morph.enter && _settling) {
-      _morph.stop();
-      _settling = false;
-      _fadeOnly = false;
-      _alpha = 1;
-      _exitFired = false;
-      _phase.value = GlobePhase.shown;
-      // The size is the finger's now. Where the disc sits and how it is
-      // turned are not, and finish settling by themselves; left where they
-      // stopped, the next layout would snap them.
-      if (_camera.disc == _restDisc && _camera.roll == 0) {
-        _kind = _Morph.none;
-      } else {
-        _from = _camera;
-        _kind = _Morph.settle;
-        if (calm) {
-          _finishMorph();
-        } else {
-          _runSpring(0, 1, 0);
-        }
-      }
+      _setZoom(target);
+      _alpha = 0;
       notifyListeners();
+      _fadeTo(1);
+      return;
     }
+    _animateZoom(target);
   }
 
-  /// Straight to hidden, no animation: the fallback when the globe can't
-  /// draw. The map is underneath and on stage the moment this notifies.
+  // ------------------------------------------------------------- to the map
+
+  /// Explore has put the map where the surface is and shown it underneath:
+  /// the surface stays drawn over it, untouchable, until [hide], or under
+  /// reduced motion fades off it first.
+  void handBack() {
+    if (_phase != GlobePhase.shown) return;
+    _stopAll();
+    _phase = GlobePhase.leaving;
+    notifyListeners();
+    if (calm) _fadeTo(0, done: hide);
+  }
+
+  /// Straight to hidden, no animation: the end of a hand-back, and the
+  /// fallback when the surface can't draw. The map is underneath and on
+  /// stage the moment this notifies.
   void hide() {
     _stopAll();
-    _kind = _Morph.none;
-    _settling = false;
-    _cancelling = false;
-    _fadeOnly = false;
-    _alpha = 0;
-    _phase.value = GlobePhase.hidden;
+    _fade.stop();
+    _fadeDone = null;
+    _alpha = 1;
+    if (_phase == GlobePhase.hidden) return;
+    _phase = GlobePhase.hidden;
     notifyListeners();
+  }
+
+  /// The map's + and −: a zoom step each, as on the map. + stops at the
+  /// floor, where the map takes over; − stops at the smallest globe.
+  void zoomStep(int direction) {
+    if (_phase != GlobePhase.shown || direction == 0) return;
+    _spin.stop();
+    _flight.stop();
+    final from = _zoomAnim.isAnimating ? _zoomTarget : _zoom;
+    final target = (from + direction.sign)
+        .clamp(_minZoomAt(_lat), kEarthBandTop)
+        .toDouble();
+    _animateZoom(target);
+  }
+
+  /// Code wants the map somewhere (search, a deep link, a cluster): turn the
+  /// short way round to it and climb to the floor, where the map takes over
+  /// and goes on to its own zoom.
+  void flyTo({required double lat, required double lon}) {
+    if (_phase != GlobePhase.shown || !lat.isFinite || !lon.isFinite) return;
+    _stopAll();
+    _flyFrom = (lat: _lat, lon: _lon);
+    _flyTo = (lat: lat.clamp(-kMercatorMaxLat, kMercatorMaxLat), lon: wrapLon(lon));
+    _flyZoom0 = _zoom;
+    if (calm || !_active) {
+      _landFlight();
+      return;
+    }
+    _flight.value = 0;
+    _flight
+        .animateWith(SpringSimulation(_flightSpring, 0, 1, 0,
+            tolerance: const Tolerance(distance: 1e-4, velocity: 1e-3)))
+        .then((_) => _landFlight());
   }
 
   // ---------------------------------------------------------------- gestures
 
-  void dragBy(Offset delta) {
-    if (phase != GlobePhase.shown) return;
-    _spin.stop();
-    _camera = _turn(_camera, delta);
+  /// A finger came down on the surface. Whatever was moving stops where it
+  /// is on screen, and the surface is the finger's.
+  void interrupt() {
+    _stopAll();
+    if (_fade.isAnimating && _fadeTarget == 1) {
+      _fade.stop();
+      _landFade();
+    }
+  }
+
+  /// The surface's own gesture began at [focal].
+  void grab(Offset focal) {
+    if (_phase != GlobePhase.shown || !_finite(focal)) return;
+    final size = _size;
+    if (size == null) return;
+    interrupt();
+    final cam = cameraFor(size);
+    _gesture = true;
+    _held = placeAt(focal, cam);
+    _gBand = _zoom > kEarthBandBottom;
+    _gZoom0 = _zoom;
+    _gRadius0 = cam.radius;
+    _gScale0 = 1;
+    _gScale = 1;
+    _gFocal = focal;
+  }
+
+  /// The fingers are at [focal], spread [scale] times what they were at the
+  /// grab (1 for one finger).
+  ///
+  /// The size follows the map's law, zoom = start + log₂ scale. Where the
+  /// surface is curling (above zoom 3) the place grabbed stays under the
+  /// fingers; on the whole Earth a drag turns the globe by its arc length
+  /// and keeps its size, so the zoom follows the latitude.
+  void follow({required Offset focal, double scale = 1}) {
+    if (!_gesture || _phase != GlobePhase.shown) return;
+    if (!_finite(focal) || !(scale > 0) || !scale.isFinite) return;
+    final size = _size;
+    if (size == null) return;
+    final delta = focal - _gFocal;
+    _gFocal = focal;
+    _gScale = scale;
+    final ratio = scale / _gScale0;
+    double raw;
+    if (_gBand) {
+      raw = _gZoom0 + math.log(ratio) / math.ln2;
+      _setZoom(_rubber(raw));
+      if (!(_zoom > kEarthBandBottom) || !_holdUnder(focal)) _turnBy(delta);
+    } else {
+      _turnBy(delta);
+      raw = zoomForRadius(_gRadius0 * ratio, _lat);
+      // A turn alone never curls the globe flat towards the equator.
+      if (ratio == 1) raw = math.min(raw, kEarthBandBottom);
+      _setZoom(_rubber(raw));
+    }
+    if ((raw > kEarthBandBottom) != _gBand) {
+      // Across zoom 3: the other law from here on, from where it is now.
+      _gBand = raw > kEarthBandBottom;
+      _gScale0 = scale;
+      _gZoom0 = raw;
+      _gRadius0 = radiusForZoom(raw, _lat);
+      _held = placeAt(focal, cameraFor(size));
+    }
     notifyListeners();
   }
 
-  /// Hands the release velocity to a friction spin, so a flick throws the
-  /// globe on rather than stopping dead under the lifted finger.
-  void endDrag(Offset velocity) {
-    if (phase != GlobePhase.shown || calm) return;
+  /// The fingers lifted, moving at [velocity] px/s and spreading at
+  /// [scaleVelocity] scale/s. A pinch losing one of its fingers
+  /// ([lastFinger] false) carries on as a drag: nothing settles yet.
+  void letGo({
+    Offset velocity = Offset.zero,
+    double scaleVelocity = 0,
+    bool lastFinger = true,
+  }) {
+    if (!_gesture) return;
+    _gesture = false;
+    _held = null;
+    if (!lastFinger || _phase != GlobePhase.shown) return;
+    final vz = scaleVelocity.isFinite && _gScale > 0
+        ? scaleVelocity / (math.ln2 * _gScale)
+        : 0.0;
+    if (_zoom >= kEarthBandTop) {
+      // Opened onto the flat map: the map takes over where the fingers lift.
+      _reachFloor(flight: false);
+      return;
+    }
+    if (_zoom > kEarthBandBottom || _zoom < _minZoomAt(_lat)) {
+      _settleZoom(vz);
+    }
+    if (_zoom > kEarthBandBottom || calm) return;
     final speed = velocity.distance;
     // An infinite speed would pass a plain `< 30` test and coast forever.
     if (!speed.isFinite || speed < 30) return;
     _spinDir = velocity / speed;
     _spinLast = 0;
+    _spinRadius = cameraFor(_size!).radius;
+    if (!_active) return;
     // Capped as Flutter caps a fling (kMaxFlingVelocity).
-    _run(_spin, FrictionSimulation(0.05, 0, math.min(speed, 8000),
-        tolerance: const Tolerance(velocity: 30)), () {});
-  }
-
-  /// A pinch step: the globe's radius times [factor], measured from the
-  /// radius the pinch started at, so the rubber band below the minimum is a
-  /// function of how far the fingers went, not of how many frames it took.
-  void scaleBy(double factor) {
-    if (phase != GlobePhase.shown || !(factor > 0) || !factor.isFinite) return;
-    _zoom.stop();
-    _spin.stop();
-    final old = _camera.radius;
-    final raw = (_gestureRaw ?? old) * factor;
-    _gestureRaw = raw;
-    final min = _minRadius;
-    // Resists rather than stops (apple-design: rubber-band at a boundary).
-    final r = raw < min ? min - (min - raw) * 0.35 : raw;
-    _setRadius(r);
-    _maybeExit(old, r);
-  }
-
-  void endScale() {
-    _gestureRaw = null;
-    if (phase != GlobePhase.shown) return;
-    final r = _camera.radius;
-    final target = r.clamp(_minRadius, _exitRadius);
-    if (target != r) _animateRadius(target);
-  }
-
-  /// The map's + and − buttons while the globe is up. + past the largest
-  /// size hands back to the map; − stops at the smallest.
-  void zoomStep(int direction) {
-    if (phase != GlobePhase.shown || direction == 0) return;
-    _spin.stop();
-    final from = _zoom.isAnimating ? _zoomTarget : _camera.radius;
-    var target = direction > 0 ? from * 1.6 : from / 1.6;
-    if (direction > 0 && target > _exitRadius) {
-      _maybeExit(_exitRadius, target);
-      return;
-    }
-    if (target < _minRadius) target = _minRadius;
-    _animateRadius(target);
+    _spin.animateWith(FrictionSimulation(0.05, 0, math.min(speed, 8000),
+        tolerance: const Tolerance(velocity: 30)));
   }
 
   // --------------------------------------------------------------- internals
 
-  void _maybeExit(double before, double after) {
-    if (_exitFired || !(before <= _exitRadius) || !(after > _exitRadius)) {
-      return;
+  /// Let go between the map and the globe: the direction of motion decides
+  /// (decision 4), and a release that is still goes to the nearer end, so the
+  /// half-curled surface is only ever seen moving.
+  void _settleZoom(double velocity) {
+    final z = _zoom;
+    final lowest = _minZoomAt(_lat);
+    if (z < lowest) {
+      _animateZoom(lowest, velocity: velocity);
+    } else if (z > kEarthBandBottom) {
+      final toMap = velocity > _stillSpeed ||
+          (velocity >= -_stillSpeed && z >= kEarthBandTop - 0.5);
+      _animateZoom(
+        toMap
+            ? kEarthBandTop
+            : (z + velocity * _projection)
+                .clamp(restZoom, kEarthBandBottom)
+                .toDouble(),
+        velocity: velocity,
+      );
     }
-    _exitFired = true;
-    onExitRequested?.call(_camera.lat, _camera.lon);
   }
 
-  void _setRadius(double r) {
-    if (!r.isFinite) return;
-    _camera = _camera.copyWith(radius: r);
-    notifyListeners();
+  /// Resists rather than stops past the smallest globe and the gesture's
+  /// ceiling (apple-design: rubber-band at a boundary).
+  double _rubber(double raw) {
+    final low = _minZoomAt(_lat);
+    if (raw < low) return low - (low - raw) * 0.35;
+    const high = GlobeConfig.gestureCeilingZoom;
+    if (raw > high) return high + (raw - high) * 0.35;
+    return raw;
   }
 
-  void _animateRadius(double target) {
+  void _setZoom(double z) {
+    if (!z.isFinite) return;
+    _zoom = z;
+    final size = _size;
+    // Rested north up: the map's bearing is spent.
+    if (_beta != 0 && size != null && _restWeight(_lat, z, size) >= 1) {
+      _beta = 0;
+    }
+  }
+
+  void _animateZoom(double target, {double velocity = 0}) {
     _zoomTarget = target;
     if (calm || !_active) {
-      _zoom.stop();
-      _setRadius(target);
+      _zoomAnim.stop();
+      _landZoom();
       return;
     }
-    final from = _camera.radius;
-    _zoom.value = from;
-    _zoom
-        .animateWith(SpringSimulation(_spring, from, target, 0,
-            tolerance: const Tolerance(distance: 0.01, velocity: 0.5)))
-        .then((_) => _setRadius(target));
+    _zoomAnim.value = _zoom;
+    _zoomAnim
+        .animateWith(SpringSimulation(_spring, _zoom, target, velocity,
+            tolerance: const Tolerance(distance: 1e-4, velocity: 1e-3)))
+        .then((_) => _landZoom());
+  }
+
+  void _landZoom() {
+    _setZoom(_zoomTarget);
+    notifyListeners();
+    if (_zoom >= kEarthBandTop) _reachFloor(flight: false);
   }
 
   void _onZoomTick() {
-    if (!_zoom.isAnimating) return;
-    _setRadius(_zoom.value);
+    if (!_zoomAnim.isAnimating) return;
+    _setZoom(_zoomAnim.value);
+    notifyListeners();
   }
 
   void _onSpinTick() {
     final v = _spin.value;
     final step = v - _spinLast;
     _spinLast = v;
-    _camera = _turn(_camera, _spinDir * step);
+    _turnBy(_spinDir * step);
+    _setZoom(math.min(zoomForRadius(_spinRadius, _lat), kEarthBandBottom));
     notifyListeners();
   }
 
-  void _onMorphTick() {
-    if (_kind == _Morph.none) return;
-    _applyMorph(_morph.value);
-  }
-
-  void _applyMorph(double t) {
-    _t = t;
-    if (_fadeOnly) {
-      _camera = _fadeCamera!;
-      _alpha = lerpDouble(_fromAlpha, _toAlpha, t.clamp(0.0, 1.0))!;
-    } else if (_kind == _Morph.enter) {
-      final from = _from!, to = _to!;
-      _camera = GlobeCamera(
-        lat: to.lat,
-        lon: to.lon,
-        radius: morphRadius(t, from.radius, to.radius),
-        disc: Offset.lerp(from.disc, to.disc, t.clamp(0.0, 1.0))!,
-        roll: lerpDouble(from.roll, to.roll, t.clamp(0.0, 1.0))!,
-      );
-      // Opaque by 30% of the way: the map is hidden early, so most of the
-      // morph is the globe itself shrinking, not two pictures overlaid.
-      _alpha = (t / 0.3).clamp(0.0, 1.0);
-    } else if (_kind == _Morph.leave) {
-      final from = _from!, to = _to!;
-      final u = t.clamp(0.0, 1.0);
-      final centre = _slerp(from.lat, from.lon, to.lat, to.lon, u);
-      _camera = GlobeCamera(
-        lat: centre.lat,
-        lon: centre.lon,
-        radius: morphRadius(u, from.radius, to.radius),
-        disc: Offset.lerp(from.disc, to.disc, u)!,
-        roll: lerpDouble(from.roll, to.roll, u)!,
-      );
-      // Holds for the first fifth, so the turn towards the target is seen,
-      // then fades out by four fifths, before the tiles stretched past the
-      // floor's zoom could be.
-      _alpha = _fromAlpha * (1 - ((u - 0.2) / 0.6).clamp(0.0, 1.0));
-    } else if (_kind == _Morph.settle) {
-      // Only the disc and the twist: the size and the view are the
-      // finger's, so they are read from the camera, not from [_from].
-      final u = t.clamp(0.0, 1.0);
-      _camera = _camera.copyWith(
-        disc: Offset.lerp(_from!.disc, _restDisc, u),
-        roll: lerpDouble(_from!.roll, 0, u),
-      );
-    }
+  void _onFlightTick() {
+    if (!_flight.isAnimating) return;
+    _applyFlight(_flight.value.clamp(0.0, 1.0));
     notifyListeners();
   }
 
-  void _fade({required GlobeCamera camera, required double toAlpha}) {
-    _fadeOnly = true;
-    _fadeCamera = camera;
-    _fromAlpha = _alpha;
-    _toAlpha = toAlpha;
+  void _applyFlight(double u) {
+    final c = slerpCentre(_flyFrom, _flyTo, u);
+    _lat = c.lat;
+    _lon = c.lon;
+    _setZoom(_flyZoom0 + (kEarthBandTop - _flyZoom0) * u);
+  }
+
+  void _landFlight() {
+    _lat = _flyTo.lat;
+    _lon = _flyTo.lon;
+    _setZoom(kEarthBandTop);
+    notifyListeners();
+    _reachFloor(flight: true);
+  }
+
+  void _reachFloor({required bool flight}) {
+    final cam = camera;
+    if (cam == null || _phase != GlobePhase.shown) return;
+    onFloor?.call(cam, flight: flight);
+  }
+
+  void _fadeTo(double target, {VoidCallback? done}) {
+    _fadeFrom = _alpha;
+    _fadeTarget = target;
+    _fadeDone = done;
     if (!_active) {
-      _finishMorph();
+      _landFade();
       return;
     }
-    _morph.value = 0;
-    _morph
+    _fade.value = 0;
+    _fade
         .animateTo(1, duration: GoYoMotion.quick, curve: Curves.linear)
-        .then((_) => _finishMorph());
+        .then((_) => _landFade());
   }
 
-  void _runSpring(double from, double to, double velocity) {
-    _run(_morph, SpringSimulation(_spring, from, to, velocity), _finishMorph);
+  void _onFadeTick() {
+    if (!_fade.isAnimating) return;
+    _alpha = lerpDouble(_fadeFrom, _fadeTarget, _fade.value)!;
+    notifyListeners();
   }
 
-  /// Starts [sim] on [controller], or, while Explore is off screen, skips
-  /// straight to [done]: nothing ticks for a page nobody can see.
-  void _run(AnimationController controller, Simulation sim, VoidCallback done) {
-    if (!_active) {
-      done();
-      return;
+  void _landFade() {
+    _alpha = _fadeTarget;
+    notifyListeners();
+    final done = _fadeDone;
+    _fadeDone = null;
+    done?.call();
+  }
+
+  /// Turns the free centre so that the place held under the fingers lands
+  /// at [focal]: Newton's method on the centre, starting from where it is,
+  /// through the very camera that is drawn, glide and all. False, moving
+  /// nothing, where no centre puts it there: the place gone over the
+  /// horizon, or the centre held at the map's limits.
+  bool _holdUnder(Offset focal) {
+    final place = _held;
+    final size = _size;
+    if (place == null || size == null) return false;
+    Offset? at(double lat, double lon) =>
+        earthScreen(place.lat, place.lon, _cameraAt(lat, lon, _zoom, size));
+    var lat = _lat, lon = _lon;
+    var now = at(lat, lon);
+    if (now == null) return false;
+    var err = (now - focal).distanceSquared;
+    const h = 1e-6;
+    for (var step = 0; step < 10 && err > 1e-20; step++) {
+      final a = at(lat + h, lon), b = at(lat - h, lon);
+      final c = at(lat, lon + h), d = at(lat, lon - h);
+      if (a == null || b == null || c == null || d == null) break;
+      final j11 = (a.dx - b.dx) / (2 * h), j21 = (a.dy - b.dy) / (2 * h);
+      final j12 = (c.dx - d.dx) / (2 * h), j22 = (c.dy - d.dy) / (2 * h);
+      final det = j11 * j22 - j12 * j21;
+      if (!(det.abs() > 1e-12)) break;
+      final ex = now!.dx - focal.dx, ey = now.dy - focal.dy;
+      var sLat = -(j22 * ex - j12 * ey) / det;
+      var sLon = -(-j21 * ex + j11 * ey) / det;
+      var better = false;
+      for (var halve = 0; halve < 6; halve++) {
+        final nLat = (lat + sLat).clamp(-kMercatorMaxLat, kMercatorMaxLat);
+        final next = at(nLat, lon + sLon);
+        if (next != null && (next - focal).distanceSquared < err) {
+          lat = nLat;
+          lon += sLon;
+          now = next;
+          err = (next - focal).distanceSquared;
+          better = true;
+          break;
+        }
+        sLat /= 2;
+        sLon /= 2;
+      }
+      if (!better) break;
     }
-    // A TickerFuture completes only when the animation runs to its end; one
-    // stopped by a touch or by another morph never calls [done].
-    controller.animateWith(sim).then((_) => done());
+    // A hundredth of a pixel: anything looser and the place slides.
+    if (!(err < 1e-4)) return false;
+    _lat = lat;
+    _lon = wrapLon(lon);
+    return true;
   }
 
-  void _finishMorph() {
-    if (_kind == _Morph.settle) {
-      _kind = _Morph.none;
-      _camera = _camera.copyWith(disc: _restDisc, roll: 0);
-      notifyListeners();
-    } else if (_kind == _Morph.enter && !_cancelling) {
-      _kind = _Morph.none;
-      _settling = false;
-      _fadeOnly = false;
-      _camera = _to!;
-      _alpha = 1;
-      _exitFired = false;
-      _phase.value = GlobePhase.shown;
-      notifyListeners();
-    } else if (_kind != _Morph.none) {
-      _kind = _Morph.none;
-      _settling = false;
-      _cancelling = false;
-      _fadeOnly = false;
-      _alpha = 0;
-      _phase.value = GlobePhase.hidden;
-      notifyListeners();
+  /// The globe's turn law: a drag turns it by its arc length, a drag down
+  /// bringing the north into view (lat += dy/r), a drag right the west
+  /// (lon −= dx/r), in the frame of the bearing drawn. Never pushed further
+  /// past ±80° than it already is, so the poles stay in view.
+  void _turnBy(Offset delta) {
+    final size = _size;
+    if (size == null || !_finite(delta)) return;
+    final cam = cameraFor(size);
+    final r = cam.radius;
+    if (!(r > 0) || !r.isFinite) return;
+    final b = cam.bearing * math.pi / 180;
+    final cb = math.cos(b), sb = math.sin(b);
+    final lx = delta.dx * cb + delta.dy * sb;
+    final ly = -delta.dx * sb + delta.dy * cb;
+    const deg = math.pi / 180;
+    var lat = _lat + ly / r / deg;
+    if (lat.abs() > 80 && lat.abs() > _lat.abs()) {
+      lat = lat.sign * math.max(80.0, _lat.abs());
     }
+    _lat = lat;
+    _lon = wrapLon(_lon - lx / r / deg);
   }
 
   void _stopAll() {
-    _morph.stop();
+    _zoomAnim.stop();
     _spin.stop();
-    _zoom.stop();
-    _gestureRaw = null;
+    _flight.stop();
   }
 
-  /// The great-circle path between two centres, so a long hand-back (the UK
-  /// to Sydney) turns the globe the short way, at an even pace.
-  static ({double lat, double lon}) _slerp(
-      double lat1, double lon1, double lat2, double lon2, double t) {
-    const deg = math.pi / 180;
-    (double, double, double) unit(double la, double lo) => (
-          math.cos(la * deg) * math.sin(lo * deg),
-          math.sin(la * deg),
-          math.cos(la * deg) * math.cos(lo * deg),
-        );
-    final a = unit(lat1, lon1), b = unit(lat2, lon2);
-    final dot = (a.$1 * b.$1 + a.$2 * b.$2 + a.$3 * b.$3).clamp(-1.0, 1.0);
-    final omega = math.acos(dot);
-    if (omega < 1e-9) return (lat: lat2, lon: lon2);
-    final so = math.sin(omega);
-    if (so < 1e-6) {
-      // Antipodes: every great circle is as short as the next, so go by
-      // latitude and the shorter way round in longitude.
-      var dLon = wrapLon(lon2 - lon1);
-      return (lat: lat1 + (lat2 - lat1) * t, lon: wrapLon(lon1 + dLon * t));
-    }
-    final wa = math.sin((1 - t) * omega) / so;
-    final wb = math.sin(t * omega) / so;
-    final x = wa * a.$1 + wb * b.$1;
-    final y = wa * a.$2 + wb * b.$2;
-    final z = wa * a.$3 + wb * b.$3;
-    return (
-      lat: math.asin(y.clamp(-1.0, 1.0)) / deg,
-      lon: wrapLon(math.atan2(x, z) / deg),
-    );
+  /// Sets the stored camera directly, for tests of what is drawn.
+  @visibleForTesting
+  void debugSet({double? lat, double? lon, double? zoom}) {
+    if (lat != null) _lat = lat;
+    if (lon != null) _lon = lon;
+    if (zoom != null) _setZoom(zoom);
+    notifyListeners();
   }
 
   @override
   void dispose() {
-    _morph.dispose();
+    _zoomAnim.dispose();
     _spin.dispose();
-    _zoom.dispose();
-    _phase.dispose();
+    _flight.dispose();
+    _fade.dispose();
     super.dispose();
   }
 }
 
-/// The geometry's [dragBy], which the controller's own method of that name
-/// hides inside the class.
-GlobeCamera _turn(GlobeCamera cam, Offset delta) => dragBy(cam, delta);
+double _smooth(double x) {
+  if (!(x > 0)) return 0;
+  if (!(x < 1)) return 1;
+  return x * x * (3 - 2 * x);
+}
+
+bool _finite(Offset p) => p.dx.isFinite && p.dy.isFinite;
+
+/// [u] of the way along the great circle from [a] to [b], so a long flight
+/// (the UK to Sydney) turns the short way, at an even pace.
+@visibleForTesting
+({double lat, double lon}) slerpCentre(
+  ({double lat, double lon}) a,
+  ({double lat, double lon}) b,
+  double u,
+) {
+  const deg = math.pi / 180;
+  (double, double, double) unit(double la, double lo) => (
+        math.cos(la * deg) * math.sin(lo * deg),
+        math.sin(la * deg),
+        math.cos(la * deg) * math.cos(lo * deg),
+      );
+  final p = unit(a.lat, a.lon), q = unit(b.lat, b.lon);
+  final dot = (p.$1 * q.$1 + p.$2 * q.$2 + p.$3 * q.$3).clamp(-1.0, 1.0);
+  final omega = math.acos(dot);
+  if (omega < 1e-9) return b;
+  final so = math.sin(omega);
+  if (so < 1e-6) {
+    // Antipodes: every great circle is as short as the next, so go by
+    // latitude and the shorter way round in longitude.
+    final dLon = wrapLon(b.lon - a.lon);
+    return (lat: a.lat + (b.lat - a.lat) * u, lon: wrapLon(a.lon + dLon * u));
+  }
+  final wa = math.sin((1 - u) * omega) / so;
+  final wb = math.sin(u * omega) / so;
+  final x = wa * p.$1 + wb * q.$1;
+  final y = wa * p.$2 + wb * q.$2;
+  final z = wa * p.$3 + wb * q.$3;
+  return (
+    lat: math.asin(y.clamp(-1.0, 1.0)) / deg,
+    lon: wrapLon(math.atan2(x, z) / deg),
+  );
+}

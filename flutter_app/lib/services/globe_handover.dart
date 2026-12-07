@@ -3,20 +3,21 @@ import 'dart:ui';
 
 import '../widgets/globe_config.dart';
 
-/// How a pinch that went past the map's floor ended.
-enum HandoverEnd {
-  /// The pinch never went past the floor: nothing to decide.
-  none,
+/// How a pinch that tracked past the map's floor ended.
+typedef PinchEnd = ({
+  /// The pinch went past the floor: the Earth surface took it over.
+  bool engaged,
 
-  /// Keep the globe: it settles at its resting size.
-  commit,
+  /// The system took a pointer away (a call, a gesture from the edge).
+  bool cancelled,
 
-  /// Put the map back: the globe fades away.
-  cancel,
-}
+  /// Zoom per second at the lift: negative while still closing.
+  double zoomVelocity,
+});
 
-/// Decides, from raw finger positions, when a pinch has carried on past the
-/// map's lowest zoom and how far.
+/// Reads, from raw finger positions, a pinch that carries on past the map's
+/// lowest zoom: the zoom the fingers ask for there, by the map's own law, and
+/// how they were moving when they let go.
 ///
 /// The map clamps at its floor and says nothing more: a pinch that keeps
 /// closing there produces no camera change and no event, so the only witness
@@ -24,23 +25,17 @@ enum HandoverEnd {
 /// from a pointer `Listener` round the map, which sees every event without
 /// joining the gesture arena, so flutter_map's own pinch is never disturbed.
 ///
-/// The first draft lowered the map's `minZoom` instead and switched on the
-/// zoom a gesture ended at. That gave search, area search and fit-all a new
-/// half-level of zoom they could land on, which changed the existing map; this
-/// leaves it exactly as it was.
+/// Past the floor the zoom is 4 + log₂ of the spread over the spread the
+/// floor was reached at: the law flutter_map's pinch follows above it, so the
+/// surface curls under the fingers exactly as fast as the map zoomed, and
+/// opening back past that spread is the map's own pinch again.
 ///
-/// Pure: positions in, progress and a verdict out. No clock, no widgets.
+/// Pure: positions and times in, a zoom and a verdict out. No widgets.
 class PinchPastFloor {
-  PinchPastFloor({
-    this.pastRatio = GlobeConfig.pinchPastFloor,
-    this.fullRatio = GlobeConfig.pinchFull,
-  });
+  PinchPastFloor({this.engageZoom = GlobeConfig.pinchEngageZoom});
 
-  /// Finger-spread ratio (now / at the floor) below which the globe engages.
-  final double pastRatio;
-
-  /// Ratio at which the globe has fully replaced the map (progress 1).
-  final double fullRatio;
+  /// Closing past this zoom engages; less is a wobble at the floor.
+  final double engageZoom;
 
   /// The two fingers of the pinch, in the order they went down. A third
   /// finger is not part of a pinch and is ignored, as the map ignores it.
@@ -50,21 +45,29 @@ class PinchPastFloor {
   /// The spread when the map was first seen at its floor. Closing that has
   /// already zoomed the map out is not "past the floor", so it does not count.
   double? _reference;
+  double? _zoom;
 
-  /// Every ratio since the reference, for the direction of travel at lift.
-  final List<double> _ratios = [];
+  /// Recent (seconds, zoom), for the speed at the lift.
+  final List<(double, double)> _samples = [];
   bool _engaged = false;
 
+  /// How far back the speed at the lift is measured.
+  static const double _window = 0.08;
+
   /// Whether this pinch has gone past the floor. Once it has, it stays
-  /// engaged until it ends, even if the fingers open back up: the globe is on
-  /// screen and the lift has to decide what happens to it.
+  /// engaged until it ends, even if the fingers open back up: closing again
+  /// takes the surface again, and the lift settles it.
   bool get engaged => _engaged;
 
-  /// 0..1 from just past the floor to fully on the globe; null until engaged.
-  double? get progress {
-    if (!_engaged || _ratios.isEmpty) return null;
-    final t = (pastRatio - _ratios.last) / (pastRatio - fullRatio);
-    return t.clamp(0.0, 1.0);
+  /// The zoom the fingers ask for; null until engaged. Above 4 once they
+  /// have opened back past the floor's spread.
+  double? get zoom => _engaged ? _zoom : null;
+
+  /// Midway between the two fingers, where the place they hold is.
+  Offset? get focal {
+    if (_tracked.length < 2) return null;
+    final a = _at[_tracked[0]]!, b = _at[_tracked[1]]!;
+    return Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2);
   }
 
   void down(int pointer, Offset position) {
@@ -73,9 +76,16 @@ class PinchPastFloor {
     _at[pointer] = position;
   }
 
-  void move(int pointer, Offset position, {required bool atFloor}) {
-    // A NaN here would become a NaN ratio, and NaN passes every `<` gate as
-    // false and every progress sum as NaN (recurring bug shape 9).
+  /// A finger moved. [time] is the event's time stamp; without one the
+  /// speed at the lift is taken as nothing.
+  void move(
+    int pointer,
+    Offset position, {
+    required bool atFloor,
+    Duration? time,
+  }) {
+    // A NaN here would become a NaN zoom, and NaN passes every `<` gate as
+    // false (recurring bug shape 9).
     if (!_tracked.contains(pointer) || !_finite(position)) return;
     _at[pointer] = position;
     if (_tracked.length < 2) return;
@@ -84,49 +94,54 @@ class PinchPastFloor {
       if (!atFloor || !(spread > 0)) return;
       _reference = spread;
     }
-    final ratio = spread / _reference!;
-    _ratios.add(ratio);
-    if (ratio < pastRatio) _engaged = true;
+    if (!(spread > 0)) return;
+    final zoom = GlobeConfig.floorZoom + math.log(spread / _reference!) / math.ln2;
+    if (!zoom.isFinite) return;
+    _zoom = zoom;
+    if (zoom < engageZoom) _engaged = true;
+    if (time != null) {
+      final t = time.inMicroseconds / 1e6;
+      _samples.add((t, zoom));
+      _samples.removeWhere((s) => s.$1 < t - _window);
+    }
   }
 
   /// A finger lifted. The pinch ends at the first of its two fingers to lift:
   /// one finger left is a drag, not a pinch.
-  HandoverEnd up(int pointer) => _end(pointer, cancelled: false);
+  PinchEnd up(int pointer) => _end(pointer, cancelled: false);
 
-  /// The system took the pointer away (a call, a gesture from the edge): the
-  /// traveller did not choose the globe, so it is put back.
-  HandoverEnd cancel(int pointer) => _end(pointer, cancelled: true);
+  /// The system took the pointer away: the traveller did not choose where
+  /// to stop.
+  PinchEnd cancel(int pointer) => _end(pointer, cancelled: true);
 
   void reset() {
     _tracked.clear();
     _at.clear();
-    _ratios.clear();
+    _samples.clear();
     _reference = null;
+    _zoom = null;
     _engaged = false;
   }
 
-  HandoverEnd _end(int pointer, {required bool cancelled}) {
-    if (!_tracked.contains(pointer)) return HandoverEnd.none;
+  PinchEnd _end(int pointer, {required bool cancelled}) {
+    if (!_tracked.contains(pointer)) {
+      return (engaged: false, cancelled: false, zoomVelocity: 0);
+    }
     final engaged = _engaged;
-    final t = progress ?? 0;
-    final closing = _closing;
+    final velocity = _velocity;
     reset();
-    if (!engaged) return HandoverEnd.none;
-    if (cancelled) return HandoverEnd.cancel;
-    // Direction, not position, decides (apple-design: decide reverse vs
-    // commit by the velocity's sign): still closing means "further out",
-    // even if the fingers only just passed the floor. Past halfway the globe
-    // is mostly on screen, and taking it away again would feel like a refusal.
-    return t >= 0.5 || closing ? HandoverEnd.commit : HandoverEnd.cancel;
+    return (engaged: engaged, cancelled: cancelled, zoomVelocity: velocity);
   }
 
-  /// Still closing at the lift: the ratio now is below the one three moves
-  /// back (each finger's move is one entry, so that is a frame and a half).
-  /// The 0.005 margin keeps a finger resting still from counting as closing.
-  bool get _closing {
-    if (_ratios.length < 2) return false;
-    final before = _ratios[math.max(0, _ratios.length - 4)];
-    return _ratios.last < before - 0.005;
+  /// Zoom per second over the last [_window]: the speed the fingers had as
+  /// they lifted, not over the whole pinch.
+  double get _velocity {
+    if (_samples.length < 2) return 0;
+    final first = _samples.first, last = _samples.last;
+    final dt = last.$1 - first.$1;
+    if (!(dt > 0.008)) return 0;
+    final v = (last.$2 - first.$2) / dt;
+    return v.isFinite ? v : 0;
   }
 
   static bool _finite(Offset p) => p.dx.isFinite && p.dy.isFinite;
