@@ -44,16 +44,18 @@ const int kClusterTop = 18;
 /// clears the pin's 38 px head.
 const double kClusterRadius = 80.0;
 
-/// px: at the top, places this close stack into one pin, so two 46 px pin
-/// boxes never overlap. About 16 m in the UK.
-const double kClusterStackRadius = 46.0;
+/// px: at the top, places this close stack into one pin. A pin is 46 wide
+/// but 54 tall, standing on its point, so one due south of another needs
+/// its full height to clear the other's tail: past 54 px, no two pins'
+/// heads or tails touch. About 19 m in the UK.
+const double kClusterStackRadius = 54.0;
 
 /// Web Mercator's edge, as the map's own projection clamps it: past this a
 /// latitude has no y.
 const double _maxLat = 85.0511287798;
 
 /// Grid cells per row in a cell key: 2^22, more than the finest level is
-/// cells wide (about 1.46 million at 46 px and zoom 18), so a key names one
+/// cells wide (about 1.24 million at 54 px and zoom 18), so a key names one
 /// cell. Two cells sharing a key would only add candidates, since distance
 /// still decides who is a neighbour.
 const int _rowCells = 4194304;

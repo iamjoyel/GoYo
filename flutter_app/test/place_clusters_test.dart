@@ -385,7 +385,7 @@ void main() {
 
     test('1 m apart two places stack; 30 m apart they are two pins', () {
       // 0.000009° of latitude is 1 m, and 0.00027° is 30 m. At 52° and
-      // zoom 18 that is about 3 px and 82 px against the 46 px stack radius.
+      // zoom 18 that is about 3 px and 82 px against the 54 px stack radius.
       final near = PlaceClusterIndex.build(const [
         ClusterPoint(1, 52.0, -1.0),
         ClusterPoint(2, 52.000009, -1.0),
@@ -401,6 +401,25 @@ void main() {
       final top = apart.nodesAt(kClusterTop);
       expect(top, hasLength(2));
       expect(top.every((n) => n.isSingle), isTrue);
+    });
+
+    test('a pin just south of another stacks with it, since a pin is taller '
+        'than it is wide', () {
+      // At 52° and zoom 18 a pixel is about 0.37 m, so 0.000165° of
+      // latitude is about 50 px: the southern pin's head, 54 px above its
+      // point, would cover the northern pin's tail. 0.000185° is about
+      // 56 px, and the two stand clear.
+      final close = PlaceClusterIndex.build(const [
+        ClusterPoint(1, 52.0, -1.0),
+        ClusterPoint(2, 52.000165, -1.0),
+      ]);
+      expect(close.nodesAt(kClusterTop).single.isStack, isTrue);
+
+      final clear = PlaceClusterIndex.build(const [
+        ClusterPoint(1, 52.0, -1.0),
+        ClusterPoint(2, 52.000185, -1.0),
+      ]);
+      expect(clear.nodesAt(kClusterTop), hasLength(2));
     });
 
     test('the same places in any order give the same nodes', () {
