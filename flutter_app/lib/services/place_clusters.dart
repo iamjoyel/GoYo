@@ -56,6 +56,10 @@ const double _maxLat = 85.0511287798;
 /// still decides who is a neighbour.
 const int _rowCells = 4194304;
 
+/// One level's grid: its cell size in unit coordinates, and each cell's
+/// node indices.
+typedef _Grid = ({double r, Map<int, List<int>> cells});
+
 /// A place as the index takes it: its id and where it is.
 class ClusterPoint {
   const ClusterPoint(this.id, this.lat, this.lon);
@@ -115,7 +119,7 @@ class ClusterNode {
 /// Every level's nodes, from [kClusterFloor] to [kClusterTop], built once
 /// for a list of places.
 class PlaceClusterIndex {
-  PlaceClusterIndex._(this._levels, this.skipped, this.placeCount);
+  PlaceClusterIndex._(this._levels, this._grids, this.skipped, this.placeCount);
 
   /// Builds every level for [points].
   ///
@@ -171,16 +175,26 @@ class PlaceClusterIndex {
       kClusterTop - kClusterFloor + 1,
       const [],
     );
+    final grids = List<_Grid>.filled(kClusterTop - kClusterFloor + 1, (
+      r: 1.0,
+      cells: const {},
+    ));
     for (var z = kClusterTop; z >= kClusterFloor; z--) {
       final px = z == kClusterTop ? stackRadius : radius;
       final r = px / (256 * math.pow(2, z));
       nodes = _gather(nodes, r, z, () => nextKey--);
       levels[z - kClusterFloor] = List.unmodifiable(nodes);
+      // In cells of the radius the level was built with, a phone's view
+      // covers about the same handful of cells at every zoom.
+      grids[z - kClusterFloor] = (r: r, cells: _gridOf(nodes, r));
     }
-    return PlaceClusterIndex._(levels, skipped, placeCount);
+    return PlaceClusterIndex._(levels, grids, skipped, placeCount);
   }
 
   final List<List<ClusterNode>> _levels;
+
+  /// Each level's own nodes in a grid, for [query].
+  final List<_Grid> _grids;
 
   /// Points left out: not drawable, or an id already taken.
   final int skipped;
@@ -202,6 +216,72 @@ class PlaceClusterIndex {
   List<ClusterNode> nodesAt(int level) =>
       _levels[level.clamp(kClusterFloor, kClusterTop) - kClusterFloor];
 
+  /// The nodes at [level] whose points lie inside the box, edges included:
+  /// the markers one view of the map needs. [level] is clamped as [nodesAt]
+  /// clamps it.
+  ///
+  /// They come in the level's own order, the order [nodesAt] gives, so the
+  /// same view always lays its markers out in the same order. The list is
+  /// new on every call.
+  ///
+  /// The box never crosses the antimeridian: Explore's camera is contained,
+  /// so a view's west edge is never east of its east edge. A box with west
+  /// past east, or with a NaN edge, holds nothing.
+  ///
+  /// A query walks only the grid cells the box covers. When it covers more
+  /// cells than the level has nodes (a country seen at street level), a
+  /// scan of the level is cheaper and is what runs, so a query never costs
+  /// much more than a scan.
+  List<ClusterNode> query(
+    int level, {
+    required double south,
+    required double west,
+    required double north,
+    required double east,
+  }) {
+    final at = level.clamp(kClusterFloor, kClusterTop) - kClusterFloor;
+    final nodes = _levels[at];
+    // Written so a NaN edge fails it too.
+    if (!(south <= north && west <= east)) return [];
+    bool inside(ClusterNode n) =>
+        n.lat >= south && n.lat <= north && n.lon >= west && n.lon <= east;
+
+    // Edges are clamped to the world before they are projected, so an
+    // infinite edge walks to the world's edge instead of throwing in
+    // floor(). North is the smaller y. One cell of margin all round: a
+    // node's y goes through sin and log, and a rounding there must not put
+    // a node on the box's very edge into a cell the walk skips. The lat/lon
+    // test, not the cell, decides.
+    final r = _grids[at].r;
+    final x0 = _cell(_x(west.clamp(-180.0, 180.0)), r) - 1;
+    final x1 = _cell(_x(east.clamp(-180.0, 180.0)), r) + 1;
+    final y0 = _cell(_y(north.clamp(-_maxLat, _maxLat)), r) - 1;
+    final y1 = _cell(_y(south.clamp(-_maxLat, _maxLat)), r) + 1;
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > nodes.length) {
+      return [
+        for (final n in nodes)
+          if (inside(n)) n,
+      ];
+    }
+
+    // The walk covers no more rows than the level has nodes, far fewer than
+    // a key's 2^22, so no two walked cells share a key and no node is found
+    // twice.
+    final cells = _grids[at].cells;
+    final hits = <int>[];
+    for (var cx = x0; cx <= x1; cx++) {
+      for (var cy = y0; cy <= y1; cy++) {
+        final cell = cells[cx * _rowCells + cy];
+        if (cell == null) continue;
+        for (final i in cell) {
+          if (inside(nodes[i])) hits.add(i);
+        }
+      }
+    }
+    hits.sort();
+    return [for (final i in hits) nodes[i]];
+  }
+
   static bool _drawable(double lat, double lon) =>
       lat.isFinite &&
       lon.isFinite &&
@@ -218,6 +298,17 @@ class PlaceClusterIndex {
 
   static int _cell(double v, double r) => (v / r).floor();
 
+  /// [nodes] by grid cell, [r] wide: each cell's node indices, in list
+  /// order.
+  static Map<int, List<int>> _gridOf(List<ClusterNode> nodes, double r) {
+    final grid = <int, List<int>>{};
+    for (var i = 0; i < nodes.length; i++) {
+      final n = nodes[i];
+      (grid[_cell(n.x, r) * _rowCells + _cell(n.y, r)] ??= []).add(i);
+    }
+    return grid;
+  }
+
   /// One level down: [nodes] gathered within [r] (unit coordinates) of
   /// their seeds, the result being level [z].
   static List<ClusterNode> _gather(
@@ -228,11 +319,7 @@ class PlaceClusterIndex {
   ) {
     // A hash grid of cells r wide: anything within r of a node lies in the
     // 3 × 3 cells around it, so finding neighbours never scans the level.
-    final grid = <int, List<int>>{};
-    for (var i = 0; i < nodes.length; i++) {
-      final n = nodes[i];
-      (grid[_cell(n.x, r) * _rowCells + _cell(n.y, r)] ??= []).add(i);
-    }
+    final grid = _gridOf(nodes, r);
     final r2 = r * r;
     final near = List<List<int>>.generate(nodes.length, (i) {
       final n = nodes[i];

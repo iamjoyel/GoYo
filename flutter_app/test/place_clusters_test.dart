@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_app/services/place_clusters.dart';
 import 'package:flutter_app/widgets/globe_config.dart';
@@ -148,4 +149,345 @@ void main() {
       expect(s, contains('minZoom: GlobeConfig.floorZoom'));
     });
   });
+
+  group('viewport queries', () {
+    final index = PlaceClusterIndex.build(ukPoints(10000));
+
+    // What a query has to give: every node of the level inside the box,
+    // edges included, in the level's own order.
+    List<int> scan(int level, double s, double w, double n, double e) => [
+      for (final node in index.nodesAt(level))
+        if (node.lat >= s && node.lat <= n && node.lon >= w && node.lon <= e)
+          node.key,
+    ];
+
+    List<int> keys(List<ClusterNode> nodes) => [for (final n in nodes) n.key];
+
+    test('random boxes at random levels match a scan of the level', () {
+      final rnd = math.Random(11);
+      for (var i = 0; i < 50; i++) {
+        final level =
+            kClusterFloor + rnd.nextInt(kClusterTop - kClusterFloor + 1);
+        // Centred on one of the level's own nodes, so no box is trivially
+        // empty; from a street across to half the country, so a query
+        // walks a few cells or more cells than the level has nodes.
+        final nodes = index.nodesAt(level);
+        final c = nodes[rnd.nextInt(nodes.length)];
+        final half = 0.001 * math.pow(3000, rnd.nextDouble());
+        final s = c.lat - half, n = c.lat + half;
+        final w = c.lon - half * 1.6, e = c.lon + half * 1.6;
+        expect(
+          keys(index.query(level, south: s, west: w, north: n, east: e)),
+          scan(level, s, w, n, e),
+          reason: 'box $i at level $level',
+        );
+      }
+    });
+
+    test('a box drawn tight on a node still holds it', () {
+      for (var level = kClusterFloor; level <= kClusterTop; level++) {
+        final nodes = index.nodesAt(level);
+        for (final node in [
+          nodes.first,
+          nodes[nodes.length ~/ 2],
+          nodes.last,
+        ]) {
+          expect(
+            index.query(
+              level,
+              south: node.lat,
+              west: node.lon,
+              north: node.lat,
+              east: node.lon,
+            ),
+            [same(node)],
+            reason: 'node ${node.key} at level $level',
+          );
+        }
+      }
+    });
+
+    test('the whole UK, or the whole world, holds the whole level', () {
+      for (var level = kClusterFloor; level <= kClusterTop; level++) {
+        final all = keys(index.nodesAt(level));
+        expect(
+          keys(index.query(level, south: 49, west: -7, north: 59.5, east: 2.5)),
+          all,
+          reason: 'level $level',
+        );
+        expect(
+          keys(
+            index.query(level, south: -90, west: -180, north: 90, east: 180),
+          ),
+          all,
+          reason: 'level $level',
+        );
+      }
+    });
+
+    test('a box with no places in it is empty', () {
+      for (var level = kClusterFloor; level <= kClusterTop; level++) {
+        // Mid-Atlantic.
+        expect(
+          index.query(level, south: 40, west: -40, north: 45, east: -30),
+          isEmpty,
+          reason: 'level $level',
+        );
+      }
+    });
+
+    test('levels clamp, and a box the map cannot have does not throw', () {
+      List<int> at(int level) =>
+          keys(index.query(level, south: 51, west: -1, north: 52, east: 0));
+      expect(at(30), at(kClusterTop));
+      expect(at(2), at(kClusterFloor));
+      // NaN edges hold nothing; infinite ones hold everything.
+      expect(
+        index.query(10, south: double.nan, west: -1, north: 52, east: 0),
+        isEmpty,
+      );
+      expect(
+        keys(
+          index.query(
+            10,
+            south: double.negativeInfinity,
+            west: double.negativeInfinity,
+            north: double.infinity,
+            east: double.infinity,
+          ),
+        ),
+        keys(index.nodesAt(10)),
+      );
+      // West past east would cross the antimeridian, which Explore's
+      // contained camera never asks for.
+      expect(index.query(10, south: 51, west: 0, north: 52, east: -1), isEmpty);
+    });
+
+    test('a place drawn at Mercator\'s edge is found by a box past it', () {
+      // The node sits at the clamped 85.05, and a camera's north edge can
+      // be anywhere above it: the walk must clamp the box as the build
+      // clamped the node. Many places, so the walk runs and not a scan.
+      final edge = PlaceClusterIndex.build([
+        ...ukPoints(10000),
+        const ClusterPoint(20001, 89, 10),
+      ]);
+      for (final north in [85.06, 89.0, 90.0]) {
+        expect(
+          keys(
+            edge.query(
+              kClusterTop,
+              south: 85.051,
+              west: 9.9999,
+              north: north,
+              east: 10.0001,
+            ),
+          ),
+          [20001],
+          reason: 'north $north',
+        );
+      }
+    });
+  });
+
+  group('guarantees', () {
+    // The radius level z was built with, in unit coordinates.
+    double rAt(int z) =>
+        (z == kClusterTop ? kClusterStackRadius : kClusterRadius) /
+        (256 * math.pow(2, z));
+
+    for (final n in [1000, 5000, 10000]) {
+      test('$n places: no two markers at a level overlap', () {
+        final index = PlaceClusterIndex.build(ukPoints(n));
+        for (var z = kClusterFloor; z <= kClusterTop; z++) {
+          final nodes = index.nodesAt(z);
+          final r = rAt(z);
+          // In cells r wide, any two nodes within r of each other sit in
+          // the 3 × 3 cells around one of them, so no pair is missed.
+          (int, int) cellOf(ClusterNode node) =>
+              ((node.x / r).floor(), (node.y / r).floor());
+          final grid = <(int, int), List<ClusterNode>>{};
+          for (final node in nodes) {
+            (grid[cellOf(node)] ??= []).add(node);
+          }
+          final close = <String>[];
+          for (final a in nodes) {
+            final (cx, cy) = cellOf(a);
+            for (var dx = -1; dx <= 1; dx++) {
+              for (var dy = -1; dy <= 1; dy++) {
+                for (final b in grid[(cx + dx, cy + dy)] ?? const []) {
+                  if (identical(a, b)) continue;
+                  final ex = b.x - a.x, ey = b.y - a.y;
+                  if (ex * ex + ey * ey <= r * r) {
+                    close.add('${a.key}~${b.key}');
+                  }
+                }
+              }
+            }
+          }
+          expect(close, isEmpty, reason: 'level $z');
+        }
+      });
+
+      test('$n places: a cluster splits at its splitZoom, not before', () {
+        final index = PlaceClusterIndex.build(ukPoints(n));
+        // Which node holds each place, level by level.
+        final holder = [
+          for (var z = kClusterFloor; z <= kClusterTop; z++)
+            {
+              for (final node in index.nodesAt(z))
+                for (final id in node.ids) id: node,
+            },
+        ];
+        final bad = <String>[];
+        for (var z = kClusterFloor; z <= kClusterTop; z++) {
+          for (final node in index.nodesAt(z)) {
+            if (node.isSingle || node.isStack) continue;
+            final split = node.splitZoom;
+            if (split <= z) {
+              bad.add('${node.key} at $z splits at $split');
+              continue;
+            }
+            // Until the split it is the same marker; at it, two or more
+            // nodes hold exactly its places, so a tap there shows them apart.
+            final before = holder[split - 1 - kClusterFloor][node.minId];
+            if (!identical(before, node)) {
+              bad.add('${node.key} at $z has already split at ${split - 1}');
+            }
+            final parts = <ClusterNode>{
+              for (final id in node.ids) holder[split - kClusterFloor][id]!,
+            };
+            final together = [for (final p in parts) ...p.ids]..sort();
+            if (parts.length < 2 ||
+                together.join(',') != ([...node.ids]..sort()).join(',')) {
+              bad.add('${node.key} at $z is ${parts.length} at $split');
+            }
+          }
+        }
+        expect(bad, isEmpty);
+      });
+    }
+
+    test('places at one spot are one stack at every level', () {
+      final index = PlaceClusterIndex.build([
+        for (var id = 1; id <= 100; id++) ClusterPoint(id, 52.0, -1.0),
+      ]);
+      final top = index.nodesAt(kClusterTop).single;
+      expect(top.isStack, isTrue);
+      expect([...top.ids]..sort(), [for (var id = 1; id <= 100; id++) id]);
+      expect(top.splitZoom, kClusterTop + 1);
+      for (var z = kClusterFloor; z <= kClusterTop; z++) {
+        // The same marker all the way out, and a tap on it opens the list.
+        expect(index.nodesAt(z).single, same(top), reason: 'level $z');
+      }
+    });
+
+    test('1 m apart two places stack; 30 m apart they are two pins', () {
+      // 0.000009° of latitude is 1 m, and 0.00027° is 30 m. At 52° and
+      // zoom 18 that is about 3 px and 82 px against the 46 px stack radius.
+      final near = PlaceClusterIndex.build(const [
+        ClusterPoint(1, 52.0, -1.0),
+        ClusterPoint(2, 52.000009, -1.0),
+      ]);
+      final stack = near.nodesAt(kClusterTop).single;
+      expect(stack.isStack, isTrue);
+      expect([...stack.ids]..sort(), [1, 2]);
+
+      final apart = PlaceClusterIndex.build(const [
+        ClusterPoint(1, 52.0, -1.0),
+        ClusterPoint(2, 52.00027, -1.0),
+      ]);
+      final top = apart.nodesAt(kClusterTop);
+      expect(top, hasLength(2));
+      expect(top.every((n) => n.isSingle), isTrue);
+    });
+
+    test('the same places in any order give the same nodes', () {
+      final points = ukPoints(5000);
+      final shuffled = [...points]..shuffle(math.Random(3));
+      final a = PlaceClusterIndex.build(points);
+      final b = PlaceClusterIndex.build(shuffled);
+      // Everything but the key, which only has to be unique.
+      List<String> shape(PlaceClusterIndex index, int z) => [
+        for (final n in index.nodesAt(z))
+          '${([...n.ids]..sort()).join(',')} at ${n.lat},${n.lon} '
+              'split ${n.splitZoom} '
+              'in ${n.south},${n.west},${n.north},${n.east}',
+      ]..sort();
+      for (var z = kClusterFloor; z <= kClusterTop; z++) {
+        expect(shape(b, z), shape(a, z), reason: 'level $z');
+      }
+    });
+  });
+
+  group('timings', () {
+    test('a build, and phone-sized views, at 1k, 5k and 10k places', () {
+      for (final n in [1000, 5000, 10000]) {
+        final points = ukPoints(n);
+        final build = Stopwatch()..start();
+        final index = PlaceClusterIndex.build(points);
+        final buildMs = build.elapsedMilliseconds;
+
+        final rnd = math.Random(5);
+        final micros = <double>[];
+        var found = 0;
+        for (var i = 0; i < 200; i++) {
+          final level = 6 + rnd.nextInt(kClusterTop - 6 + 1);
+          final c = points[rnd.nextInt(points.length)];
+          final box = _phoneView(c.lat, c.lon, level);
+          final q = Stopwatch()..start();
+          found += index
+              .query(
+                level,
+                south: box.south,
+                west: box.west,
+                north: box.north,
+                east: box.east,
+              )
+              .length;
+          q.stop();
+          micros.add(q.elapsedTicks * 1e6 / q.frequency);
+        }
+        micros.sort();
+        // Nearest rank.
+        double pct(double p) => micros[(p * micros.length).ceil() - 1];
+        // ignore: avoid_print
+        print(
+          'clusters $n: build $buildMs ms, '
+          'query p50 ${pct(0.5).toStringAsFixed(1)} µs, '
+          'p95 ${pct(0.95).toStringAsFixed(1)} µs',
+        );
+        // Every view is centred on a place, so a view that finds nothing
+        // would mean the boxes are wrong, not that the queries are fast.
+        expect(found, greaterThan(0));
+        // Gross bounds only, so a slow CI machine doesn't flake: the
+        // numbers themselves are read from the log.
+        expect(buildMs, lessThan(3000));
+        expect(pct(0.95), lessThan(20000));
+      }
+    });
+  });
+}
+
+/// A 412 × 915 px phone view at [zoom], centred on ([lat], [lon]), as the
+/// lat/lon box the map's camera would report: Web Mercator, 256 px tiles.
+({double south, double west, double north, double east}) _phoneView(
+  double lat,
+  double lon,
+  int zoom,
+) {
+  final world = 256 * math.pow(2, zoom);
+  final x = lon / 360 + 0.5;
+  final s = math.sin(lat * math.pi / 180);
+  final y = 0.5 - math.log((1 + s) / (1 - s)) / (4 * math.pi);
+  final halfW = 412 / 2 / world, halfH = 915 / 2 / world;
+  double latAt(double y) =>
+      (2 * math.atan(math.exp(math.pi * (1 - 2 * y))) - math.pi / 2) *
+      180 /
+      math.pi;
+  return (
+    south: latAt(y + halfH),
+    west: (x - halfW - 0.5) * 360,
+    north: latAt(y - halfH),
+    east: (x + halfW - 0.5) * 360,
+  );
 }
