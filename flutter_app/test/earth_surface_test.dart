@@ -60,9 +60,17 @@ EarthAtlas _atlas(AtlasWindow window) {
 class _Passes implements Canvas {
   final paints = <Paint>[];
 
+  /// Every paint, vertex passes and circles alike.
+  final all = <Paint>[];
+
   @override
-  void drawVertices(ui.Vertices vertices, BlendMode blendMode, Paint paint) =>
-      paints.add(paint);
+  void drawVertices(ui.Vertices vertices, BlendMode blendMode, Paint paint) {
+    paints.add(paint);
+    all.add(paint);
+  }
+
+  @override
+  void drawCircle(Offset c, double radius, Paint paint) => all.add(paint);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
@@ -319,6 +327,32 @@ void main() {
       expect(plain, isNotEmpty);
       for (final p in plain) {
         expect(p.color, const Color(0xFFFFFFFF));
+      }
+    });
+
+    testWidgets('every shader a paint makes is let go once drawn', (
+      tester,
+    ) async {
+      // A shader holds its picture's texture until it is disposed or the
+      // garbage collector gets to it: one made each frame and left kept old
+      // pictures in graphics memory on the phone, 20 MB and more for each
+      // trip to the globe and back.
+      const size = Size(400, 400);
+      final floor = EarthCamera(lat: 0, lon: 0, zoom: 4, size: size);
+      final atlas = _atlas(_windowOf(floor));
+      final canvas = _Passes();
+      for (final zoom in [2.0, 3.5, 4.0]) {
+        final cam = EarthCamera(lat: 0, lon: 0, zoom: zoom, size: size);
+        expect(paintEarth(canvas, cam, atlas), isTrue);
+      }
+      final shaders = [
+        for (final p in canvas.all)
+          if (p.shader != null) p.shader!,
+      ];
+      expect(shaders.whereType<ImageShader>(), hasLength(3));
+      expect(shaders.length, greaterThan(3), reason: 'the glow too');
+      for (final s in shaders) {
+        expect(s.debugDisposed, isTrue, reason: '$s');
       }
     });
 

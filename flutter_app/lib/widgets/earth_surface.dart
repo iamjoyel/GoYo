@@ -356,21 +356,21 @@ bool paintEarth(Canvas canvas, EarthCamera cam, EarthAtlas? atlas) {
   final t = cam.t;
   final centre = cam.centre;
   canvas.drawRect(Offset.zero & cam.size, Paint()..color = kEarthBackdrop);
+  // Each shader made here is let go once drawn: the recording keeps what it
+  // needs, and one left to the garbage collector holds its picture's texture
+  // (17 MB at the floor) until it is collected, long after the picture went.
   if (t > 0) {
-    canvas.drawCircle(
+    final glow = ui.Gradient.radial(
       centre,
       cam.radius * 1.25,
-      Paint()
-        ..shader = ui.Gradient.radial(
-          centre,
-          cam.radius * 1.25,
-          [
-            GoYo.verdigris.withValues(alpha: 0.55 * t),
-            GoYo.verdigris.withValues(alpha: 0),
-          ],
-          const [0.8, 1.0],
-        ),
+      [
+        GoYo.verdigris.withValues(alpha: 0.55 * t),
+        GoYo.verdigris.withValues(alpha: 0),
+      ],
+      const [0.8, 1.0],
     );
+    canvas.drawCircle(centre, cam.radius * 1.25, Paint()..shader = glow);
+    glow.dispose();
   }
   final vertices = ui.Vertices.raw(
     ui.VertexMode.triangles,
@@ -403,18 +403,15 @@ bool paintEarth(Canvas canvas, EarthCamera cam, EarthAtlas? atlas) {
     );
     sea.dispose();
   }
-  canvas.drawVertices(
-    vertices,
-    BlendMode.modulate,
-    Paint()
-      ..shader = ImageShader(
-        atlas.image,
-        w.wholeWidth ? TileMode.repeated : TileMode.decal,
-        fullHeight ? TileMode.clamp : TileMode.decal,
-        _identity,
-        filterQuality: FilterQuality.low,
-      ),
+  final picture = ImageShader(
+    atlas.image,
+    w.wholeWidth ? TileMode.repeated : TileMode.decal,
+    fullHeight ? TileMode.clamp : TileMode.decal,
+    _identity,
+    filterQuality: FilterQuality.low,
   );
+  canvas.drawVertices(vertices, BlendMode.modulate, Paint()..shader = picture);
+  picture.dispose();
   vertices.dispose();
   // The triangles' edges are not anti-aliased where there is no MSAA: a
   // soft line over the globe's outline hides the steps.
