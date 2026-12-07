@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -53,6 +54,18 @@ EarthAtlas _atlas(AtlasWindow window) {
   }
   final image = rec.endRecording().toImageSync(window.width, window.height);
   return debugEarthAtlas(window, image);
+}
+
+/// A canvas that keeps the paint of each vertex pass and draws nothing.
+class _Passes implements Canvas {
+  final paints = <Paint>[];
+
+  @override
+  void drawVertices(ui.Vertices vertices, BlendMode blendMode, Paint paint) =>
+      paints.add(paint);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
 
 Future<List<int>> _rgba(ui.Image image) async {
@@ -275,14 +288,48 @@ void main() {
       expect(paintEarth(Canvas(rec), cam, atlas), isTrue);
       final image = rec.endRecording().toImageSync(400, 400);
       final px = (await tester.runAsync(() => _rgba(image)))!;
-      int green(Offset p) => px[(p.dy.round() * 400 + p.dx.round()) * 4 + 1];
+      int at(Offset p, int channel) =>
+          px[(p.dy.round() * 400 + p.dx.round()) * 4 + channel];
       // In the window: the picture, whose tiles have no green.
-      expect(green(earthScreen(0, 0, cam)!), 0);
-      // Far outside it, east, west, north and south: the sea's green.
+      expect(at(earthScreen(0, 0, cam)!, 1), 0);
+      // Far outside it, east, west, north and south: the sea, bluer than it
+      // is red, where the shading's white would be grey.
       for (final (lat, lon) in [(0.0, -60.0), (0.0, 60.0), (55.0, 0.0), (-55.0, 0.0)]) {
-        expect(green(earthScreen(lat, lon, cam)!), greaterThan(60),
-            reason: '$lat, $lon');
+        final p = earthScreen(lat, lon, cam)!;
+        expect(at(p, 1), greaterThan(60), reason: '$lat, $lon');
+        expect(at(p, 2) - at(p, 0), greaterThan(15), reason: '$lat, $lon');
       }
+    });
+
+    testWidgets('a vertex pass with no picture takes its colour from its '
+        'vertices', (tester) async {
+      // The paint's colour is left out when the vertices carry colours, as
+      // the globe's shading does: the sea pass came out the shading's white,
+      // on the phone and here alike. Opaque white paint is the same either
+      // way.
+      const size = Size(400, 400);
+      final floor = EarthCamera(lat: 0, lon: 0, zoom: 4, size: size);
+      final atlas = _atlas(_windowOf(floor));
+      final canvas = _Passes();
+      for (final zoom in [2.0, 3.5, 4.0]) {
+        final cam = EarthCamera(lat: 0, lon: 0, zoom: zoom, size: size);
+        expect(paintEarth(canvas, cam, atlas), isTrue);
+      }
+      final plain = canvas.paints.where((p) => p.shader == null).toList();
+      expect(plain, isNotEmpty);
+      for (final p in plain) {
+        expect(p.color, const Color(0xFFFFFFFF));
+      }
+    });
+
+    test('the sea per vertex is the sea, shaded as the picture is', () {
+      final shade = Int32List.fromList([0xFFFFFFFF, 0xFF808080, 0xFF000000]);
+      final out = seaShade(shade, Int32List(3));
+      expect(Color(out[0]), kOsmSea);
+      expect(Color(out[1]), const Color(0xFF556A70));
+      expect(Color(out[2]), const Color(0xFF000000));
+      // The flat map has no shade: the sea itself.
+      expect(Color(seaShade(null, Int32List(2))[1]), kOsmSea);
     });
 
     testWidgets('a paint that throws reports once and draws nothing', (

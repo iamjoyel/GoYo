@@ -322,6 +322,22 @@ final Float64List _identity = Float64List.fromList([
 final Float32List _scratchPos = Float32List(EarthMesh.vertexCount * 2);
 final Float32List _scratchTex = Float32List(EarthMesh.vertexCount * 2);
 final Int32List _scratchColors = Int32List(EarthMesh.vertexCount);
+final Int32List _scratchSea = Int32List(EarthMesh.vertexCount);
+
+/// The sea per vertex, into [out]: [kOsmSea] times the globe's grey
+/// [shade], or the sea itself on the flat map, where there is no shade.
+Int32List seaShade(Int32List? shade, Int32List out) {
+  final sea = kOsmSea.toARGB32();
+  final r = (sea >> 16) & 0xFF, g = (sea >> 8) & 0xFF, b = sea & 0xFF;
+  for (var v = 0; v < out.length; v++) {
+    final k = shade == null ? 255 : shade[v] & 0xFF;
+    out[v] = 0xFF000000 |
+        ((r * k + 127) ~/ 255) << 16 |
+        ((g * k + 127) ~/ 255) << 8 |
+        (b * k + 127) ~/ 255;
+  }
+  return out;
+}
 
 /// Paints the Earth for [cam] with [atlas]'s picture: the deep-dark
 /// backdrop, the rim glow as the globe forms, the mesh, and the outline.
@@ -368,10 +384,24 @@ bool paintEarth(Canvas canvas, EarthCamera cam, EarthAtlas? atlas) {
   // for a tile that can't come. Clamped, the window's edge was smeared over
   // the rest of the globe. An axis the window spans in full keeps its edge:
   // past 85° the map has no tiles, and the poles take their edge rows.
+  // The sea's colour rides in its vertices, shaded as the picture is: where
+  // the vertices carry colours the paint's colour is left out, on the phone
+  // as in tests, so a sea-coloured paint came out the shading's white.
   final w = atlas.window;
   final fullHeight = w.rows >= w.tilesAcross;
   if (!w.wholeWidth || !fullHeight) {
-    canvas.drawVertices(vertices, BlendMode.modulate, Paint()..color = kOsmSea);
+    final sea = ui.Vertices.raw(
+      ui.VertexMode.triangles,
+      mesh.positions,
+      colors: seaShade(mesh.colors, _scratchSea),
+      indices: EarthMesh.indices,
+    );
+    canvas.drawVertices(
+      sea,
+      BlendMode.modulate,
+      Paint()..color = const Color(0xFFFFFFFF),
+    );
+    sea.dispose();
   }
   canvas.drawVertices(
     vertices,
