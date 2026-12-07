@@ -319,6 +319,147 @@ void main() {
       expect(earthScreen(0, 0, at(double.nan, 3.5)), isNull);
     });
   });
+  group('inverse (Task 4)', () {
+    double lonGap(double a, double b) => globe.wrapLon(a - b).abs();
+
+    test('finds the place under a point, across the band', () {
+      final rnd = math.Random(17);
+      var checked = 0;
+      for (var i = 0; i < 400; i++) {
+        final lat0 = -78 + rnd.nextDouble() * 156;
+        final cam = EarthCamera(
+          lat: lat0,
+          lon: -180 + rnd.nextDouble() * 360,
+          // The two ends exactly, and the band between.
+          zoom: switch (i % 4) {
+            0 => 3.0,
+            1 => 4.0,
+            _ => 3 + rnd.nextDouble(),
+          },
+          bearing: rnd.nextDouble() * 360,
+          size: const Size(412, 915),
+        );
+        // Inside the part of the surface that can't fold (Task 3's test).
+        final reach = math.min(50.0, 90 - lat0.abs() - 1);
+        final rho = rnd.nextDouble() * reach * math.pi / 180;
+        final az = rnd.nextDouble() * 2 * math.pi;
+        final p0 = lat0 * math.pi / 180;
+        final sLat = math.sin(p0) * math.cos(rho) +
+            math.cos(p0) * math.sin(rho) * math.cos(az);
+        final lat = math.asin(sLat) * 180 / math.pi;
+        // Past Mercator's edge the flat map folds every place onto one line,
+        // so near the floor there is no one place under that point.
+        if (lat.abs() > 85) continue;
+        final lon = cam.lon +
+            math.atan2(
+                  math.sin(az) * math.sin(rho) * math.cos(p0),
+                  math.cos(rho) - math.sin(p0) * sLat,
+                ) *
+                180 /
+                math.pi;
+        final at = earthScreen(lat, lon, cam);
+        if (at == null) continue;
+        final got = placeAt(at, cam);
+        expect(got, isNotNull, reason: 'z${cam.zoom} lat0 $lat0');
+        expect(got!.lat, closeTo(lat, 1e-6));
+        expect(lonGap(got.lon, lon), lessThan(1e-6));
+        checked++;
+      }
+      expect(checked, greaterThan(350));
+    });
+
+    test('on the flat map it is flutter_map\'s own inverse', () {
+      final rnd = math.Random(19);
+      for (var i = 0; i < 200; i++) {
+        final size = const Size(412, 915);
+        final centre = LatLng(-70 + rnd.nextDouble() * 140, rnd.nextDouble() * 300 - 150);
+        final bearing = rnd.nextDouble() * 360;
+        final map = MapCamera(
+          crs: const Epsg3857(),
+          center: centre,
+          zoom: 4,
+          rotation: bearing,
+          nonRotatedSize: size,
+        );
+        final cam = EarthCamera(
+          lat: centre.latitude,
+          lon: centre.longitude,
+          zoom: 4,
+          bearing: bearing,
+          size: size,
+        );
+        final point = Offset(
+          rnd.nextDouble() * size.width,
+          rnd.nextDouble() * size.height,
+        );
+        final want = map.screenOffsetToLatLng(point);
+        final got = placeAt(point, cam);
+        if (want.latitude.abs() > kMercatorMaxLat) {
+          expect(got, isNull);
+          continue;
+        }
+        expect(got!.lat, closeTo(want.latitude, 1e-9));
+        expect(lonGap(got.lon, want.longitude), lessThan(1e-9));
+      }
+    });
+
+    test('on the whole globe it is the globe\'s inverse, out to the limb', () {
+      final cam = EarthCamera(
+        lat: 40,
+        lon: 20,
+        zoom: 2.5,
+        bearing: 15,
+        size: const Size(412, 915),
+      );
+      final g = globe.GlobeCamera(
+        lat: 40,
+        lon: 20,
+        radius: cam.radius,
+        disc: cam.centre,
+        roll: 15 * math.pi / 180,
+      );
+      for (final f in [0.0, 0.3, 0.7, 0.95, 0.999]) {
+        for (var a = 0.0; a < 2 * math.pi; a += 0.5) {
+          final point = cam.centre +
+              Offset(math.cos(a), math.sin(a)) * (f * cam.radius);
+          final want = globe.unproject(g, point)!;
+          final got = placeAt(point, cam)!;
+          expect(got.lat, closeTo(want.lat, 1e-9));
+          expect(lonGap(got.lon, want.lon), lessThan(1e-9));
+        }
+      }
+      // Off the disc there is only space.
+      expect(placeAt(cam.centre + Offset(cam.radius * 1.01, 0), cam), isNull);
+    });
+
+    test('above the flat map\'s top edge there is nothing', () {
+      final cam = EarthCamera(
+        lat: 70,
+        lon: 0,
+        zoom: 4,
+        size: const Size(412, 915),
+      );
+      expect(placeAt(const Offset(206, -2000), cam), isNull);
+    });
+
+    test('NaN can\'t pass: a NaN point or camera finds nothing', () {
+      final cam = EarthCamera(
+        lat: 10,
+        lon: 0,
+        zoom: 3.5,
+        size: const Size(412, 915),
+      );
+      expect(placeAt(const Offset(double.nan, 10), cam), isNull);
+      expect(placeAt(const Offset(10, double.infinity), cam), isNull);
+      expect(
+        placeAt(
+          const Offset(100, 100),
+          EarthCamera(lat: 10, lon: 0, zoom: double.nan, size: cam.size),
+        ),
+        isNull,
+      );
+    });
+  });
 }
 
 /// The orientation of a small cell of the surface at angular distance [rho]

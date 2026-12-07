@@ -121,6 +121,9 @@ class EarthCamera {
   /// How far the surface has curled: [morphT] of the zoom.
   late final double t = morphT(zoom);
 
+  late final double _sinLat = math.sin(lat * _deg);
+  late final double _cosLat = math.cos(lat * _deg);
+
   late final double _cosB = math.cos(bearing * _deg);
   late final double _sinB = math.sin(bearing * _deg);
   late final double _merc0 = mercatorY(lat);
@@ -259,3 +262,147 @@ Offset? earthScreen(double latDeg, double lonDeg, EarthCamera cam) {
   final ox = cam.radius * v.x, oy = -cam.radius * v.y;
   return _place(cam, mx + (ox - mx) * te, my + (oy - my) * te);
 }
+
+/// The surface's offset from the centre, at a bearing of 0, for a place at
+/// [lat] (radians) and [dLon] radians of longitude from the centre: the
+/// forward map without its far-side cut, for the solver.
+(double, double) _offset(EarthCamera cam, double lat, double dLon) {
+  final sp = math.sin(lat), cp = math.cos(lat);
+  final sl = math.sin(dLon), cl = math.cos(dLon);
+  final te = curlAt(cam, sp, dLon);
+  final mx = dLon * cam.perRad;
+  final my = -(mercatorY(lat / _deg) - cam._merc0) * cam.perRad;
+  final ox = cam.radius * cp * sl;
+  final oy = -cam.radius * (cam._cosLat * sp - cam._sinLat * cp * cl);
+  return (mx + (ox - mx) * te, my + (oy - my) * te);
+}
+
+/// Most steps the solver takes. From the flat or the round answer it lands
+/// in two to four, now and then up to seven; a point it can't settle in this
+/// many is a fold or the edge of the surface, and gets no answer rather than
+/// a guess.
+const int _maxSteps = 8;
+
+/// The place under [point] on the Earth surface, or null where there is only
+/// space (past the flat map's top or bottom edge, off the globe, beyond the
+/// horizon while it curls) or for NaN or infinite input.
+///
+/// Flat (t = 0) and round (t = 1) have closed forms: flutter_map's inverse
+/// and the globe's. In between there is none, so Newton's method solves the
+/// two equations "the surface puts this place at this point", starting from
+/// both closed forms and keeping the answer nearest the centre: where the
+/// surface tucks under itself near the limb, that is the layer on top. A
+/// pinch's focal point and a drag go through this, so the place under the
+/// fingers stays under them while the surface curls.
+({double lat, double lon})? placeAt(Offset point, EarthCamera cam) {
+  if (!point.dx.isFinite || !point.dy.isFinite || !cam.isFinite) return null;
+  // Into the frame at a bearing of 0: turn back by the bearing.
+  final rx = point.dx - cam.centre.dx, ry = point.dy - cam.centre.dy;
+  final x = rx * cam._cosB + ry * cam._sinB;
+  final y = -rx * cam._sinB + ry * cam._cosB;
+  final flat = _flatAt(cam, x, y);
+  final t = cam.t;
+  if (!(t > 0)) return flat == null ? null : _degrees(flat.$1, flat.$2, cam);
+  final round = _roundAt(cam, x, y);
+  if (!(t < 1)) {
+    return round == null ? null : _degrees(round.$1, round.$2, cam);
+  }
+  (double, double)? best;
+  var bestZ = -2.0;
+  for (final start in [flat, round]) {
+    if (start == null) continue;
+    final found = _solve(cam, x, y, start.$1, start.$2);
+    if (found == null) continue;
+    // View z is cos of the distance from the centre: larger is nearer.
+    final z = cam._sinLat * math.sin(found.$1) +
+        cam._cosLat * math.cos(found.$1) * math.cos(found.$2);
+    if (!(z >= 0)) continue; // beyond the horizon: not drawn
+    if (z > bestZ) {
+      best = found;
+      bestZ = z;
+    }
+  }
+  return best == null ? null : _degrees(best.$1, best.$2, cam);
+}
+
+({double lat, double lon}) _degrees(double lat, double dLon, EarthCamera cam) =>
+    (lat: lat / _deg, lon: wrapLon(cam.lon + dLon / _deg));
+
+/// The flat map's inverse, as flutter_map's: (lat, dLon) in radians, or null
+/// past the map's top or bottom edge.
+(double, double)? _flatAt(EarthCamera cam, double x, double y) {
+  final merc = cam._merc0 - y / cam.perRad;
+  if (!(merc.abs() <= _mercMax)) return null;
+  final lat = math.atan(_sinh(merc));
+  final dLon = x / cam.perRad;
+  return (lat, dLon - 2 * math.pi * ((dLon + math.pi) / (2 * math.pi)).floor());
+}
+
+/// The globe's inverse: (lat, dLon) in radians, or null off the disc.
+(double, double)? _roundAt(EarthCamera cam, double x, double y) {
+  final px = x / cam.radius, py = -y / cam.radius;
+  final d2 = px * px + py * py;
+  if (!(d2 <= 1)) return null;
+  final pz = math.sqrt(1 - d2);
+  // View → world about the centre's own meridian (dLon measured from it).
+  final sp = cam._cosLat * py + cam._sinLat * pz;
+  final lat = math.asin(math.max(-1.0, math.min(1.0, sp)));
+  final dLon = math.atan2(px, cam._cosLat * pz - cam._sinLat * py);
+  return (lat, dLon);
+}
+
+/// Newton's method on the forward map from (lat, dLon), with a numeric
+/// Jacobian and the step halved while it makes things worse.
+(double, double)? _solve(
+  EarthCamera cam,
+  double x,
+  double y,
+  double lat,
+  double dLon,
+) {
+  const h = 1e-7;
+  const limit = math.pi / 2 - 1e-9;
+  var (fx, fy) = _offset(cam, lat, dLon);
+  fx -= x;
+  fy -= y;
+  var err = fx * fx + fy * fy;
+  for (var step = 0; step < _maxSteps; step++) {
+    if (err < 1e-14) return (lat, dLon);
+    final (ax, ay) = _offset(cam, lat + h, dLon);
+    final (bx, by) = _offset(cam, lat - h, dLon);
+    final (cx, cy) = _offset(cam, lat, dLon + h);
+    final (dx, dy) = _offset(cam, lat, dLon - h);
+    final j11 = (ax - bx) / (2 * h), j21 = (ay - by) / (2 * h);
+    final j12 = (cx - dx) / (2 * h), j22 = (cy - dy) / (2 * h);
+    final det = j11 * j22 - j12 * j21;
+    if (!(det.abs() > 1e-12)) return null;
+    var sLat = -(j22 * fx - j12 * fy) / det;
+    var sLon = -(-j21 * fx + j11 * fy) / det;
+    var accepted = false;
+    for (var halve = 0; halve < 5; halve++) {
+      final nLat = math.max(-limit, math.min(limit, lat + sLat));
+      final nLon = dLon + sLon;
+      var (gx, gy) = _offset(cam, nLat, nLon);
+      gx -= x;
+      gy -= y;
+      final nErr = gx * gx + gy * gy;
+      if (nErr < err) {
+        lat = nLat;
+        dLon = nLon;
+        fx = gx;
+        fy = gy;
+        err = nErr;
+        accepted = true;
+        break;
+      }
+      sLat /= 2;
+      sLon /= 2;
+    }
+    if (!accepted) return null;
+  }
+  return err < 1e-14 ? (lat, dLon) : null;
+}
+
+final double _mercMax = mercatorY(kMercatorMaxLat);
+
+double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
