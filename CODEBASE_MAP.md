@@ -336,7 +336,7 @@ Pages (root of `lib/`), largest first:
 |---|---|---|
 | `connect_page.dart` | 5877 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
 | `saved_page.dart` | 3885 | Itinerary tab + saved-places grid: day timeline, drag-reorder, travel badges |
-| `explore_page.dart` | 3126 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck; a pinch past the map's floor (zoom 4) or − there brings in the **3D globe** (2026-12-06, `widgets/globe_view.dart`): a pointer `Listener` round the map feeds `PinchPastFloor`, the map goes `Offstage` while the globe covers it, and `_onMapEvent` (MapOptions.onMapEvent) brings the map back on any `mapController` move, so search, deep links, Share Place, my location and fit-all need no globe code of their own |
+| `explore_page.dart` | 3366 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck; past the map's floor (zoom 4) the map and the **globe are one Earth** (2026-12-07, `widgets/globe_view.dart`): a pointer `Listener` round the map feeds `PinchPastFloor`, and once `GlobeAssets.readyFor` the floor the Earth surface takes over from the map's own picture (`takeOver`/`pinchTo`/`settle`); at the floor `_onGlobeFloor` moves the map exactly under the surface (`_moveMapForGlobe`, guarded) and the surface stays over it until `MapTileWatch` (the TileLayer's `tileBuilder`) says the map's tiles have landed, 800 ms at most; `_onMapEvent` (MapOptions.onMapEvent) flies the surface to any `mapController` move (`_flyGlobeTo`, then `_mapGoOn` to the target zoom), so search, deep links, Share Place, my location and fit-all need no globe code of their own; light status-bar icons only where `showsSpaceAlong`; the map's long press does nothing while the surface is engaged or up; pins at the floor are chosen at the floor exactly, so the map and the surface leave out the same hidden ones (`services/pin_overlap.dart`) |
 | `home_page.dart` | 2366 | Home feed: highlights, upcoming-trip card, top destinations |
 | `itinerary_wizard.dart` | 2168 | 8-question trip builder |
 | `personal_info_page.dart` | 1085 | Edit personal data |
@@ -438,15 +438,30 @@ is a **soft sign-out**: only the session keys go, with `session_ended_email`
 marking it, and trips saved on the phone, guest saves, the visit queue and
 settings stay. `settleEndedSession` at sign-in keeps them for the same account
 and wipes them for anyone else) · `settings_service.dart` (login events: sign-ins always,
-app opens at most every 12 h via `recordAppOpen`) · `globe_geometry.dart`
-(the Explore globe's pure maths: orthographic `project`/`unproject`,
-`radiusForZoom` matching the map's ground scale, log-space `morphRadius`,
-`dragBy`, hash-grid `clusterMarkers` + `hitCluster`) · `globe_handover.dart`
-(`PinchPastFloor`: raw finger spread → globe progress once the map is at its
-floor; commit or cancel at the first lift, by direction of travel) ·
-`globe_assets.dart` (`GlobeAssets`: the shader + texture, warmed below zoom 5,
-released above 6 and off screen, a failure sticky for the session and reported
-once as `GlobeUnavailable`).
+app opens at most every 12 h via `recordAppOpen`) · `earth_projection.dart`
+(**the one Earth camera**, pure: `EarthCamera` {lat, lon, zoom, bearing, size,
+anchor}; at zoom ≥ 4 `earthScreen` is flutter_map's own Web Mercator to the
+pixel, by zoom 3 a globe at the map's ground scale, the curl between;
+`placeAt` inverts it; `centreAtFloor` is the centre Explore's
+`CameraConstraint.contain` accepts; `showsSpaceAlong` for the status bar) ·
+`earth_tiles.dart` (the surface's imagery is the map's own OSM tiles:
+`cameraWindow` picks the tile zoom and window, `EarthTiles` fetches through the
+map's disk cache and composes an atlas, a sea picture where a tile can't come;
+`atlasHolds`) · `globe_geometry.dart` (`radiusForZoom`/`zoomForRadius` matching
+the map's ground scale, `wrapLon`, hash-grid `clusterMarkers`; the old disc
+camera maths — `GlobeCamera`, `project`, `morphRadius`, `dragBy`,
+`hitCluster` — is no longer used by lib) · `globe_handover.dart`
+(`PinchPastFloor`: raw finger spread past the floor → zoom by the map's own law,
+4 + log₂(spread/spread at the floor), the fingers' midpoint, and the zoom speed
+over the last 80 ms at the lift) · `globe_assets.dart` (`GlobeAssets`: the
+tiles and pin pictures, warmed below zoom 5, released above 6 and off screen;
+`readyFor`/`readyToDraw` say when the surface can stand in for the map; a paint
+failure is sticky for the session and reported once as `GlobeUnavailable`) ·
+`map_tile_watch.dart` (`MapTileWatch`: which map tiles on screen have landed
+and faded in, noted only between `start` and `stop` since each tile holds its
+picture) · `pin_overlap.dart` (`topmostPins`: leaves out a pin all but hidden
+under a same-looking one above it, within `kPinOverlap` px; the map's pins and
+the surface's both go through it).
 
 `lib/models/`: `place_model.dart`, `itinerary_state.dart`.
 
@@ -474,15 +489,27 @@ the full original for pre-variant uploads and GIFs) · `user_avatar.dart`
 diameter; optional `placeholder`) · `place_image.dart` (place photos; its
 thumb preview shares a real thumb's disk key) ·
 `safe_map_camera.dart` · `under_sheet.dart` (clips Explore's map to what its list leaves in view) ·
-`globe_view.dart` (the Explore globe: `shaders/globe.frag` paints a textured
-sphere over the whole page from `assets/globe/earth_2048.jpg`, NASA Blue Marble
-2048×1024 with its credit in `assets/globe/CREDIT.txt` and on screen; spots as
-dots in the map pin's colours, clustered; tap → `onMarkerTap`/`onClusterTap`; an
-empty box when hidden, `IgnorePointer` while leaving; a paint that throws falls
-back to the map) · `globe_controller.dart` (`GlobeController`: the camera, the
-spring morphs to and from the map, drag/flick/pinch, reduced motion as a fade,
-no ticker when idle or when Explore is inactive) · `globe_config.dart` (every
-globe threshold, and `enabled`) ·
+`globe_view.dart` (the Explore globe: `EarthSurface` under the map's pins and
+puck, drawn as pictures and clustered; the OSM credit on screen; tap →
+`onMarkerTap`/`onClusterTap`; an empty box when hidden, `IgnorePointer` while
+handing back; tiles that fail or a paint that throws hide it, and the map is
+underneath; counts its fingers and calls `fingersUp` after the last lift) ·
+`earth_surface.dart` (`EarthSurface`: the atlas on a curling mesh through
+`earthScreen`, the sea past the atlas window (decal over a sea pass whose
+colour rides in its vertices, `seaShade`, since vertex colours leave out the
+paint's; clamp on an axis the window spans); `debugPaintFailure` for the
+fallback check) ·
+`earth_pins.dart` (`EarthPin`, the eight pin looks, clusters and hit-testing on
+the surface; hidden pins left out by `topmostPins`, as on the map) · `widget_raster.dart` (draws a widget into a picture off screen,
+one a frame) · `globe_controller.dart` (`GlobeController`: one camera — a free
+centre, zoom and the map's bearing; what is drawn is a pure function of those
+and the layout; `takeOver`, `pinchTo`, `settle` by direction of motion,
+`enterAnimated`, `zoomStep`, `flyTo` (slerp), `handBack`/`hide`, its own
+drag/flick/pinch, with `fingersUp` settling a pinch whose fingers lifted
+together (Flutter never ends the drag after it); `onFloor` when it reaches
+zoom 4; reduced motion as a
+crossfade; no ticker when idle or when Explore is inactive) ·
+`globe_config.dart` (every globe threshold, and `enabled`) ·
 `hold_to_refresh.dart` (a pointer `Listener` around the frozen nav bar, at its call
 site: held still for `kLongPressTimeout` it ticks, and on release, after the bar's
 own tap, asks `TabRefresh` for the open tab; it never joins the gesture arena, so the
