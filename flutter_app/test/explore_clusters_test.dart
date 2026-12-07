@@ -101,6 +101,11 @@ void main() {
   MapController controllerOf(WidgetTester tester) =>
       tester.widget<FlutterMap>(find.byType(FlutterMap)).mapController!;
 
+  /// The cluster pair Explore draws, through its test getter.
+  ClusterPair? clustersOf(WidgetTester tester) =>
+      (tester.state(find.byType(ExplorePage)) as dynamic).clustersForTest
+          as ClusterPair?;
+
   /// The spot markers Explore hands the map, before the map culls the ones
   /// off screen. The "you are here" layer only exists once located.
   List<Marker> markersOf(WidgetTester tester) =>
@@ -297,6 +302,61 @@ void main() {
       expect(controllerOf(tester).camera.zoom, 18);
       expect(expectEachSpotOnce(tester, points), greaterThanOrEqualTo(10));
       expect(pins, findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a spot at the side of a phone is drawn even when its '
+        'bubble stands well past the edge', (tester) async {
+      // A pixel at level 10, in degrees of longitude.
+      const px = 360 / (256 * 1024);
+      // Spots 1 and 2 make the denser node, so at level 10 it gathers spot
+      // 3, 78 px to its west, into one bubble drawn at spot 1.
+      const points = [
+        ClusterPoint(1, 54.0, -2.0),
+        ClusterPoint(2, 54.0, -2.0 + 3 * px),
+        ClusterPoint(3, 54.0, -2.0 - 78 * px),
+      ];
+      rows = [
+        for (final p in points)
+          {
+            'id': p.id,
+            'latitude': p.lat,
+            'longitude': p.lon,
+            'place_name': 'Spot ${p.id}',
+            'rating': 4.0,
+            'num_ratings': 1,
+            'categories': [],
+          },
+      ];
+      final bubble = PlaceClusterIndex.build(points).nodesAt(10).single;
+      expect(bubble.count, 3);
+      expect(bubble.lon, -2.0);
+
+      tester.view.physicalSize = const Size(1236, 2745);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      await pumpExplore(tester);
+
+      // Zoom 10.95 is still level 10, where those 78 px are about 150 on
+      // screen. Spot 3 20 px inside the right edge leaves the bubble's
+      // point more than a quarter screen past it.
+      final map = controllerOf(tester);
+      map.move(LatLng(points[2].lat, points[2].lon), 10.95);
+      await settle(tester);
+      final width = map.camera.nonRotatedSize.width;
+      map.move(
+        map.camera.unprojectAtZoom(
+          map.camera.projectAtZoom(map.camera.center) -
+              Offset(width / 2 - 20, 0),
+        ),
+        10.95,
+      );
+      await settle(tester);
+      final seedX =
+          map.camera.latLngToScreenOffset(LatLng(bubble.lat, bubble.lon)).dx;
+      expect(seedX, greaterThan(width * 1.25));
+
+      expect(expectEachSpotOnce(tester, points), 1);
       expect(tester.takeException(), isNull);
     });
   });
@@ -1003,6 +1063,8 @@ void main() {
       );
       final took = await openBig(tester);
       final before = markersOf(tester);
+      final pair = clustersOf(tester);
+      expect(pair, isNotNull);
 
       await tester.tap(find.byTooltip('Save spot').first);
       await settle(tester);
@@ -1027,20 +1089,20 @@ void main() {
       expect(showsSaved(before), isFalse);
       expect(showsSaved(after), isTrue);
 
-      // Explore keeps its clusters private, so this watches for new ones
-      // landing instead. Ten thousand spots build on another isolate, in
-      // their own time: three times as long as the first build took, and
-      // more, is room for any. The markers are still the ones the save
-      // drew, so no clusters landed, and none were built.
+      // A build asked for would be on another isolate, in its own time:
+      // three times as long as the first took, and more, is room for it to
+      // land. The pair is still the one the page opened with, so none was
+      // asked for, and the markers are still the ones the save drew.
       await tester.runAsync(
         () => Future<void>.delayed(took * 3 + const Duration(seconds: 1)),
       );
       await settle(tester);
       expect(
-        identical(markersOf(tester), after),
+        identical(clustersOf(tester), pair),
         isTrue,
         reason: 'a save changes no cluster, so none were built again',
       );
+      expect(identical(markersOf(tester), after), isTrue);
       expect(tester.takeException(), isNull);
     });
   });

@@ -952,8 +952,17 @@ class _ExplorePageState extends State<ExplorePage>
   /// nothing changed. A big list builds on another isolate, and
   /// [_clustersReady] says when it lands. It and [_pinView] are all the
   /// marker layer listens to, so a pan rebuilds the markers, never the page.
-  late final ClusterBuilder _clusters =
-      ClusterBuilder(onReady: () => _clustersReady.value++);
+  /// The globe's pins are read in the page's build, so while it is up a
+  /// landing builds the page too, or the globe would keep the old filters.
+  late final ClusterBuilder _clusters = ClusterBuilder(onReady: () {
+    _clustersReady.value++;
+    if (_globeVisible && mounted) setState(() {});
+  });
+
+  /// The pair the map draws, so a test can see that no index was built
+  /// again.
+  @visibleForTesting
+  ClusterPair? get clustersForTest => _clusters.current;
   final ValueNotifier<int> _clustersReady = ValueNotifier(0);
 
   /// [_places] by id, for the index's ids. Built again only when the list
@@ -1439,8 +1448,16 @@ class _ExplorePageState extends State<ExplorePage>
     List<ClusterNode> nodesOf(PlaceClusterIndex index) {
       if (bounds == null) return index.nodesAt(view.level);
       // A margin so a marker just off-screen is ready before it scrolls in.
-      final latPad = (bounds.north - bounds.south) * 0.25;
-      final lonPad = (bounds.east - bounds.west) * 0.25;
+      // And at least a node's reach: it is drawn at its seed, and its spots
+      // lie within twice the radius of it at its level (each level above
+      // adds half as much again), so a seed that far past the edge can
+      // still hold a spot on screen. Worked out in degrees of longitude; a
+      // pixel spans fewer of latitude, so it covers north and south too.
+      final reach = 2 * kClusterRadius * 360 / (256 * (1 << view.level));
+      var latPad = (bounds.north - bounds.south) * 0.25;
+      var lonPad = (bounds.east - bounds.west) * 0.25;
+      if (latPad < reach) latPad = reach;
+      if (lonPad < reach) lonPad = reach;
       return index.query(
         view.level,
         south: bounds.south - latPad,

@@ -302,5 +302,16 @@ void main() {
       expect(source('lib/widgets/earth_pins.dart'),
           contains('topmostPins(drawn,'));
     });
+
+    test('clusters built on another isolate reach the surface too', () {
+      // The surface's pins are read in the page's build, which the marker
+      // layer's notifier never runs: a big list landing has to build the
+      // page while the surface is up, or it keeps the old filters.
+      final start = s.indexOf('ClusterBuilder(onReady:');
+      expect(start, isNonNegative);
+      final ready = s.substring(start, s.indexOf('});', start));
+      expect(ready, contains('_clustersReady.value++'));
+      expect(ready, contains('if (_globeVisible && mounted) setState('));
+    });
   });
 }
