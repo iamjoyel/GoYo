@@ -1,16 +1,16 @@
 /// The Explore globe's maths, kept apart from every widget.
 ///
-/// Four parts of the globe have to agree on where a place sits on the disc:
-/// the shader that samples the Earth texture, the painter that draws the spot
-/// dots over it, the tap handler that finds the dot under a finger, and the
-/// controller that turns a drag into a new centre. If any one of them carries
-/// its own copy of the rotation, the dots drift off their towns as the globe
-/// turns. So the rotation lives here once, as plain functions of plain values,
-/// and this file imports only dart:math, dart:typed_data and dart:ui: no
-/// widgets, no config, nothing that needs a binding, so every case is a fast
-/// unit test.
+/// Every part of the globe has to agree on where a place sits on the disc:
+/// the Earth surface (earth_projection.dart builds on this rotation), the
+/// pins drawn on it, the tap handler that finds the pin under a finger, and
+/// the controller that turns a drag into a new centre. If any one of them
+/// carried its own copy of the rotation, the pins would drift off their towns
+/// as the globe turns. So the rotation lives here once, as plain functions of
+/// plain values, and this file imports only dart:math, dart:typed_data and
+/// dart:ui: no widgets, no config, nothing that needs a binding, so every case
+/// is a fast unit test.
 ///
-/// Conventions, shared with `shaders/globe.frag`:
+/// Conventions:
 /// - world(lat φ, lon λ) = (cos φ sin λ, sin φ, cos φ cos λ): y through the
 ///   North Pole, z through (0°, 0°), x through (0°, 90°E).
 /// - view: x right, y up, z towards the viewer; the visible hemisphere is
@@ -89,8 +89,7 @@ class GlobeCamera {
 /// turned counter-clockwise, and a place's view coordinates turn clockwise:
 /// north goes clockwise on screen, as [GlobeCamera.roll] promises.
 ///
-/// The matrix is orthonormal, so its transpose is world → view; the shader
-/// gets it column-major (the painter copies it) and uses it as it stands.
+/// The matrix is orthonormal, so its transpose is world → view.
 Float64List viewToWorld(double latDeg, double lonDeg, double roll) {
   final sp = math.sin(latDeg * _deg), cp = math.cos(latDeg * _deg);
   final sl = math.sin(lonDeg * _deg), cl = math.cos(lonDeg * _deg);
@@ -369,27 +368,4 @@ List<GlobeCluster<T>> clusterMarkers<T>(
         members[i],
       ),
   ];
-}
-
-/// The cluster nearest [tap], if it is within [slop] logical px.
-///
-/// The slop is wider than a dot on purpose: a fingertip covers about 9 mm,
-/// and a miss on a globe this small reads as the globe ignoring you. A NaN tap
-/// fails the distance gate and finds nothing.
-GlobeCluster<T>? hitCluster<T>(
-  List<GlobeCluster<T>> clusters,
-  Offset tap, {
-  double slop = 24,
-}) {
-  final s2 = slop * slop;
-  GlobeCluster<T>? best;
-  var bestD2 = double.infinity;
-  for (final c in clusters) {
-    final dx = c.at.dx - tap.dx, dy = c.at.dy - tap.dy;
-    final d2 = dx * dx + dy * dy;
-    if (!(d2 <= s2) || !(d2 < bestD2)) continue;
-    best = c;
-    bestD2 = d2;
-  }
-  return best;
 }

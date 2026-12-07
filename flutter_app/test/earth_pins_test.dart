@@ -20,18 +20,14 @@ List<EarthPin> _pins() {
         id: i,
         lat: 20 + (rnd.nextDouble() - 0.5) * 60,
         lon: 10 + (rnd.nextDouble() - 0.5) * 80,
-        style: EarthPinStyle.values[i % 3],
+        saved: i % 3 == 1,
+        pending: i % 3 == 2 || i % 11 == 0,
         dimmed: i % 7 == 0,
       ),
     // Two pairs a hair apart, clear of the scatter: one cluster each once
     // merged, and nothing else in it.
     const EarthPin(id: 900, lat: -35, lon: 40),
-    const EarthPin(
-      id: 901,
-      lat: -35.01,
-      lon: 40.01,
-      style: EarthPinStyle.saved,
-    ),
+    const EarthPin(id: 901, lat: -35.01, lon: 40.01, saved: true),
     const EarthPin(id: 902, lat: 62, lon: -25),
     const EarthPin(id: 903, lat: 62.01, lon: -25),
   ];
@@ -183,26 +179,21 @@ void main() {
   });
 
   testWidgets('the painter draws pins, then badges, then you', (tester) async {
-    final art = await tester.runAsync(() async {
-      Future<ui.Image> solid(Color c, Size s) async {
-        final rec = ui.PictureRecorder();
-        Canvas(rec).drawRect(Offset.zero & s, Paint()..color = c);
-        return rec.endRecording().toImageSync(
-          s.width.toInt(),
-          s.height.toInt(),
-        );
-      }
-
-      return EarthPinArt(
-        pixelRatio: 1,
+    final art = await tester.runAsync(
+      () async => EarthPinArt(
         pins: {
-          for (final style in EarthPinStyle.values)
-            for (final dimmed in [false, true])
-              (style, dimmed): await solid(const Color(0xFF0000FF), kPinBox),
+          for (final saved in [false, true])
+            for (final pending in [false, true])
+              for (final dimmed in [false, true])
+                (saved: saved, pending: pending, dimmed: dimmed): _solid(
+                  const Color(0xFF0000FF),
+                  kPinBox,
+                ),
         },
-        puck: await solid(const Color(0xFFFF0000), kPuckBox),
-      );
-    });
+        puck: _solid(const Color(0xFFFF0000), kPuckBox),
+        pad: 0,
+      ),
+    );
     final cam = EarthCamera(
       lat: 0,
       lon: 0,
@@ -228,4 +219,71 @@ void main() {
     // Above you, inside the pin's box but outside yours: the pin.
     expect(px[at(150, 115) + 2], 255); // blue
   });
+
+  testWidgets('each pin is drawn with its own look\'s picture, with room '
+      'round it for the shadow', (tester) async {
+    const pad = 10.0;
+    final looks = [
+      for (final saved in [false, true])
+        for (final pending in [false, true])
+          for (final dimmed in [false, true])
+            (saved: saved, pending: pending, dimmed: dimmed),
+    ];
+    Color colourOf(EarthPinLook l) => Color.fromARGB(
+      255,
+      l.saved ? 200 : 20,
+      l.pending ? 200 : 20,
+      l.dimmed ? 200 : 20,
+    );
+    final art = await tester.runAsync(() async {
+      final size = Size(kPinBox.width + 2 * pad, kPinBox.height + 2 * pad);
+      return EarthPinArt(
+        pins: {for (final l in looks) l: _solid(colourOf(l), size)},
+        pad: pad,
+      );
+    });
+    final cam = EarthCamera(
+      lat: 0,
+      lon: 0,
+      zoom: 3.5,
+      size: const Size(300, 300),
+    );
+    for (final l in looks) {
+      final pin = EarthPin(
+        id: 1,
+        lat: 0,
+        lon: 0,
+        saved: l.saved,
+        pending: l.pending,
+        dimmed: l.dimmed,
+      );
+      expect(pin.look, l);
+      final layout = layoutPins(cam, [pin]);
+      final rec = ui.PictureRecorder();
+      paintPins(Canvas(rec), layout, art!, badge: (_) => null);
+      final image = rec.endRecording().toImageSync(300, 300);
+      final px = await tester.runAsync(() async {
+        final d = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        return d!.buffer.asUint8List();
+      });
+      int at(int x, int y) => (y * 300 + x) * 4;
+      final c = colourOf(l);
+      // Inside the box, and in the room round it (left of it by 5 px).
+      for (final (x, y) in [(150, 120), (150 - 23 - 5, 150 - 30)]) {
+        expect(
+          [px![at(x, y)], px[at(x, y) + 1], px[at(x, y) + 2]],
+          [(c.r * 255).round(), (c.g * 255).round(), (c.b * 255).round()],
+          reason: '$l at ($x, $y)',
+        );
+      }
+      // Past the room: nothing.
+      expect(px![at(150 - 23 - 12, 150 - 30) + 3], 0);
+    }
+  });
+}
+
+ui.Image _solid(Color c, Size s) {
+  final rec = ui.PictureRecorder();
+  Canvas(rec).drawRect(Offset.zero & s, Paint()..color = c);
+  return rec.endRecording().toImageSync(s.width.toInt(), s.height.toInt());
 }

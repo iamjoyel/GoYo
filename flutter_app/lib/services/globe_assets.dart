@@ -1,162 +1,176 @@
 import 'dart:async';
-import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 
+import '../widgets/earth_pins.dart';
 import '../widgets/globe_config.dart';
+import 'earth_projection.dart';
+import 'earth_tiles.dart';
 import 'telemetry_service.dart';
-
-/// Where the globe's shader and Earth texture come from. A seam so tests can
-/// make the load fail or stall; the app uses [BundledGlobeAssets].
-abstract class GlobeAssetSource {
-  Future<ui.FragmentProgram> program();
-  Future<ui.Image> texture();
-}
-
-/// The shader impellerc compiled at build time and the bundled NASA texture.
-/// Both ship inside the app, so the globe never needs a connection.
-class BundledGlobeAssets implements GlobeAssetSource {
-  const BundledGlobeAssets();
-
-  @override
-  Future<ui.FragmentProgram> program() =>
-      ui.FragmentProgram.fromAsset(GlobeConfig.shaderAsset);
-
-  @override
-  Future<ui.Image> texture() async {
-    final data = await rootBundle.load(GlobeConfig.textureAsset);
-    // Decoded by the engine off the UI thread; the codec is only a wrapper
-    // around the one frame and is let go at once.
-    final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
-    try {
-      return (await codec.getNextFrame()).image;
-    } finally {
-      codec.dispose();
-    }
-  }
-}
 
 enum GlobeAssetState { idle, loading, ready, failed }
 
-/// The globe's shader and texture: loaded only when the globe is about to be
-/// wanted, freed when it is not, and given up on for good the first time they
-/// fail.
+/// What the Earth surface below the map's floor draws with: the tile
+/// picture (earth_tiles.dart) and the pictures of the pins. Warmed as the map
+/// nears its floor, let go once it is well above it, and given up on for good
+/// the first time drawing with them fails.
 ///
-/// The texture is 8 MB once decoded, so it is not held for the life of the
-/// app: Explore warms it as the map nears its floor and releases it once the
-/// map is well above it again. The program is a few KB and stays.
+/// The picture is the map's own OpenStreetMap tiles, through the map's disk
+/// cache: at the floor the surface asks for exactly the tiles the map is
+/// showing, so they are on disk already. Tiles that can't be had are drawn
+/// as sea, so no connection is never a failure here (recurring bug 2): the
+/// globe shows what it has, and fills in as tiles land.
 ///
-/// A failure is sticky for this object's life (a session, since Explore is
-/// never disposed). A shader that would not compile, or a texture that would
-/// not decode, will not do better on the next pinch, and retrying would make
-/// every pinch at the floor wait out the timeout again. The map simply stays
-/// the map, which is exactly what it was before the globe existed.
+/// A failure is a fault in the drawing itself (a paint that threw). It is
+/// sticky for this object's life, a session, since Explore is never
+/// disposed: the map simply stays the map, as it was before the globe.
 class GlobeAssets extends ChangeNotifier {
   GlobeAssets({
-    GlobeAssetSource source = const BundledGlobeAssets(),
+    EarthTileSource? source,
+    EarthTiles? tiles,
     void Function(String detail)? onFailure,
     Duration timeout = GlobeConfig.loadTimeout,
-  })  : _source = source,
-        _onFailure = onFailure ?? _report,
-        _timeout = timeout;
+  }) : _source = source ?? const OsmTileSource(),
+       _onFailure = onFailure ?? _report,
+       _timeout = timeout,
+       tiles = tiles ?? EarthTiles(source: source) {
+    this.tiles.addListener(_onTiles);
+  }
 
-  final GlobeAssetSource _source;
+  final EarthTileSource _source;
   final void Function(String detail) _onFailure;
   final Duration _timeout;
+
+  /// The tile picture. Owned: released and disposed with this.
+  final EarthTiles tiles;
 
   static void _report(String detail) =>
       TelemetryService.instance.recordAnomaly('GlobeUnavailable', detail);
 
   GlobeAssetState _state = GlobeAssetState.idle;
-  ui.FragmentProgram? _program;
-  ui.Image? _texture;
-  Future<bool>? _loading;
+  EarthPinArt? _art;
+  Completer<bool>? _waiting;
+  Timer? _timer;
+  bool _worldFetched = false;
+  bool _worldFetching = false;
 
-  /// Bumped by every release, failure and dispose, so a load that was already
-  /// in flight can tell that nobody wants its result any more.
+  /// Bumped by every release, failure and dispose, so work already under way
+  /// can tell that nobody wants its result any more.
   int _generation = 0;
   bool _disposed = false;
 
   GlobeAssetState get state => _state;
-  bool get ready =>
-      _state == GlobeAssetState.ready && _program != null && _texture != null;
+  bool get ready => _state == GlobeAssetState.ready && tiles.atlas != null;
   bool get failed => _state == GlobeAssetState.failed;
-  ui.FragmentProgram? get program => _program;
-  ui.Image? get texture => _texture;
 
-  /// Load both if needed. Callers that arrive while a load is running share
-  /// it. True once ready; false on failure, timeout, or a release mid-load.
-  Future<bool> warm() {
-    if (_disposed || failed) return Future.value(false);
-    if (ready) return Future.value(true);
-    return _loading ??= _load();
+  /// The pins' pictures, drawn by the globe view from Explore's own widgets.
+  /// Let go with the tile picture; one handed over after a failure or a
+  /// dispose is let go at once.
+  EarthPinArt? get art => _art;
+  set art(EarthPinArt? value) {
+    if (identical(value, _art)) return;
+    _art?.dispose();
+    if (failed || _disposed) {
+      value?.dispose();
+      _art = null;
+      return;
+    }
+    _art = value;
+    notifyListeners();
   }
 
-  Future<bool> _load() async {
-    final generation = _generation;
+  /// Asks for the picture of [floor], the map's view at its floor, and
+  /// answers true once there is a picture to draw. Called again as the map
+  /// moves, it asks for the new view; callers that arrive while the first
+  /// picture is coming share its answer. False on failure, or if released
+  /// or disposed first.
+  ///
+  /// Tiles that are slow are not waited for past the timeout: the picture is
+  /// then drawn with what has landed, sea for the rest, and filled in as the
+  /// others arrive.
+  Future<bool> warm(EarthCamera floor) {
+    if (_disposed || failed) return Future.value(false);
+    final window = cameraWindow(floor);
+    if (window != null) {
+      tiles.want(
+        window,
+        focus: worldPixel(floor.lat, floor.lon, window.z, nearLon: floor.lon),
+      );
+    }
+    if (ready) return Future.value(true);
     _set(GlobeAssetState.loading);
-    final work = _fetch();
+    _onTiles();
+    if (ready) return Future.value(true);
+    final waiting = _waiting ??= Completer<bool>();
+    _timer ??= Timer(_timeout, () {
+      _timer = null;
+      if (_state == GlobeAssetState.loading) tiles.composeNow();
+    });
+    return waiting.future;
+  }
+
+  void _onTiles() {
+    if (_state != GlobeAssetState.loading || tiles.atlas == null) return;
+    _timer?.cancel();
+    _timer = null;
+    _set(GlobeAssetState.ready);
+    _answer(true);
+    unawaited(_fetchWorld());
+  }
+
+  /// The whole world at zoom 2, into the disk cache, one tile at a time and
+  /// after the floor's own: the picture the globe shows at its smallest,
+  /// there when the pinch gets that far. Once a session, unless it fails.
+  Future<void> _fetchWorld() async {
+    if (_worldFetched || _worldFetching) return;
+    _worldFetching = true;
+    final generation = _generation;
+    var ok = true;
     try {
-      final (program, texture) = await work.timeout(_timeout);
-      _program ??= program;
-      if (generation != _generation) {
-        // Released (or disposed) while loading: what came back is unwanted.
-        texture.dispose();
-        return false;
+      for (var x = 0; x < 4 && generation == _generation; x++) {
+        for (var y = 0; y < 4 && generation == _generation; y++) {
+          try {
+            (await _source.tile(2, x, y)).dispose();
+          } catch (_) {
+            ok = false;
+          }
+        }
       }
-      _texture = texture;
-      _set(GlobeAssetState.ready);
-      return true;
-    } on TimeoutException {
-      // The load carries on regardless; whatever it finally brings back is
-      // 8 MB nobody will draw, so it is freed on arrival.
-      unawaited(work.then((r) => r.$2.dispose(), onError: (Object _) {}));
-      if (generation == _generation) {
-        _failWith('timed out after ${_timeout.inMilliseconds} ms');
-      }
-      return false;
-    } catch (e) {
-      if (generation == _generation) {
-        // The message, not runtimeType: release builds are obfuscated, but a
-        // message's text is a string literal and survives. First line only,
-        // capped, as recordError does.
-        final line = e.toString().split('\n').first;
-        _failWith('load: ${line.length > 200 ? line.substring(0, 200) : line}');
-      }
-      return false;
     } finally {
-      if (generation == _generation) _loading = null;
+      _worldFetching = false;
+      if (ok && generation == _generation) _worldFetched = true;
     }
   }
 
-  Future<(ui.FragmentProgram, ui.Image)> _fetch() async {
-    final program = _program ?? await _source.program();
-    final texture = await _source.texture();
-    return (program, texture);
+  void _answer(bool value) {
+    final waiting = _waiting;
+    _waiting = null;
+    if (waiting != null && !waiting.isCompleted) waiting.complete(value);
   }
 
-  /// Free the texture; keep the program. Back to idle unless failed.
+  /// Lets go of the picture and the pins' pictures. Back to idle unless
+  /// failed.
   void release() {
-    _generation++;
-    _loading = null;
-    _texture?.dispose();
-    _texture = null;
+    _letGo();
     if (!failed) _set(GlobeAssetState.idle);
   }
 
-  /// Something outside the load went wrong with these assets (a paint threw).
-  /// Reported once, like a load failure.
-  void fail(String detail) {
-    if (failed || _disposed) return;
-    _failWith(detail);
+  void _letGo() {
+    _generation++;
+    _timer?.cancel();
+    _timer = null;
+    _answer(false);
+    tiles.release();
+    final art = _art;
+    _art = null;
+    art?.dispose();
   }
 
-  void _failWith(String detail) {
-    _generation++;
-    _loading = null;
-    _texture?.dispose();
-    _texture = null;
+  /// Drawing with these went wrong (a paint threw). Reported once; nothing
+  /// is drawn with them again this session.
+  void fail(String detail) {
+    if (failed || _disposed) return;
+    _letGo();
     _set(GlobeAssetState.failed);
     _onFailure(detail);
   }
@@ -169,10 +183,10 @@ class GlobeAssets extends ChangeNotifier {
 
   @override
   void dispose() {
+    _letGo();
     _disposed = true;
-    _generation++;
-    _texture?.dispose();
-    _texture = null;
+    tiles.removeListener(_onTiles);
+    tiles.dispose();
     super.dispose();
   }
 }

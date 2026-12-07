@@ -27,6 +27,7 @@ import 'services/location_access.dart';
 import 'services/plurals.dart';
 import 'services/tile_cache.dart';
 import 'services/earth_tiles.dart' show kOsmTileUrl, kMapUserAgentPackage;
+import 'services/earth_projection.dart' show EarthCamera;
 import 'services/foreground_poller.dart';
 import 'services/tab_refresh.dart';
 import 'services/visit_photos.dart';
@@ -36,6 +37,7 @@ import 'widgets/under_sheet.dart';
 import 'services/globe_assets.dart';
 import 'services/globe_handover.dart';
 import 'widgets/globe_config.dart';
+import 'widgets/earth_pins.dart' show EarthPin;
 import 'widgets/globe_controller.dart';
 import 'widgets/globe_view.dart';
 import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
@@ -366,8 +368,8 @@ class _ExplorePageState extends State<ExplorePage>
   /// to do it, until the OS froze the process (QA A-09).
   late final ForegroundPoller _refresh;
 
-  /// The globe past the map's floor (widgets/globe_view.dart). Its texture
-  /// is loaded as the map nears the floor and freed once it is well above.
+  /// The globe past the map's floor (widgets/globe_view.dart). Its tiles
+  /// are loaded as the map nears the floor and freed once it is well above.
   final GlobeAssets _globeAssets = GlobeAssets();
   late final GlobeController _globe;
   final PinchPastFloor _pinch = PinchPastFloor();
@@ -645,8 +647,8 @@ class _ExplorePageState extends State<ExplorePage>
     super.didUpdateWidget(oldWidget);
     _refresh.active = widget.active;
     _globe.active = widget.active;
-    // Off screen with the globe away: its texture is 8 MB nobody can see.
-    if (!widget.active && !_globe.visible) _releaseGlobeTexture();
+    // Off screen with the globe away: its pictures are memory nobody sees.
+    if (!widget.active && !_globe.visible) _releaseGlobeAssets();
   }
 
   /// Re-syncs the mirror from the store and redraws the pins and cards. This
@@ -899,7 +901,7 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   /// Every camera change the map makes, by gesture or by code. Two jobs for
-  /// the globe: load its texture as the map nears its floor and free it well
+  /// the globe: load its tiles as the map nears its floor and free them well
   /// above, and bring the map back when code moves the map while the globe
   /// is up. Search, area search, a Home deep link, Share Place, my location,
   /// fit-all and a cluster tap all move it that way, so this one seam covers
@@ -908,11 +910,12 @@ class _ExplorePageState extends State<ExplorePage>
     if (!GlobeConfig.enabled) return;
     final zoom = e.camera.zoom;
     if (zoom <= GlobeConfig.warmBelowZoom) {
-      if (_globeAssets.state == GlobeAssetState.idle) {
-        unawaited(_globeAssets.warm());
-      }
+      // Asked again as the map moves, so the floor's own tiles are the ones
+      // waiting when the pinch gets there. Not while the globe is up: it
+      // asks for the tiles under it itself.
+      if (!_globe.visible) unawaited(_globeAssets.warm(_floorCamera()));
     } else if (zoom > GlobeConfig.releaseAboveZoom && !_globe.visible) {
-      _releaseGlobeTexture();
+      _releaseGlobeAssets();
     }
     // flutter_map 8 reports fitCamera as a mapController move too.
     if (e is MapEventWithMove &&
@@ -925,7 +928,19 @@ class _ExplorePageState extends State<ExplorePage>
     }
   }
 
-  void _releaseGlobeTexture() {
+  /// The map's view at its floor: the picture the Earth surface starts from.
+  EarthCamera _floorCamera() {
+    final c = _mapController.camera;
+    return EarthCamera(
+      lat: c.center.latitude,
+      lon: c.center.longitude,
+      zoom: GlobeConfig.floorZoom,
+      bearing: c.rotation,
+      size: c.nonRotatedSize,
+    );
+  }
+
+  void _releaseGlobeAssets() {
     final state = _globeAssets.state;
     if (state == GlobeAssetState.ready || state == GlobeAssetState.loading) {
       _globeAssets.release();
@@ -948,11 +963,11 @@ class _ExplorePageState extends State<ExplorePage>
       _globeVisible = visible;
     });
     // Back on a map far below the floor (a search, a deep link) or off
-    // screen: the texture goes now rather than at the next map move.
+    // screen: the tiles go now rather than at the next map move.
     if (gone &&
         (!widget.active ||
             _mapController.camera.zoom > GlobeConfig.releaseAboveZoom)) {
-      _releaseGlobeTexture();
+      _releaseGlobeAssets();
     }
   }
 
@@ -972,7 +987,7 @@ class _ExplorePageState extends State<ExplorePage>
       // Normally loaded long ago, as the map passed zoom 5 on its way down.
       // If not, the pinch catches up on the first move after it lands; a
       // failure leaves the map exactly as it was.
-      unawaited(_globeAssets.warm());
+      unawaited(_globeAssets.warm(_floorCamera()));
       return;
     }
     if (_globe.phase == GlobePhase.hidden) {
@@ -1000,7 +1015,11 @@ class _ExplorePageState extends State<ExplorePage>
   /// The − button at the map's floor: the same morph as the pinch, played by
   /// itself. Nothing happens if the globe can't load, as before it existed.
   Future<void> _enterGlobeByButton() async {
-    if (!await _globeAssets.warm() || !mounted || _globe.visible) return;
+    if (!await _globeAssets.warm(_floorCamera()) ||
+        !mounted ||
+        _globe.visible) {
+      return;
+    }
     final camera = _mapController.camera;
     _globe.enterAnimated(
       lat: camera.center.latitude,
@@ -1041,19 +1060,16 @@ class _ExplorePageState extends State<ExplorePage>
     }
   }
 
-  /// The spots for the globe: every mappable one, coloured as its map pin.
-  List<GlobeMarker> _globeMarkers() => [
+  /// The spots for the globe: every mappable one, looking as its map pin.
+  List<EarthPin> _globePins() => [
         for (final p in _places)
           if (p.hasValidLocation)
-            GlobeMarker(
+            EarthPin(
               id: p.id,
               lat: p.latitude,
               lon: p.longitude,
-              kind: p.isPending
-                  ? GlobeMarkerKind.pending
-                  : _savedPlaceIds.contains(p.id)
-                      ? GlobeMarkerKind.saved
-                      : GlobeMarkerKind.plain,
+              saved: _savedPlaceIds.contains(p.id),
+              pending: p.isPending,
               dimmed: !_matchesFilters(p),
             ),
       ];
@@ -2114,8 +2130,24 @@ class _ExplorePageState extends State<ExplorePage>
             child: GlobeView(
               controller: _globe,
               assets: _globeAssets,
-              markers: _globeVisible ? _globeMarkers() : const [],
+              pins: _globeVisible ? _globePins() : const [],
               here: _myLocation,
+              // The map's own pin and puck, drawn once into pictures. At the
+              // floor no pin shows a photo (_photoPinMinZoom), so none here.
+              pinPicture: (look) => _MapPin(
+                saved: look.saved,
+                pending: look.pending,
+                dimmed: look.dimmed,
+              ),
+              puck: _myLocation == null
+                  ? null
+                  : _MyLocationPuck(imageUrl: _profileImageUrl),
+              puckImage: _profileImageUrl.isEmpty
+                  ? null
+                  : NetworkImage(_profileImageUrl),
+              onCreditTap: () => launchUrl(
+                Uri.parse('https://www.openstreetmap.org/copyright'),
+              ),
               onMarkerTap: (id) {
                 final place = _places.where((p) => p.id == id).firstOrNull;
                 if (place != null) _showPlaceSheet(place);

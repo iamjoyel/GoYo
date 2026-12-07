@@ -530,6 +530,48 @@ void main() {
       expect(floorCentreLimits(const Size(5000, 5000)), isNull);
     });
   });
+
+  group('the anchor (Task 11)', () {
+    test('the centre lands on the anchor, and the whole picture moves with it',
+        () {
+      const size = Size(412, 915);
+      const anchor = Offset(206, 380);
+      for (final zoom in [4.0, 3.5, 2.4]) {
+        final plain = EarthCamera(
+          lat: 30,
+          lon: 20,
+          zoom: zoom,
+          bearing: 25,
+          size: size,
+        );
+        final moved = EarthCamera(
+          lat: 30,
+          lon: 20,
+          zoom: zoom,
+          bearing: 25,
+          size: size,
+          anchor: anchor,
+        );
+        expect(moved.centre, anchor);
+        expect(earthScreen(30, 20, moved), anchor);
+        final shift = anchor - plain.centre;
+        for (final (lat, lon) in [(35.0, 28.0), (10.0, 0.0), (55.0, 40.0)]) {
+          final a = earthScreen(lat, lon, plain), b = earthScreen(lat, lon, moved);
+          expect(a == null, b == null);
+          if (a == null) continue;
+          expect((b! - (a + shift)).distance, lessThan(1e-9));
+          final back = placeAt(b, moved)!;
+          expect(back.lat, closeTo(lat, 1e-6));
+          expect(back.lon, closeTo(lon, 1e-6));
+        }
+      }
+    });
+
+    test('with no anchor the centre is the viewport\'s middle', () {
+      final cam = EarthCamera(lat: 0, lon: 0, zoom: 4, size: const Size(300, 500));
+      expect(cam.centre, const Offset(150, 250));
+    });
+  });
 }
 
 /// The orientation of a small cell of the surface at angular distance [rho]

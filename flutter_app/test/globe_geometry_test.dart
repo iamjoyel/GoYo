@@ -341,26 +341,6 @@ void main() {
       expect(watch.elapsedMilliseconds, lessThan(5000));
     });
   });
-
-  group('hitCluster', () {
-    final clusters = [
-      GlobeCluster<int>(const Offset(100, 100), [1]),
-      GlobeCluster<int>(const Offset(130, 100), [2, 3]),
-    ];
-
-    test('returns the nearest cluster within the slop', () {
-      expect(hitCluster(clusters, const Offset(112, 100))!.members, [1]);
-      expect(hitCluster(clusters, const Offset(118, 100))!.members, [2, 3]);
-      expect(hitCluster(clusters, const Offset(150, 110))!.members, [2, 3]);
-    });
-
-    test('returns null outside the slop', () {
-      expect(hitCluster(clusters, const Offset(100, 125)), isNull);
-      expect(hitCluster(clusters, const Offset(100, 125), slop: 26), isNotNull);
-      expect(hitCluster(clusters, const Offset(double.nan, 100)), isNull);
-      expect(hitCluster(<GlobeCluster<int>>[], const Offset(1, 1)), isNull);
-    });
-  });
 }
 
 class _Pin {

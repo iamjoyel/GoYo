@@ -96,6 +96,16 @@ void main() {
         'across the antimeridian',
         EarthCamera(lat: 10, lon: 179, zoom: 3.8, size: _phone),
       ),
+      (
+        'a globe bigger than the screen, anchored high',
+        EarthCamera(
+          lat: 0,
+          lon: 0,
+          zoom: 2.99,
+          size: const Size(300, 300),
+          anchor: const Offset(150, 100),
+        ),
+      ),
     ]) {
       test('$name: every point of the surface on screen is covered', () {
         final mesh = buildEarthMesh(cam, _windowOf(cam))!;
@@ -271,7 +281,7 @@ void main() {
         EarthSurface(
           tiles: tiles,
           repaint: repaint,
-          view: () => (lat: cam.lat, lon: cam.lon, zoom: cam.zoom, bearing: 0),
+          camera: (size) => cam,
           onFailed: failures.add,
         ),
       );

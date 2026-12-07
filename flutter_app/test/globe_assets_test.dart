@@ -3,215 +3,324 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart';
+import 'package:flutter_app/services/earth_projection.dart';
+import 'package:flutter_app/services/earth_tiles.dart';
 import 'package:flutter_app/services/globe_assets.dart';
-import 'package:flutter_app/widgets/globe_config.dart';
+import 'package:flutter_app/widgets/earth_pins.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// A source that counts its calls and can fail or stall on demand. The
-/// program is the real one: flutter_tester compiles `shaders:` entries, and a
-/// FragmentProgram cannot be faked (it is a `base` class).
-class _Source implements GlobeAssetSource {
-  _Source({this.fail = false, this.stall});
-
-  final bool fail;
-  final Completer<void>? stall;
-  int programCalls = 0;
-  int textureCalls = 0;
-  final List<ui.Image> handedOut = [];
+/// Tiles that load when the test says, solid or failing, counted.
+class _Source implements EarthTileSource {
+  final calls = <String>[];
+  final _pending = <String, Completer<ui.Image>>{};
+  final made = <ui.Image>[];
+  int worldInFlight = 0, mostWorldInFlight = 0;
 
   @override
-  Future<ui.FragmentProgram> program() async {
-    programCalls++;
-    if (fail) throw StateError('shader would not compile');
-    return ui.FragmentProgram.fromAsset(GlobeConfig.shaderAsset);
+  Future<ui.Image> tile(int z, int x, int y) {
+    final k = '$z/$x/$y';
+    calls.add(k);
+    if (z == 2) {
+      worldInFlight++;
+      if (worldInFlight > mostWorldInFlight) mostWorldInFlight = worldInFlight;
+    }
+    final c = Completer<ui.Image>();
+    _pending[k] = c;
+    return c.future.whenComplete(() {
+      if (z == 2) worldInFlight--;
+    });
   }
 
-  @override
-  Future<ui.Image> texture() async {
-    textureCalls++;
-    if (stall != null) await stall!.future;
-    final recorder = ui.PictureRecorder();
-    Canvas(recorder).drawRect(
-        const Rect.fromLTWH(0, 0, 2, 1), Paint()..color = const Color(0xFF0B1F2A));
-    final image = await recorder.endRecording().toImage(2, 1);
-    handedOut.add(image);
-    return image;
+  List<String> get pending => _pending.keys.toList();
+
+  /// Lands every tile asked for so far, solid or failing.
+  void landAll({bool fail = false, bool Function(String key)? only}) {
+    for (final k in pending) {
+      if (only != null && !only(k)) continue;
+      final c = _pending.remove(k)!;
+      if (fail) {
+        c.completeError(Exception('offline'));
+        continue;
+      }
+      final rec = ui.PictureRecorder();
+      ui.Canvas(rec).drawRect(
+        const ui.Rect.fromLTWH(0, 0, 256, 256),
+        ui.Paint()..color = const Color(0xFF336699),
+      );
+      final image = rec.endRecording().toImageSync(256, 256);
+      made.add(image);
+      c.complete(image);
+    }
   }
 }
 
-void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+Future<void> _settle() async {
+  for (var i = 0; i < 8; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
 
-  group('GlobeAssets', () {
-    test('warm loads the program and the texture once, and is ready', () async {
+/// Lands tiles as they are asked for, until none are waiting.
+Future<void> _land(
+  _Source source, {
+  bool fail = false,
+  bool Function(String key)? only,
+}) async {
+  for (var i = 0; i < 200; i++) {
+    await _settle();
+    if (!source.pending.any((k) => only == null || only(k))) return;
+    source.landAll(fail: fail, only: only);
+  }
+}
+
+EarthCamera _floor({double lat = 50, double lon = 0}) => EarthCamera(
+  lat: lat,
+  lon: lon,
+  zoom: kEarthBandTop,
+  size: const Size(400, 800),
+);
+
+GlobeAssets _assets(
+  _Source source, {
+  List<String>? reports,
+  Duration timeout = const Duration(seconds: 30),
+}) => GlobeAssets(
+  source: source,
+  tiles: EarthTiles(
+    source: source,
+    retries: 1,
+    retryDelay: const Duration(seconds: 30),
+    composeInterval: const Duration(seconds: 30),
+  ),
+  onFailure: reports?.add ?? (_) {},
+  timeout: timeout,
+);
+
+EarthPinArt _art() {
+  final rec = ui.PictureRecorder();
+  ui.Canvas(rec).drawRect(
+    const ui.Rect.fromLTWH(0, 0, 4, 4),
+    ui.Paint()..color = const Color(0xFFFFFFFF),
+  );
+  return EarthPinArt(
+    pins: {
+      (saved: false, pending: false, dimmed: false): rec
+          .endRecording()
+          .toImageSync(4, 4),
+    },
+  );
+}
+
+void main() {
+  testWidgets('warm asks for the floor\'s window and is ready with a picture', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
       final source = _Source();
-      final assets = GlobeAssets(source: source, onFailure: (_) {});
+      final assets = _assets(source);
       var notified = 0;
       assets.addListener(() => notified++);
 
-      final results = await Future.wait([assets.warm(), assets.warm()]);
+      final a = assets.warm(_floor());
+      final b = assets.warm(_floor());
+      expect(assets.state, GlobeAssetState.loading);
+      expect(assets.ready, isFalse);
+      expect(assets.tiles.wanted, cameraWindow(_floor()));
+      await _land(source);
 
-      expect(results, [true, true]);
+      expect(await a, isTrue);
+      expect(await b, isTrue);
       expect(assets.state, GlobeAssetState.ready);
       expect(assets.ready, isTrue);
-      expect(assets.program, isNotNull);
-      expect(assets.texture, isNotNull);
-      expect(source.programCalls, 1, reason: 'two callers, one load');
-      expect(source.textureCalls, 1);
+      expect(assets.tiles.readyFor(cameraWindow(_floor())!), isTrue);
       expect(notified, greaterThan(0));
-      expect(await assets.warm(), isTrue);
-      expect(source.textureCalls, 1, reason: 'already ready: no reload');
+      assets.dispose();
     });
+  });
 
-    test('a failure is sticky, reported once, and never retried', () async {
-      final source = _Source(fail: true);
-      final reports = <String>[];
-      final assets = GlobeAssets(source: source, onFailure: reports.add);
-
-      expect(await assets.warm(), isFalse);
-      expect(assets.state, GlobeAssetState.failed);
-      expect(assets.failed, isTrue);
-      expect(reports, hasLength(1));
-      // The message, which survives obfuscation; a runtimeType would not.
-      expect(reports.single, contains('shader would not compile'));
-
-      expect(await assets.warm(), isFalse);
-      expect(source.programCalls, 1, reason: 'the session does not retry');
-      expect(reports, hasLength(1));
-    });
-
-    test('a load slower than the timeout fails, and its late texture is freed',
-        () async {
-      final stall = Completer<void>();
-      final source = _Source(stall: stall);
-      final reports = <String>[];
-      final assets = GlobeAssets(
-          source: source,
-          onFailure: reports.add,
-          timeout: const Duration(milliseconds: 50));
-
-      expect(await assets.warm(), isFalse);
-      expect(assets.failed, isTrue);
-      expect(reports.single, contains('timed out'));
-
-      stall.complete();
-      await pumpEventQueue();
-      expect(source.handedOut, hasLength(1));
-      expect(source.handedOut.single.debugDisposed, isTrue,
-          reason: '8 MB arriving after the verdict must not be kept');
-      expect(assets.texture, isNull);
-    });
-
-    test('release frees the texture, keeps the program, and can warm again',
-        () async {
+  testWidgets('as the map moves, its new window is asked for', (tester) async {
+    await tester.runAsync(() async {
       final source = _Source();
-      final assets = GlobeAssets(source: source, onFailure: (_) {});
-      await assets.warm();
-      final first = assets.texture!;
-
-      assets.release();
-
-      expect(first.debugDisposed, isTrue);
-      expect(assets.texture, isNull);
-      expect(assets.program, isNotNull);
-      expect(assets.state, GlobeAssetState.idle);
-
-      expect(await assets.warm(), isTrue);
-      expect(source.programCalls, 1, reason: 'the program is cheap and kept');
-      expect(source.textureCalls, 2);
+      final assets = _assets(source);
+      unawaited(assets.warm(_floor()));
+      await _land(source);
+      final moved = _floor(lat: -33, lon: 151);
+      expect(await assets.warm(moved), isTrue, reason: 'still has a picture');
+      expect(assets.tiles.wanted, cameraWindow(moved));
+      assets.dispose();
     });
+  });
 
-    test('a release during a load drops what the load brings back', () async {
-      final stall = Completer<void>();
-      final source = _Source(stall: stall);
-      final assets = GlobeAssets(source: source, onFailure: (_) {});
-
-      final pending = assets.warm();
-      await pumpEventQueue();
-      assets.release();
-      stall.complete();
-
-      expect(await pending, isFalse);
-      expect(assets.texture, isNull);
-      expect(source.handedOut.single.debugDisposed, isTrue);
-      expect(assets.state, GlobeAssetState.idle);
-    });
-
-    test('release after a failure stays failed', () async {
-      final assets = GlobeAssets(source: _Source(fail: true), onFailure: (_) {});
-      await assets.warm();
-      assets.release();
-      expect(assets.state, GlobeAssetState.failed);
-    });
-
-    test('fail() frees the texture and reports once', () async {
+  testWidgets('offline, it is ready with a sea picture once every tile has '
+      'been tried', (tester) async {
+    await tester.runAsync(() async {
+      final source = _Source();
       final reports = <String>[];
-      final assets = GlobeAssets(source: _Source(), onFailure: reports.add);
-      await assets.warm();
-      final texture = assets.texture!;
+      final assets = _assets(source, reports: reports);
+      final warming = assets.warm(_floor());
+      await _land(source, fail: true);
+      expect(await warming, isTrue);
+      expect(assets.ready, isTrue);
+      expect(assets.failed, isFalse, reason: 'no connection is not a fault');
+      expect(reports, isEmpty);
+      assets.dispose();
+    });
+  });
+
+  testWidgets('tiles slower than the timeout: it draws what it has', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final source = _Source();
+      final reports = <String>[];
+      final assets = _assets(
+        source,
+        reports: reports,
+        timeout: const Duration(milliseconds: 40),
+      );
+      final warming = assets.warm(_floor());
+      expect(await warming, isTrue);
+      expect(assets.ready, isTrue);
+      expect(assets.tiles.atlas, isNotNull);
+      expect(assets.failed, isFalse);
+      expect(reports, isEmpty);
+      assets.dispose();
+    });
+  });
+
+  testWidgets('once ready, the whole world at zoom 2 is fetched once, one '
+      'tile at a time', (tester) async {
+    await tester.runAsync(() async {
+      final source = _Source();
+      final assets = _assets(source);
+      unawaited(assets.warm(_floor()));
+      await _settle();
+      expect(source.calls.where((k) => k.startsWith('2/')), isEmpty,
+          reason: 'the floor\'s own tiles come first');
+      await _land(source);
+      final world = source.calls.where((k) => k.startsWith('2/')).toSet();
+      expect(world, {
+        for (var x = 0; x < 4; x++)
+          for (var y = 0; y < 4; y++) '2/$x/$y',
+      });
+      expect(source.mostWorldInFlight, 1);
+      // Into the cache, not held: every picture handed out was let go.
+      final worldImages = source.made.skip(source.made.length - 16);
+      expect(worldImages.every((i) => i.debugDisposed), isTrue);
+
+      assets.release();
+      unawaited(assets.warm(_floor()));
+      await _land(source);
+      expect(
+        source.calls.where((k) => k.startsWith('2/')).length,
+        16,
+        reason: 'fetched once',
+      );
+      assets.dispose();
+    });
+  });
+
+  testWidgets('release lets the picture and the pin art go, and can warm '
+      'again', (tester) async {
+    await tester.runAsync(() async {
+      final source = _Source();
+      final assets = _assets(source);
+      unawaited(assets.warm(_floor()));
+      await _land(source);
+      final picture = assets.tiles.atlas!.image;
+      final art = _art();
+      assets.art = art;
+      expect(assets.art, same(art));
+
+      assets.release();
+
+      expect(picture.debugDisposed, isTrue);
+      expect(art.pins.values.single.debugDisposed, isTrue);
+      expect(assets.art, isNull);
+      expect(assets.tiles.atlas, isNull);
+      expect(assets.state, GlobeAssetState.idle);
+      expect(assets.ready, isFalse);
+
+      final again = assets.warm(_floor());
+      await _land(source);
+      expect(await again, isTrue);
+      assets.dispose();
+    });
+  });
+
+  testWidgets('a release during a load answers false', (tester) async {
+    await tester.runAsync(() async {
+      final source = _Source();
+      final assets = _assets(source);
+      final warming = assets.warm(_floor());
+      await _settle();
+      assets.release();
+      source.landAll();
+      await _settle();
+      expect(await warming, isFalse);
+      expect(assets.state, GlobeAssetState.idle);
+      expect(assets.tiles.atlas, isNull);
+      expect(source.made.every((i) => i.debugDisposed), isTrue);
+      assets.dispose();
+    });
+  });
+
+  testWidgets('fail() is final, reported once, and lets everything go', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final source = _Source();
+      final reports = <String>[];
+      final assets = _assets(source, reports: reports);
+      unawaited(assets.warm(_floor()));
+      await _land(source);
+      final picture = assets.tiles.atlas!.image;
+      final art = _art();
+      assets.art = art;
 
       assets.fail('paint threw');
       assets.fail('paint threw again');
 
       expect(assets.failed, isTrue);
-      expect(texture.debugDisposed, isTrue);
       expect(reports, ['paint threw']);
-    });
-
-    test('dispose frees the texture', () async {
-      final assets = GlobeAssets(source: _Source(), onFailure: (_) {});
-      await assets.warm();
-      final texture = assets.texture!;
+      expect(picture.debugDisposed, isTrue);
+      expect(art.pins.values.single.debugDisposed, isTrue);
+      expect(await assets.warm(_floor()), isFalse);
+      expect(assets.tiles.wanted, isNull, reason: 'nothing more is fetched');
+      assets.release();
+      expect(assets.state, GlobeAssetState.failed);
+      // Art drawn after the failure is not kept either.
+      final late = _art();
+      assets.art = late;
+      expect(assets.art, isNull);
+      expect(late.pins.values.single.debugDisposed, isTrue);
       assets.dispose();
-      expect(texture.debugDisposed, isTrue);
     });
   });
 
-  group('the bundled assets', () {
-    test('the real shader and texture load', () async {
-      const source = BundledGlobeAssets();
-      final program = await source.program();
-      final texture = await source.texture();
-      expect(program.fragmentShader(), isNotNull);
-      expect((texture.width, texture.height), (2048, 1024));
-      texture.dispose();
-    });
-
-    test('the shader declares no matrix uniform', () {
-      // Impeller's GLES backend cannot bind a mat2 or mat3 uniform: on the
-      // first draw it aborts the whole app ("Invalid member size binding:
-      // 36"), past any try/catch. flutter_tester's renderer binds them fine,
-      // so no widget test can see it; it took the emulator to.
-      final source = File(GlobeConfig.shaderAsset).readAsStringSync();
-      expect(RegExp(r'uniform\s+mat[234]').hasMatch(source), isFalse);
-    });
-
-    test('the texture stays 2048x1024 and small', () {
-      // 4096x2048 would be 32 MB on the GPU and ~1.3 MB of APK; the owner
-      // chose 2048 (2026-12-06). This stops a bigger one slipping in.
-      final file = File(GlobeConfig.textureAsset);
-      final bytes = file.readAsBytesSync();
-      expect(bytes.length, lessThan(600 * 1024));
-      expect(_jpegSize(bytes), (2048, 1024));
+  testWidgets('dispose lets everything go', (tester) async {
+    await tester.runAsync(() async {
+      final source = _Source();
+      final assets = _assets(source);
+      final warming = assets.warm(_floor());
+      await _land(source);
+      await warming;
+      final picture = assets.tiles.atlas!.image;
+      final art = _art();
+      assets.art = art;
+      assets.dispose();
+      expect(picture.debugDisposed, isTrue);
+      expect(art.pins.values.single.debugDisposed, isTrue);
     });
   });
-}
 
-/// Width and height from a JPEG's start-of-frame segment.
-(int, int)? _jpegSize(List<int> b) {
-  var i = 2; // past SOI
-  while (i + 9 < b.length) {
-    if (b[i] != 0xFF) return null;
-    final marker = b[i + 1];
-    final length = (b[i + 2] << 8) | b[i + 3];
-    final isSof = marker >= 0xC0 && marker <= 0xCF &&
-        marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
-    if (isSof) {
-      final height = (b[i + 5] << 8) | b[i + 6];
-      final width = (b[i + 7] << 8) | b[i + 8];
-      return (width, height);
-    }
-    i += 2 + length;
-  }
-  return null;
+  test('no globe texture or shader ships any more', () {
+    // The surface is drawn from the map's own tiles (decision 1); the
+    // satellite texture and the shader that sampled it are gone for good.
+    expect(Directory('assets/globe').existsSync(), isFalse);
+    expect(File('shaders/globe.frag').existsSync(), isFalse);
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(pubspec, isNot(contains('assets/globe/')));
+    expect(pubspec, isNot(contains('globe.frag')));
+  });
 }

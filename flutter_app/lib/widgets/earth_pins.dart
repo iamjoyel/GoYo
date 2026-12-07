@@ -23,8 +23,9 @@ import '../app_theme.dart';
 import '../services/earth_projection.dart';
 import '../services/globe_geometry.dart' show clusterMarkers;
 
-/// How a pin is coloured: the map pin's meanings.
-enum EarthPinStyle { plain, saved, pending }
+/// What a map pin looks like: the three things Explore's `_MapPin` is
+/// drawn from at the floor, where no pin shows a photo.
+typedef EarthPinLook = ({bool saved, bool pending, bool dimmed});
 
 /// One GoYo spot.
 @immutable
@@ -33,16 +34,24 @@ class EarthPin {
     required this.id,
     required this.lat,
     required this.lon,
-    this.style = EarthPinStyle.plain,
+    this.saved = false,
+    this.pending = false,
     this.dimmed = false,
   });
 
   final int id;
   final double lat, lon;
-  final EarthPinStyle style;
+
+  /// In the traveller's saved places: the bookmark head.
+  final bool saved;
+
+  /// Awaiting review: the brass pin. A saved one keeps its bookmark.
+  final bool pending;
 
   /// Filtered out by the search or a category, as the map pin dims.
   final bool dimmed;
+
+  EarthPinLook get look => (saved: saved, pending: pending, dimmed: dimmed);
 }
 
 /// Explore's pin `Marker`: 46 × 54, the place at its bottom middle.
@@ -135,11 +144,11 @@ Rect _box(Offset at) => Rect.fromLTWH(
 );
 
 int _rank(EarthPin p) =>
-    switch (p.style) {
-      EarthPinStyle.saved => 2,
-      EarthPinStyle.pending => 1,
-      EarthPinStyle.plain => 0,
-    } -
+    (p.saved
+        ? 2
+        : p.pending
+        ? 1
+        : 0) -
     (p.dimmed ? 3 : 0);
 
 /// Beyond this from the centre a place may lie in a tuck while the surface
@@ -233,18 +242,23 @@ PinLayout layoutPins(
   return PinLayout(drawn, clusters, merge, you);
 }
 
+/// Room round each picture for what the widget draws outside its box: the
+/// pin's and the puck's drop shadows, which the map draws unclipped.
+const double kPinArtPad = 10;
+
 /// The pictures the pins are drawn with: Explore's own pin and puck widgets,
-/// drawn once at the screen's [pixelRatio].
+/// drawn once at the screen's pixel ratio.
 class EarthPinArt {
-  EarthPinArt({required this.pixelRatio, required this.pins, this.puck});
+  EarthPinArt({required this.pins, this.puck, this.pad = kPinArtPad});
 
-  final double pixelRatio;
+  /// [kPinBox] and [pad] all round it, one per look.
+  final Map<EarthPinLook, ui.Image> pins;
 
-  /// [kPinBox]-sized, one per style, dimmed or not.
-  final Map<(EarthPinStyle, bool), ui.Image> pins;
-
-  /// [kPuckBox]-sized.
+  /// [kPuckBox] and [pad] all round it.
   final ui.Image? puck;
+
+  /// Logical px round each box.
+  final double pad;
 
   void dispose() {
     for (final image in pins.values) {
@@ -264,12 +278,12 @@ void paintPins(
 }) {
   final paint = Paint()..filterQuality = FilterQuality.medium;
   for (final p in layout.drawn) {
-    final image = art.pins[(p.pin.style, p.pin.dimmed)];
+    final image = art.pins[p.pin.look];
     if (image == null) continue;
     canvas.drawImageRect(
       image,
       Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-      _box(p.at),
+      _box(p.at).inflate(art.pad),
       paint,
     );
   }
@@ -315,7 +329,7 @@ void paintPins(
         center: you,
         width: kPuckBox.width,
         height: kPuckBox.height,
-      ),
+      ).inflate(art.pad),
       paint,
     );
   }

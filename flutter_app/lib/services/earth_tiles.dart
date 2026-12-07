@@ -345,14 +345,14 @@ void debugSetEarthAtlas(EarthTiles tiles, EarthAtlas atlas) {
 ///
 /// The picture on screen ([atlas]) stays until a new one is put together; a
 /// new one is put together once every tile has been tried, or, while tiles
-/// are still on their way, at most every [composeAfter] as they land.
+/// are still on their way, at most every [composeInterval] as they land.
 class EarthTiles extends ChangeNotifier {
   EarthTiles({
     EarthTileSource? source,
     this.concurrency = 4,
     this.retries = 2,
     this.retryDelay = const Duration(seconds: 2),
-    this.composeAfter = const Duration(milliseconds: 150),
+    this.composeInterval = const Duration(milliseconds: 150),
     this.failureMemory = const Duration(seconds: 30),
   }) : _source = source ?? const OsmTileSource();
 
@@ -367,7 +367,7 @@ class EarthTiles extends ChangeNotifier {
 
   /// How long tiles may land before the picture is put together with the
   /// ones that have, and how often after that.
-  final Duration composeAfter;
+  final Duration composeInterval;
 
   /// How long a tile given up on stays given up on: a window wanted after
   /// that tries it again.
@@ -461,6 +461,18 @@ class EarthTiles extends ChangeNotifier {
 
   void _changed() => notifyListeners();
 
+  /// Puts the picture together now from the tiles that have landed, with the
+  /// old picture and the sea under the rest, rather than wait for more: for
+  /// a caller that can't wait. Tiles still on their way are drawn in as they
+  /// land.
+  void composeNow() {
+    final w = _wanted;
+    if (w == null || _disposed) return;
+    _composeTimer?.cancel();
+    _composeTimer = null;
+    _compose(w, complete: _wantedKeys.every(_settled));
+  }
+
   bool _settled(_Key k) {
     if (_landed.containsKey(k) || _failed.containsKey(k)) return true;
     final a = _atlas;
@@ -543,8 +555,17 @@ class EarthTiles extends ChangeNotifier {
       if (_landed.isNotEmpty || !readyFor(w)) _compose(w, complete: true);
       return;
     }
-    if (_landed.isEmpty) return;
-    _composeTimer ??= Timer(composeAfter, () {
+    if (_landed.isEmpty) {
+      // Nothing new to draw. But once every tile has had its first try, a
+      // picture now, sea where they failed, beats none: offline, the globe
+      // would otherwise wait out every retry before it could show at all.
+      if (_atlas?.window != w &&
+          _wantedKeys.every((k) => _settled(k) || _attempts.containsKey(k))) {
+        _compose(w, complete: false);
+      }
+      return;
+    }
+    _composeTimer ??= Timer(composeInterval, () {
       _composeTimer = null;
       final now = _wanted;
       if (now == null || _disposed || _landed.isEmpty) return;

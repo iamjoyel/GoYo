@@ -126,9 +126,6 @@ flutter:
     # Category illustrations, extracted from the 2026-09 chip mockups. The
     # 2.0x/ and 3.0x/ variants are picked up automatically by density.
     - assets/categories/
-    # The Explore globe's Earth texture, bundled so the globe renders offline
-    # and never waits on the network; source and credit in CREDIT.txt.
-    - assets/globe/
     # The photo safety model and its licence (services/photo_safety.dart).
     - assets/models/
     # Inter, bundled rather than fetched. google_fonts matches these by their
@@ -137,10 +134,6 @@ flutter:
     # fetching is switched off in main.dart, so a missing weight would be a
     # visible fallback rather than a silent network call.
     - google_fonts/
-
-  # The Explore globe's surface, compiled by impellerc at build time.
-  shaders:
-    - shaders/globe.frag
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

@@ -182,7 +182,13 @@ void main() {
           key: surfaceKey,
           child: EarthSurface(
             tiles: tiles,
-            view: () => (lat: lat, lon: lon, zoom: 4, bearing: bearing),
+            camera: (size) => EarthCamera(
+              lat: lat,
+              lon: lon,
+              zoom: 4,
+              bearing: bearing,
+              size: size,
+            ),
           ),
         ),
       );

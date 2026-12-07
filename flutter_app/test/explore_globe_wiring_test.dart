@@ -78,6 +78,22 @@ void main() {
       expect(args, contains('onClusterTap: _flyToCluster'));
     });
 
+    test('its pins and you are pictures of the map\'s own widgets', () {
+      final globe = s.substring(s.indexOf('GlobeView('));
+      final args = globe.substring(0, globe.indexOf('restBottom:'));
+      expect(args, contains('pinPicture: (look) => _MapPin('));
+      expect(args, contains('_MyLocationPuck(imageUrl: _profileImageUrl)'));
+      expect(args, contains('puckImage:'));
+      expect(args, contains('pins: _globeVisible ? _globePins()'));
+    });
+
+    test('it credits OpenStreetMap and opens the same page the map does', () {
+      final globe = s.substring(s.indexOf('GlobeView('));
+      final args = globe.substring(0, globe.indexOf('restBottom:'));
+      expect(args, contains('onCreditTap:'));
+      expect(args, contains("'https://www.openstreetmap.org/copyright'"));
+    });
+
     test('the status bar turns light while the globe covers the map', () {
       final region = s.substring(s.indexOf('AnnotatedRegion<'));
       expect(region.substring(0, 200), contains('_globeCovers'));
@@ -90,10 +106,21 @@ void main() {
           contains('_globe.active = widget.active'));
     });
 
-    test('dispose frees the controller and the texture', () {
+    test('dispose frees the controller and the tiles', () {
       final d = body('void dispose()');
       expect(d, contains('_globe.dispose()'));
       expect(d, contains('_globeAssets.dispose()'));
+    });
+
+    test('near the floor the map\'s own view is warmed, not while the '
+        'globe is up', () {
+      final e = body('void _onMapEvent(');
+      expect(e, contains('if (!_globe.visible) unawaited(_globeAssets.warm('
+          '_floorCamera()));'));
+      final f = body('EarthCamera _floorCamera(');
+      expect(f, contains('zoom: GlobeConfig.floorZoom'));
+      expect(f, contains('bearing: c.rotation'));
+      expect(f, contains('size: c.nonRotatedSize'));
     });
 
     test('the switch in GlobeConfig gates every way in', () {

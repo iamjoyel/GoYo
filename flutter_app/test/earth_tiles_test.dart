@@ -293,7 +293,7 @@ void main() {
         final tiles = EarthTiles(
           source: src,
           retries: 0,
-          composeAfter: const Duration(seconds: 30),
+          composeInterval: const Duration(seconds: 30),
         );
         final first = windowFor(0, const Rect.fromLTRB(0, 0, 1, 1))!;
         tiles.want(first);
@@ -326,7 +326,7 @@ void main() {
         final tiles = EarthTiles(
           source: src,
           retries: 0,
-          composeAfter: const Duration(milliseconds: 5),
+          composeInterval: const Duration(milliseconds: 5),
         );
         tiles.want(windowFor(0, const Rect.fromLTRB(0, 0, 1, 1))!);
         await _settle();
@@ -411,6 +411,75 @@ void main() {
           tiles.atlas?.window,
           isNot(windowFor(0, const Rect.fromLTRB(0, 0, 1, 1))),
         );
+        tiles.dispose();
+      });
+    });
+
+    testWidgets('offline, a sea picture comes once every tile has been tried', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final src = _FakeTiles();
+        final tiles = EarthTiles(
+          source: src,
+          retries: 1,
+          retryDelay: const Duration(milliseconds: 5),
+          composeInterval: const Duration(seconds: 30),
+        );
+        final w = windowFor(1, const Rect.fromLTRB(0, 0, 1, 1))!; // 2×2
+        tiles.want(w);
+        await _settle();
+        for (final k in src.pendingKeys) {
+          final [z, x, y] = k.split('/').map(int.parse).toList();
+          src.land(z, x, y); // fails
+        }
+        await _settle();
+        // Not waiting out the retries: the globe can show, all sea.
+        final atlas = tiles.atlas!;
+        expect(atlas.window, w);
+        expect(atlas.complete, isFalse);
+        expect(await _pixel(atlas.image, 100, 100), kOsmSea);
+        // The retries go on, and what they bring is drawn in.
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await _settle();
+        for (final k in src.pendingKeys) {
+          final [z, x, y] = k.split('/').map(int.parse).toList();
+          src.land(z, x, y, colour: const Color(0xFF00FF00));
+        }
+        await _settle();
+        expect(tiles.readyFor(w), isTrue);
+        expect(
+          await _pixel(tiles.atlas!.image, 100, 100),
+          const Color(0xFF00FF00),
+        );
+        tiles.dispose();
+      });
+    });
+
+    testWidgets('composeNow draws what has landed, sea for the rest', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final src = _FakeTiles();
+        final tiles = EarthTiles(
+          source: src,
+          retries: 0,
+          composeInterval: const Duration(seconds: 30),
+        );
+        tiles.composeNow(); // nothing wanted: nothing to draw
+        expect(tiles.atlas, isNull);
+        final w = windowFor(1, const Rect.fromLTRB(0, 0, 1, 1))!;
+        tiles.want(w);
+        await _settle();
+        src.land(1, 0, 0, colour: const Color(0xFFFF0000));
+        await _settle();
+        expect(tiles.atlas, isNull, reason: 'the partial picture waits');
+        tiles.composeNow();
+        final atlas = tiles.atlas!;
+        expect(atlas.window, w);
+        expect(atlas.complete, isFalse);
+        expect(await _pixel(atlas.image, 100, 100), const Color(0xFFFF0000));
+        expect(await _pixel(atlas.image, 300, 300), kOsmSea);
         tiles.dispose();
       });
     });

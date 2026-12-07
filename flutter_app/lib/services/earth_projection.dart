@@ -72,7 +72,8 @@ class EarthCamera {
     required this.zoom,
     this.bearing = 0,
     required this.size,
-  });
+    Offset? anchor,
+  }) : centre = anchor ?? size.center(Offset.zero);
 
   /// Degrees: the place at the viewport centre.
   final double lat;
@@ -86,10 +87,14 @@ class EarthCamera {
   /// Degrees, flutter_map's `rotation`: north turned clockwise on screen.
   final double bearing;
 
-  /// The viewport, unrotated; the centre place lands at its middle.
+  /// The viewport, unrotated.
   final Size size;
 
-  Offset get centre => size.center(Offset.zero);
+  /// Where the centre place lands: the viewport's middle unless an anchor is
+  /// given. It must be the middle wherever the flat map could be on screen
+  /// (zoom 3 and up), since flutter_map always centres there; the whole-Earth
+  /// globe may sit elsewhere, in the band the search bar and the list leave.
+  final Offset centre;
 
   /// Whether every number here can be drawn with. A NaN zoom, or one so big
   /// that 2^zoom overflows, would poison every position it touches.
@@ -97,6 +102,7 @@ class EarthCamera {
       lat.isFinite &&
       lon.isFinite &&
       bearing.isFinite &&
+      centre.isFinite &&
       perRad.isFinite &&
       perRad > 0 &&
       size.width.isFinite &&

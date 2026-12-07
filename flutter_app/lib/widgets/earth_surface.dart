@@ -25,9 +25,6 @@ import '../app_theme.dart';
 import '../services/earth_projection.dart';
 import '../services/earth_tiles.dart';
 
-/// Where the surface is looked at from; the viewport size comes from layout.
-typedef EarthView = ({double lat, double lon, double zoom, double bearing});
-
 /// "Deep dark": the brand's abyss taken most of the way to black, so the
 /// globe's ocean still reads against it.
 final Color kEarthBackdrop = Color.lerp(GoYo.abyss, Colors.black, 0.55)!;
@@ -151,7 +148,14 @@ const double _reachPad = 1.06;
 /// them is space.
 double meshReach(EarthCamera cam) {
   if (!cam.isFinite) return 0;
-  final halfDiag = (cam.size.bottomRight(Offset.zero) - cam.centre).distance;
+  // The corner farthest from the centre, which need not be mid-screen.
+  final c = cam.centre, s = cam.size;
+  final halfDiag = [
+    Offset.zero,
+    s.topRight(Offset.zero),
+    s.bottomLeft(Offset.zero),
+    s.bottomRight(Offset.zero),
+  ].map((p) => (p - c).distance).reduce(math.max);
   if (!(cam.t < 1)) {
     if (halfDiag >= cam.radius) return math.pi / 2;
     return math.min(math.pi / 2, math.asin(halfDiag / cam.radius) * _reachPad);
@@ -394,8 +398,9 @@ double _smooth(double x) {
   return x * x * (3 - 2 * x);
 }
 
-/// The Earth surface as a widget: [view] read at paint time, repainted when
-/// [repaint] or the tile picture changes.
+/// The Earth surface as a widget: [camera] asked for at paint time, with the
+/// size the surface was laid out at, and repainted when [repaint] or the tile
+/// picture changes.
 ///
 /// A paint that throws draws nothing and reports through [onFailed] once,
 /// after the frame, so Explore can hand back to the map.
@@ -403,13 +408,13 @@ class EarthSurface extends StatefulWidget {
   const EarthSurface({
     super.key,
     required this.tiles,
-    required this.view,
+    required this.camera,
     this.repaint,
     this.onFailed,
   });
 
   final EarthTiles tiles;
-  final EarthView Function() view;
+  final EarthCamera Function(Size size) camera;
   final Listenable? repaint;
   final void Function(String detail)? onFailed;
 
@@ -441,7 +446,7 @@ class _EarthSurfaceState extends State<EarthSurface> {
         size: Size.infinite,
         painter: _EarthPainter(
           tiles: widget.tiles,
-          view: widget.view,
+          camera: widget.camera,
           repaint: widget.repaint,
           onFailed: _paintFailed,
         ),
@@ -453,7 +458,7 @@ class _EarthSurfaceState extends State<EarthSurface> {
 class _EarthPainter extends CustomPainter {
   _EarthPainter({
     required this.tiles,
-    required this.view,
+    required this.camera,
     required Listenable? repaint,
     required this.onFailed,
   }) : super(
@@ -461,20 +466,13 @@ class _EarthPainter extends CustomPainter {
        );
 
   final EarthTiles tiles;
-  final EarthView Function() view;
+  final EarthCamera Function(Size size) camera;
   final void Function(String detail) onFailed;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final v = view();
-    final cam = EarthCamera(
-      lat: v.lat,
-      lon: v.lon,
-      zoom: v.zoom,
-      bearing: v.bearing,
-      size: size,
-    );
     try {
+      final cam = camera(size);
       assert(() {
         final failure = EarthSurface.debugPaintFailure;
         if (failure != null && tiles.atlas != null) throw failure;

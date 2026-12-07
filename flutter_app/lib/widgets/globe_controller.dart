@@ -186,8 +186,8 @@ class GlobeController extends ChangeNotifier {
     _stopAll();
     final la = clampLat(lat);
     final lo = wrapLon(lon);
-    // Capped so the first frame's numbers stay sane over a pole; at that
-    // size the texture is a blur under a nearly transparent globe anyway.
+    // Capped so the first frame's numbers stay sane over a pole, where the
+    // globe is nearly transparent anyway.
     _from = GlobeCamera(
       lat: la,
       lon: lo,
@@ -469,8 +469,8 @@ class GlobeController extends ChangeNotifier {
         roll: lerpDouble(from.roll, to.roll, u)!,
       );
       // Holds for the first fifth, so the turn towards the target is seen,
-      // then fades out by four fifths, before the blur of the texture at
-      // map scale could be.
+      // then fades out by four fifths, before the tiles stretched past the
+      // floor's zoom could be.
       _alpha = _fromAlpha * (1 - ((u - 0.2) / 0.6).clamp(0.0, 1.0));
     } else if (_kind == _Morph.settle) {
       // Only the disc and the twist: the size and the view are the
