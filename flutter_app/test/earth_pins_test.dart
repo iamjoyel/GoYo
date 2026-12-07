@@ -67,6 +67,27 @@ void main() {
     expect(order, listed);
   });
 
+  test('a pin all but hidden under a same-looking one above is left out, '
+      'as the map leaves it out', () {
+    // A heap on one spot, as the UK is at the floor: each pin under the top
+    // one still drew its shadow, and hundreds of them made a dark smear.
+    final heap = [
+      for (var i = 0; i < 50; i++)
+        EarthPin(id: 1000 + i, lat: 20 + i * 1e-4, lon: 10, saved: i == 7),
+    ];
+    for (final zoom in [4.0, 3.5, 3.0]) {
+      final layout = layoutPins(_cam(zoom), heap);
+      // The plain one on top, and the saved one, which looks different.
+      expect([for (final p in layout.drawn) p.pin.id], [1007, 1049],
+          reason: 'zoom $zoom');
+    }
+    // Merged, a cluster's members stand on one point: its lead on top, and
+    // one plain pin under it, not 48.
+    final merged = layoutPins(_cam(2.5), heap);
+    expect(merged.drawn, hasLength(2));
+    expect(merged.drawn.last.pin.id, 1007);
+  });
+
   test('pins beyond the horizon or off screen are not drawn', () {
     final cam = _cam(2.5);
     final far = const EarthPin(id: 1, lat: -20, lon: -170); // the far side

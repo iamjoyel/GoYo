@@ -37,6 +37,7 @@ import 'widgets/under_sheet.dart';
 import 'services/globe_assets.dart';
 import 'services/globe_handover.dart';
 import 'services/map_tile_watch.dart';
+import 'services/pin_overlap.dart';
 import 'widgets/globe_config.dart';
 import 'widgets/earth_pins.dart' show EarthPin;
 import 'widgets/globe_controller.dart';
@@ -193,43 +194,6 @@ int compareSearchOrder(PlaceModel a, PlaceModel b, SearchRanks? ranks) {
   final byRating = b.rating.compareTo(a.rating);
   if (byRating != 0) return byRating;
   return b.numRatings.compareTo(a.numRatings);
-}
-
-/// How close two pins' points may be, in logical pixels, before the one
-/// underneath is left undrawn. A pin's head is 38 across.
-const double kPinOverlap = 10;
-
-/// [pins] without those all but hidden under another that looks the same.
-///
-/// Zoomed out, hundreds of spots land on one point of the map. Each was still
-/// drawn in full, shadow and all, under the only one that can be seen or
-/// tapped, and that is what made the map and the list over it stutter. Later
-/// pins are drawn on top, so they are the ones kept. [look] is whatever tells
-/// two pins apart: a saved spot is never dropped for a plain one above it.
-List<T> topmostPins<T>(
-  List<T> pins, {
-  required Offset Function(T pin) at,
-  required Object Function(T pin) look,
-}) {
-  final kept = <(int, int, Object), List<Offset>>{};
-  final result = <T>[];
-  for (final pin in pins.reversed) {
-    final point = at(pin), kind = look(pin);
-    final cx = (point.dx / kPinOverlap).floor();
-    final cy = (point.dy / kPinOverlap).floor();
-    var covered = false;
-    for (var x = cx - 1; x <= cx + 1 && !covered; x++) {
-      for (var y = cy - 1; y <= cy + 1 && !covered; y++) {
-        covered = kept[(x, y, kind)]
-                ?.any((other) => (other - point).distance < kPinOverlap) ??
-            false;
-      }
-    }
-    if (covered) continue;
-    (kept[(cx, cy, kind)] ??= []).add(point);
-    result.add(pin);
-  }
-  return result.reversed.toList();
 }
 
 /// Whether the map has moved far enough from [drawn], the view its pins were
@@ -943,7 +907,11 @@ class _ExplorePageState extends State<ExplorePage>
   void _onCameraChanged(MapCamera camera) {
     final bounds = camera.visibleBounds;
     final drawn = _pinView.value;
-    final zoomed = (camera.zoom - drawn.zoom).abs() > 0.2;
+    // At the floor they are chosen at the floor exactly: the Earth surface
+    // chooses its own there by the same rule, and the two must be the same
+    // pins when it takes over from the map.
+    final zoomed = (camera.zoom - drawn.zoom).abs() > 0.2 ||
+        (camera.zoom <= GlobeConfig.floorZoom && camera.zoom != drawn.zoom);
     if (!zoomed && !pinsNeedRefresh(drawn.bounds, bounds)) return;
     _pinView.value = (bounds: bounds, zoom: camera.zoom);
   }

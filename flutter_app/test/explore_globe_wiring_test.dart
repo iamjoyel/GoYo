@@ -267,5 +267,15 @@ void main() {
       expect(c, contains('_flights'));
       expect(c, contains('_flyGlobeTo('));
     });
+
+    test('at the floor the map chooses its pins at the floor, as the '
+        'surface does', () {
+      final c = body('void _onCameraChanged(');
+      expect(c, contains('GlobeConfig.floorZoom'));
+      // Both leave out hidden pins by the one rule.
+      expect(s, contains("import 'services/pin_overlap.dart';"));
+      expect(source('lib/widgets/earth_pins.dart'),
+          contains('topmostPins(drawn,'));
+    });
   });
 }

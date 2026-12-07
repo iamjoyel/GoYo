@@ -22,6 +22,7 @@ import 'package:flutter/material.dart';
 import '../app_theme.dart';
 import '../services/earth_projection.dart';
 import '../services/globe_geometry.dart' show clusterMarkers;
+import '../services/pin_overlap.dart';
 
 /// What a map pin looks like: the three things Explore's `_MapPin` is
 /// drawn from at the floor, where no pin shows a photo.
@@ -239,7 +240,11 @@ PinLayout layoutPins(
   }
 
   final you = here == null ? null : onSurface(here.lat, here.lon);
-  return PinLayout(drawn, clusters, merge, you);
+  // The map leaves out a pin all but hidden under a same-looking one above
+  // it; so does the surface, by the same rule, or the pins under the UK
+  // would stack their shadows into a smear the map never shows.
+  final shown = topmostPins(drawn, at: (p) => p.at, look: (p) => p.pin.look);
+  return PinLayout(shown, clusters, merge, you);
 }
 
 /// Room round each picture for what the widget draws outside its box: the
