@@ -1454,6 +1454,10 @@ class _ExplorePageState extends State<ExplorePage>
     TapPosition tapPosition,
     LatLng point,
   ) async {
+    // Two fingers that close a little past the floor and hold still never
+    // win the map's pinch, so its long press fires under the Earth surface:
+    // not a press on anything the traveller can see.
+    if (_pinch.engaged || _globe.phase != GlobePhase.hidden) return;
     _showSnack('Fetching location details…');
 
     String placeName = "Unknown Location";

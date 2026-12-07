@@ -268,6 +268,17 @@ void main() {
       expect(c, contains('_flyGlobeTo('));
     });
 
+    test('a pinch held past the floor is not a long press on the map', () {
+      // Fingers that close a little and hold still never win the map's
+      // pinch, so its long press fired under the surface: a toast, and the
+      // place under the fingers sent off to be named.
+      final b = body('Future<void> _handleMapLongPress(');
+      final guard = b.indexOf('_pinch.engaged');
+      expect(guard, isNonNegative);
+      expect(b, contains('_globe.phase != GlobePhase.hidden'));
+      expect(b.indexOf('_showSnack('), greaterThan(guard));
+    });
+
     test('at the floor the map chooses its pins at the floor, as the '
         'surface does', () {
       final c = body('void _onCameraChanged(');
