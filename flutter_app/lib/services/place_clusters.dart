@@ -26,6 +26,8 @@
 /// (id, lat, lon) only, so every case is a fast unit test.
 library;
 
+import 'dart:async';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 /// The lowest level: Explore's `minZoom`, which is `GlobeConfig.floorZoom`
@@ -401,4 +403,149 @@ class PlaceClusterIndex {
     }
     return out;
   }
+}
+
+/// Explore's two indexes for one set of filters. [match] holds the places
+/// that pass the filters, drawn bright; [rest] the places a filter hides,
+/// drawn faded underneath, so a filter dims the map rather than emptying
+/// it. With nothing hidden there is no [rest] to draw.
+class ClusterPair {
+  const ClusterPair(this.match, this.rest);
+  final PlaceClusterIndex match;
+  final PlaceClusterIndex? rest;
+}
+
+/// Keeps Explore's [ClusterPair] in step with its lists without costing a
+/// frame.
+///
+/// Explore calls [update] from `build()`, with a key made of everything
+/// that changes the lists: the place list itself, the search, and the
+/// category, rating and cost filters. Most builds change none of them, so
+/// an unchanged key costs one `==` and nothing more.
+///
+/// A 10k-place build takes a tenth of a second or more in the test VM (the
+/// timings test prints it): far too long for one frame. So a
+/// big list builds on another isolate while the map keeps showing the
+/// clusters it has, and [onReady] says when the new ones are in.
+class ClusterBuilder {
+  ClusterBuilder({required this.onReady, this.offThreadAbove = 2000});
+
+  /// Called when a pair built on another isolate lands in [current], so the
+  /// page can draw again. Never for a pair built during [update], which the
+  /// `build()` that called it already draws, and never after [dispose].
+  final void Function() onReady;
+
+  /// The most points, match and rest together, that build during [update],
+  /// in time for the frame that asked. Past it, the build goes to another
+  /// isolate.
+  final int offThreadAbove;
+
+  /// The pair the map draws: the newest that has landed, or null before the
+  /// first.
+  ClusterPair? get current => _current;
+  ClusterPair? _current;
+
+  /// The key of the last update that built. It is the last one asked for,
+  /// not the last one landed, so repeating the key of a build still in
+  /// flight starts nothing. [_noKey] until the first, so a first key of
+  /// null still builds.
+  Object? _key = _noKey;
+  static const Object _noKey = Object();
+
+  /// Bumped by every build and by [dispose]. A result that comes back to a
+  /// different number has been overtaken, and is dropped.
+  int _generation = 0;
+  bool _disposed = false;
+
+  /// Builds running on other isolates, and what [idle] hands out while
+  /// there are any.
+  int _running = 0;
+  Completer<void>? _idle;
+
+  /// Completes once no build is running on another isolate: at once when
+  /// none is. A dropped result is waited for too, so a test can see that it
+  /// stayed dropped; a page that wants the clusters listens to [onReady]
+  /// instead.
+  Future<void> get idle => _idle?.future ?? Future<void>.value();
+
+  /// Rebuilds only when [key] differs (==) from the last one; [split] runs
+  /// only then, and gives the match and rest lists.
+  void update(
+    Object? key,
+    (List<ClusterPoint>, List<ClusterPoint>) Function() split,
+  ) {
+    if (_disposed || key == _key) return;
+    final (match, rest) = split();
+    // Taken only once split has given the lists: one that throws leaves the
+    // builder as it was, so the next update tries again.
+    _key = key;
+    final generation = ++_generation;
+    if (match.length + rest.length <= offThreadAbove) {
+      _current = _pairOf(match, rest);
+      return;
+    }
+    unawaited(_buildOffThread(generation, match, rest));
+  }
+
+  /// Drops any build in flight and makes [update] do nothing from now on.
+  /// An isolate already running still finishes; its result goes nowhere.
+  void dispose() {
+    _disposed = true;
+    _generation++;
+  }
+
+  Future<void> _buildOffThread(
+    int generation,
+    List<ClusterPoint> match,
+    List<ClusterPoint> rest,
+  ) async {
+    _running++;
+    _idle ??= Completer<void>();
+    try {
+      ClusterPair pair;
+      try {
+        pair = await _offThread(match, rest);
+      } catch (_) {
+        // The isolate could not start, or the lists or the result could not
+        // cross. The same build on this thread is correct, only slower, and
+        // better than clusters stuck on the old filters.
+        if (generation != _generation) return;
+        try {
+          pair = _pairOf(match, rest);
+        } catch (_) {
+          // build() leaves out what it can't draw rather than throwing, so
+          // only running out of memory gets here. The map keeps the
+          // clusters it has, and the next update builds again rather than
+          // taking this key as done.
+          if (generation == _generation) _key = _noKey;
+          return;
+        }
+      }
+      if (generation != _generation) return;
+      _current = pair;
+      onReady();
+    } finally {
+      if (--_running == 0) {
+        final idle = _idle;
+        _idle = null;
+        idle?.complete();
+      }
+    }
+  }
+
+  /// A static, so the closure sent to the isolate holds the two lists and
+  /// nothing else. One made in an instance method can carry `this`, and
+  /// with it [onReady] and the page state behind it, which can't be sent.
+  static Future<ClusterPair> _offThread(
+    List<ClusterPoint> match,
+    List<ClusterPoint> rest,
+  ) => Isolate.run(() => _pairOf(match, rest), debugName: 'place clusters');
+
+  static ClusterPair _pairOf(
+    List<ClusterPoint> match,
+    List<ClusterPoint> rest,
+  ) => ClusterPair(
+    PlaceClusterIndex.build(match),
+    rest.isEmpty ? null : PlaceClusterIndex.build(rest),
+  );
 }

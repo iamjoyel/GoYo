@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:flutter_app/services/place_clusters.dart';
@@ -466,6 +468,240 @@ void main() {
       }
     });
   });
+
+  group('builder', () {
+    // Far longer than any of these builds takes, so a timeout means a result
+    // that never came rather than a slow machine.
+    const wait = Duration(seconds: 10);
+
+    // Explore's lists for one set of filters: what passes them, and what
+    // they hide.
+    (List<ClusterPoint>, List<ClusterPoint>) Function() splitOf(
+      List<ClusterPoint> match, [
+      List<ClusterPoint> rest = const [],
+    ]) =>
+        () => (match, rest);
+
+    List<int> keys(List<ClusterNode> nodes) => [for (final n in nodes) n.key];
+
+    test('the same key does nothing; a new key rebuilds', () {
+      var splits = 0;
+      var readies = 0;
+      final builder = ClusterBuilder(onReady: () => readies++);
+      addTearDown(builder.dispose);
+      (List<ClusterPoint>, List<ClusterPoint>) split() {
+        splits++;
+        return (ukPoints(100), const <ClusterPoint>[]);
+      }
+
+      // Explore's key is a record, equal when every field is.
+      builder.update(('all', 4.0), split);
+      final first = builder.current;
+      expect(first, isNotNull);
+      builder.update(('all', 4.0), split);
+      expect(splits, 1);
+      expect(builder.current, same(first));
+
+      builder.update(('cafe', 4.0), split);
+      expect(splits, 2);
+      expect(builder.current, isNot(same(first)));
+      expect(readies, 0);
+    });
+
+    test('the first update builds even when its key is null', () {
+      var splits = 0;
+      final builder = ClusterBuilder(onReady: () {});
+      addTearDown(builder.dispose);
+      (List<ClusterPoint>, List<ClusterPoint>) split() {
+        splits++;
+        return (ukPoints(10), const <ClusterPoint>[]);
+      }
+
+      builder.update(null, split);
+      expect(builder.current, isNotNull);
+      builder.update(null, split);
+      expect(splits, 1);
+    });
+
+    test('up to offThreadAbove points build at once, with no onReady', () {
+      var readies = 0;
+      final builder = ClusterBuilder(onReady: () => readies++);
+      addTearDown(builder.dispose);
+      final points = ukPoints(2000);
+      builder.update(1, splitOf(points.sublist(0, 1500), points.sublist(1500)));
+      // Set before update returns, so the build() that called it draws it.
+      final pair = builder.current!;
+      expect(pair.match.placeCount, 1500);
+      expect(pair.rest!.placeCount, 500);
+      expect(readies, 0);
+    });
+
+    test('an empty rest list gives no rest index', () {
+      final builder = ClusterBuilder(onReady: () {});
+      addTearDown(builder.dispose);
+      builder.update(1, splitOf(ukPoints(100)));
+      expect(builder.current!.rest, isNull);
+    });
+
+    test('3,000 points build off this thread, then onReady fires', () async {
+      final ready = Completer<void>();
+      var readies = 0;
+      final builder = ClusterBuilder(
+        onReady: () {
+          readies++;
+          if (!ready.isCompleted) ready.complete();
+        },
+      );
+      addTearDown(builder.dispose);
+      builder.update('small', splitOf(ukPoints(100)));
+      final small = builder.current;
+
+      final points = ukPoints(3000);
+      final match = points.sublist(0, 2000), rest = points.sublist(2000);
+      builder.update('big', splitOf(match, rest));
+      // Until the new pair lands the map keeps the clusters it has.
+      expect(builder.current, same(small));
+
+      await ready.future.timeout(wait);
+      await builder.idle.timeout(wait);
+      expect(readies, 1);
+      final pair = builder.current!;
+      expect(pair.rest!.placeCount, 1000);
+      // What came back from the other isolate is the index a build here
+      // gives, its query grids included.
+      final here = PlaceClusterIndex.build(match);
+      for (var z = kClusterFloor; z <= kClusterTop; z++) {
+        final want = keys(here.nodesAt(z));
+        expect(keys(pair.match.nodesAt(z)), want, reason: 'level $z');
+        expect(
+          keys(
+            pair.match.query(z, south: 49, west: -7, north: 59.5, east: 2.5),
+          ),
+          want,
+          reason: 'level $z',
+        );
+      }
+    });
+
+    test('an index crosses isolates, so big builds never fall back', () async {
+      // The fallback would hide an index that can't be sent: every test
+      // above would still pass, with each big build back on this thread.
+      // The points go over, and the index comes back, as in a big build.
+      final points = ukPoints(3000);
+      final index = await Isolate.run(() => PlaceClusterIndex.build(points));
+      expect(index.placeCount, 3000);
+    });
+
+    test('repeating the key of a build in flight starts nothing', () async {
+      var splits = 0;
+      var readies = 0;
+      final builder = ClusterBuilder(onReady: () => readies++);
+      addTearDown(builder.dispose);
+      (List<ClusterPoint>, List<ClusterPoint>) split() {
+        splits++;
+        return (ukPoints(3000), const <ClusterPoint>[]);
+      }
+
+      builder.update(1, split);
+      builder.update(1, split);
+      expect(splits, 1);
+      await builder.idle.timeout(wait);
+      expect(readies, 1);
+    });
+
+    test('a result overtaken by a newer update is dropped', () async {
+      var readies = 0;
+      final builder = ClusterBuilder(onReady: () => readies++);
+      addTearDown(builder.dispose);
+      builder.update(1, splitOf(ukPoints(3000)));
+      builder.update(2, splitOf(ukPoints(3500, seed: 9)));
+      await builder.idle.timeout(wait);
+      // Whichever isolate finished first, only the second build landed.
+      expect(readies, 1);
+      expect(builder.current!.match.placeCount, 3500);
+    });
+
+    test('a result overtaken by a small build is dropped too', () async {
+      var readies = 0;
+      final builder = ClusterBuilder(onReady: () => readies++);
+      addTearDown(builder.dispose);
+      builder.update(1, splitOf(ukPoints(3000)));
+      builder.update(2, splitOf(ukPoints(100)));
+      expect(builder.current!.match.placeCount, 100);
+      await builder.idle.timeout(wait);
+      // The big build comes back later and must not paint over the newer
+      // small one.
+      expect(readies, 0);
+      expect(builder.current!.match.placeCount, 100);
+    });
+
+    test('a key asked for again after another builds again', () async {
+      // The key compared is the last one asked for: going back to the
+      // first filters after a small detour must not count as no change.
+      var splits = 0;
+      var readies = 0;
+      final builder = ClusterBuilder(onReady: () => readies++);
+      addTearDown(builder.dispose);
+      (List<ClusterPoint>, List<ClusterPoint>) big() {
+        splits++;
+        return (ukPoints(3000), const <ClusterPoint>[]);
+      }
+
+      builder.update('a', big);
+      builder.update('b', splitOf(ukPoints(100)));
+      builder.update('a', big);
+      expect(splits, 2);
+      await builder.idle.timeout(wait);
+      // The first big build was overtaken; the second is the one in.
+      expect(readies, 1);
+      expect(builder.current!.match.placeCount, 3000);
+    });
+
+    test('after dispose nothing lands, and update does nothing', () async {
+      var readies = 0;
+      var splits = 0;
+      final builder = ClusterBuilder(onReady: () => readies++);
+      builder.update(1, splitOf(ukPoints(3000)));
+      builder.dispose();
+      builder.update(2, () {
+        splits++;
+        return (ukPoints(10), const <ClusterPoint>[]);
+      });
+      expect(splits, 0);
+      await builder.idle.timeout(wait);
+      expect(readies, 0);
+      expect(builder.current, isNull);
+    });
+
+    test('a list that cannot go to another isolate builds here', () async {
+      // A Finalizer can't be sent between isolates, so neither can a point
+      // holding one: the isolate's message fails, as it would for an
+      // isolate that can't start.
+      final points = [
+        ...ukPoints(2999),
+        _Unsendable(3000, 52.0, -1.0, Finalizer<Object>((_) {})),
+      ];
+      await expectLater(
+        () => Isolate.run(() => points.length),
+        throwsA(isA<ArgumentError>()),
+      );
+
+      final ready = Completer<void>();
+      final builder = ClusterBuilder(onReady: ready.complete);
+      addTearDown(builder.dispose);
+      builder.update(1, splitOf(points));
+      await ready.future.timeout(wait);
+      expect(builder.current!.match.placeCount, 3000);
+    });
+  });
+}
+
+/// A place that can't cross to another isolate, for the builder's fallback.
+class _Unsendable extends ClusterPoint {
+  _Unsendable(super.id, super.lat, super.lon, this.hold);
+
+  /// Something that can't be sent: a [Finalizer].
+  final Object hold;
 }
 
 /// A 412 × 915 px phone view at [zoom], centred on ([lat], [lon]), as the
