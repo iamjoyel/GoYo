@@ -460,6 +460,76 @@ void main() {
       );
     });
   });
+  group('the centre the map accepts at the floor (Task 5)', () {
+    // Explore's own constraint (explore_page.dart, MapOptions).
+    final contain = CameraConstraint.contain(
+      bounds: LatLngBounds(
+        const LatLng(-kFloorBoundLat, -180),
+        const LatLng(kFloorBoundLat, 180),
+      ),
+    );
+    MapCamera mapAt(LatLng centre, Size size, double bearing) => MapCamera(
+      crs: const Epsg3857(),
+      center: centre,
+      zoom: kEarthBandTop,
+      rotation: bearing,
+      nonRotatedSize: size,
+    );
+
+    test('flutter_map leaves a centre eased into range alone', () {
+      final rnd = math.Random(23);
+      for (final size in const [Size(412, 915), Size(768, 1024), Size(1366, 1024)]) {
+        for (final bearing in [0.0, 30.0, 135.0, 271.0]) {
+          for (var i = 0; i < 60; i++) {
+            final lat = -89 + rnd.nextDouble() * 178;
+            final lon = -180 + rnd.nextDouble() * 360;
+            final eased = centreAtFloor(lat, lon, size, bearing: bearing)!;
+            final cam = mapAt(LatLng(eased.lat, eased.lon), size, bearing);
+            expect(identical(contain.constrain(cam), cam), isTrue,
+                reason: '$size $bearing° ($lat, $lon)');
+          }
+        }
+      }
+    });
+
+    test('a centre already in range is not moved', () {
+      final eased = centreAtFloor(51.5, -0.1, const Size(412, 915))!;
+      expect(eased.lat, 51.5);
+      expect(eased.lon, -0.1);
+    });
+
+    test('the limits are the map\'s own: half a pixel further gets moved', () {
+      for (final size in const [Size(412, 915), Size(1366, 1024)]) {
+        for (final bearing in [0.0, 40.0]) {
+          final limits = floorCentreLimits(size, bearing: bearing)!;
+          final perDeg = 4096 / 360;
+          // Half a pixel past the edge, in degrees, near each limit.
+          final pastLon = limits.lon + 0.5 / perDeg;
+          final cam = mapAt(LatLng(0, pastLon), size, bearing);
+          expect(identical(contain.constrain(cam), cam), isFalse);
+          final northEdge = mapAt(LatLng(limits.lat, 0), size, bearing);
+          expect(identical(contain.constrain(northEdge), northEdge), isTrue);
+          final past = northEdge.screenOffsetToLatLng(
+            northEdge.size.center(Offset.zero) - const Offset(0, 0.5),
+          );
+          // A centre half a pixel north of the limit, straight up the screen
+          // at a bearing of 0; at any bearing, a hair further north.
+          final north = mapAt(
+            LatLng(bearing == 0 ? past.latitude : limits.lat + 0.01, 0),
+            size,
+            bearing,
+          );
+          expect(identical(contain.constrain(north), north), isFalse);
+        }
+      }
+    });
+
+    test('NaN, or a viewport too big for the world, has no centre', () {
+      expect(centreAtFloor(double.nan, 0, const Size(412, 915)), isNull);
+      expect(centreAtFloor(0, 0, const Size(412, double.infinity)), isNull);
+      expect(floorCentreLimits(const Size(5000, 5000)), isNull);
+    });
+  });
 }
 
 /// The orientation of a small cell of the surface at angular distance [rho]

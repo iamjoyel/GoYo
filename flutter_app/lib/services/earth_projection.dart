@@ -406,3 +406,55 @@ const int _maxSteps = 8;
 final double _mercMax = mercatorY(kMercatorMaxLat);
 
 double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
+
+/// The latitude edge of Explore's `CameraConstraint.contain`
+/// (explore_page.dart): the map is kept inside ±85.05° and ±180°.
+const double kFloorBoundLat = 85.05;
+
+/// How far north or south, and east or west, the centre of the map at the
+/// floor zoom can sit before Explore's `contain` constraint moves it, for a
+/// viewport of [size] turned by [bearing] degrees. Null when the viewport is
+/// too big for the world at that zoom (the constraint then refuses every
+/// move) or for NaN or infinite input.
+///
+/// The constraint keeps the whole viewport, turned (flutter_map measures the
+/// box round the turned viewport), inside the world. So the centre stays half
+/// that box's height below the top edge and half its width inside the
+/// antimeridian. A globe turned towards the Arctic, or across the
+/// antimeridian, eases its centre into this range before the map takes over,
+/// or the map would snap it on the first frame.
+({double lat, double lon})? floorCentreLimits(Size size, {double bearing = 0}) {
+  if (!size.width.isFinite || !size.height.isFinite || !bearing.isFinite) {
+    return null;
+  }
+  final c = math.cos(bearing * _deg).abs(), s = math.sin(bearing * _deg).abs();
+  final w = size.width * c + size.height * s;
+  final h = size.height * c + size.width * s;
+  final perRad = 256 * math.pow(2, kEarthBandTop) / (2 * math.pi);
+  // A millionth of a pixel inside, so rounding can't put the centre a hair
+  // past the edge, where the constraint would nudge it.
+  const inset = 1e-6;
+  final mercLimit = mercatorY(kFloorBoundLat) - (h / 2 + inset) / perRad;
+  final lonLimit = math.pi - (w / 2 + inset) / perRad;
+  if (!(mercLimit >= 0) || !(lonLimit >= 0)) return null;
+  return (lat: math.atan(_sinh(mercLimit)) / _deg, lon: lonLimit / _deg);
+}
+
+/// The centre nearest ([latDeg], [lonDeg]) that Explore's map accepts at the
+/// floor zoom: see [floorCentreLimits]. A centre already in range comes back
+/// unchanged, to the bit.
+({double lat, double lon})? centreAtFloor(
+  double latDeg,
+  double lonDeg,
+  Size size, {
+  double bearing = 0,
+}) {
+  if (!latDeg.isFinite || !lonDeg.isFinite) return null;
+  final limits = floorCentreLimits(size, bearing: bearing);
+  if (limits == null) return null;
+  final lon = lonDeg >= -180 && lonDeg < 180 ? lonDeg : wrapLon(lonDeg);
+  return (
+    lat: math.max(-limits.lat, math.min(limits.lat, latDeg)),
+    lon: math.max(-limits.lon, math.min(limits.lon, lon)),
+  );
+}
