@@ -210,6 +210,41 @@ bool pinsNeedRefresh(LatLngBounds? drawn, LatLngBounds now) {
       now.west < drawn.west - lon;
 }
 
+/// Where a tap on [node]'s bubble flies the map: its places framed in
+/// [camera]'s view inside [padding], as fit-all frames spots, but never
+/// short of [ClusterNode.splitZoom].
+///
+/// At least that zoom, because there the bubble is two or more markers, so
+/// a tap always reveals something. A fit that stopped short would land on
+/// the same bubble, and a second tap would fly nowhere. When the places
+/// are spread wider than the view at that zoom, it still centres them in
+/// the padded band, and some are a pan away: the rule supercluster maps
+/// use.
+///
+/// Anything the fit can't make finite flies to the bubble itself, at the
+/// zoom where it splits.
+({LatLng centre, double zoom}) clusterFlightTarget(
+    ClusterNode node, MapCamera camera, EdgeInsets padding) {
+  final split = node.splitZoom.clamp(kClusterFloor, kClusterTop).toDouble();
+  final fit = CameraFit.bounds(
+    bounds: LatLngBounds(
+        LatLng(node.south, node.west), LatLng(node.north, node.east)),
+    padding: padding,
+    // The fit's own clamp, so a zoom held at the split is still centred
+    // inside the padding, not on the whole screen under the sheet.
+    minZoom: split,
+    maxZoom: kClusterTop.toDouble(),
+  ).fit(camera);
+  final centre = fit.center;
+  // A NaN fails every comparison, so it is caught here, before any.
+  if (!fit.zoom.isFinite ||
+      !centre.latitude.isFinite ||
+      !centre.longitude.isFinite) {
+    return (centre: LatLng(node.lat, node.lon), zoom: split);
+  }
+  return (centre: centre, zoom: fit.zoom);
+}
+
 /// A spot card's photo. The card is this plus its title strip.
 const double kSpotCardPhotoHeight = 190;
 
@@ -376,7 +411,7 @@ class _ExplorePageState extends State<ExplorePage>
   static const _handBackTimeout = Duration(milliseconds: 800);
 
   /// The map's last stretch after a flight, from its floor to where code
-  /// wanted it.
+  /// wanted it, and a cluster tap's flight in.
   late final AnimationController _mapTween;
   ({LatLng from, LatLng to, double z0, double z1})? _mapGoing;
 
@@ -1246,7 +1281,8 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   /// After a flight: the map from its floor on to where code wanted it, in
-  /// one short move, so the curl and this read as one.
+  /// one short move, so the curl and this read as one. A cluster tap flies
+  /// in with the same move, from wherever the map is.
   void _mapGoOn(({LatLng centre, double zoom}) to) {
     final from = _mapController.camera;
     _stopMapGoOn();
@@ -1457,8 +1493,20 @@ class _ExplorePageState extends State<ExplorePage>
         ),
       );
 
-  // Empty until a tap flies the camera in to the node's places (Task 11).
-  void _onClusterTap(ClusterNode node, Offset at) {}
+  /// A bubble flies the map in until it comes apart (see
+  /// [clusterFlightTarget]). A tap while the map is still flying just sets
+  /// a new target: the finger has already stopped the move where it was.
+  /// A stack never comes apart, so it lists its spots instead.
+  void _onClusterTap(ClusterNode node, Offset at) {
+    if (node.isStack) {
+      _showStack(node, at);
+      return;
+    }
+    _mapGoOn(clusterFlightTarget(node, _mapController.camera, _fitPadding));
+  }
+
+  // Task 12 opens the list of the stack's spots here.
+  void _showStack(ClusterNode node, Offset at) {}
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -1558,6 +1606,11 @@ class _ExplorePageState extends State<ExplorePage>
     _fitPlaces(usable);
   }
 
+  /// Room a fit leaves for what floats over the map: the search bar and its
+  /// chips above, the places sheet below. Fit-all and a cluster tap frame
+  /// spots inside it.
+  static const _fitPadding = EdgeInsets.fromLTRB(60, 160, 60, 320);
+
   /// Frames [targets] on the map: fit-all's framing, shared with a cluster
   /// tap on the globe so the two cannot drift apart.
   void _fitPlaces(List<PlaceModel> targets) {
@@ -1584,7 +1637,7 @@ class _ExplorePageState extends State<ExplorePage>
     _mapController.fitSafe(
       CameraFit.bounds(
         bounds: bounds,
-        padding: const EdgeInsets.fromLTRB(60, 160, 60, 320),
+        padding: _fitPadding,
         maxZoom: 16,
       ),
       // If the fit maths comes out non-finite, centring on the same bounds is

@@ -60,15 +60,29 @@ void main() {
     }
   }
 
-  Future<void> pumpExplore(WidgetTester tester) async {
+  /// [active] only where a test needs the map's eased moves, which jump off
+  /// screen; such a test pumps an empty box at the end, so the poller goes.
+  /// [calm] is the traveller asking for less motion.
+  Future<void> pumpExplore(
+    WidgetTester tester, {
+    bool active = false,
+    bool calm = false,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: buildGoYoTheme(
           dark: false,
           systemBars: SystemUiOverlayStyle.dark,
         ),
-        // Not active: the 5-minute poll is ForegroundPoller's own business.
-        home: const Scaffold(body: ExplorePage(active: false)),
+        builder: calm
+            ? (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(disableAnimations: true),
+                child: child!,
+              )
+            : null,
+        // Not active by default: the 5-minute poll is ForegroundPoller's
+        // own business.
+        home: Scaffold(body: ExplorePage(active: active)),
       ),
     );
     await settle(tester);
@@ -213,6 +227,301 @@ void main() {
       expect(expectEachSpotOnce(tester, points), greaterThanOrEqualTo(10));
       expect(pins, findsWidgets);
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('a cluster tap flies in', () {
+    /// Explore's fit padding: room for the search bar above and the places
+    /// sheet below.
+    const padding = EdgeInsets.fromLTRB(60, 160, 60, 320);
+
+    /// A phone's map, with Explore's zoom range.
+    MapCamera cameraAt(LatLng centre, double zoom, {double rotation = 0}) =>
+        MapCamera(
+          crs: const Epsg3857(),
+          center: centre,
+          zoom: zoom,
+          rotation: rotation,
+          nonRotatedSize: const Size(412, 915),
+          minZoom: kClusterFloor.toDouble(),
+          maxZoom: kClusterTop.toDouble(),
+        );
+    final opening = cameraAt(const LatLng(54.5, -2.0), 6);
+
+    /// The one node [index] has at the floor: every place in it.
+    ClusterNode wholeOf(PlaceClusterIndex index) {
+      final floor = index.nodesAt(kClusterFloor);
+      expect(floor, hasLength(1), reason: 'the places are one cluster');
+      return floor.single;
+    }
+
+    // Two clumps of three about 2 km apart: one bubble below zoom 12, and
+    // at the zoom that frames both on a phone (about 13.7) they already
+    // stand apart.
+    final twoClumps = [
+      for (var i = 0; i < 3; i++) ...[
+        ClusterPoint(1 + i, 51.5 + i * 0.0002, -0.13 + i * 0.0003),
+        ClusterPoint(4 + i, 51.5 + i * 0.0002, -0.10 + i * 0.0003),
+      ],
+    ];
+
+    test('a compact cluster is framed, past the zoom where it splits', () {
+      final node = wholeOf(PlaceClusterIndex.build(twoClumps));
+      expect(node.isStack, isFalse);
+      final target = clusterFlightTarget(node, opening, padding);
+
+      expect(
+        target.zoom,
+        greaterThan(node.splitZoom),
+        reason: 'the fit frames them, and that is past the split',
+      );
+      expect(target.zoom, lessThanOrEqualTo(kClusterTop));
+      final view = cameraAt(target.centre, target.zoom);
+      for (final p in twoClumps) {
+        final at = view.latLngToScreenOffset(LatLng(p.lat, p.lon));
+        expect(
+          at.dx,
+          inInclusiveRange(padding.left - 1e-3, 412 - padding.right + 1e-3),
+          reason: 'spot ${p.id} across',
+        );
+        expect(
+          at.dy,
+          inInclusiveRange(padding.top - 1e-3, 915 - padding.bottom + 1e-3),
+          reason: 'spot ${p.id} down',
+        );
+      }
+    });
+
+    test('a cluster wider than the view where it splits flies to that zoom, '
+        'centred on its spots', () {
+      // In a row 0.105° apart: within 80 px of the middle one at zoom 10,
+      // apart at 11, and 306 px end to end there, more than a phone's
+      // 292 px between the side paddings.
+      final node = wholeOf(
+        PlaceClusterIndex.build([
+          for (var i = 0; i < 3; i++)
+            ClusterPoint(1 + i, 52.0, -1.105 + i * 0.105),
+        ]),
+      );
+      expect(node.splitZoom, 11);
+      final target = clusterFlightTarget(node, opening, padding);
+
+      expect(target.zoom, node.splitZoom);
+      // Centred in the band the padding leaves, where the spots can be
+      // seen, not on the whole screen with the sheet over its lower half:
+      // the middle of their bounds, on the flat map, lands in its middle.
+      final view = cameraAt(target.centre, target.zoom);
+      final sw = view.latLngToScreenOffset(LatLng(node.south, node.west));
+      final ne = view.latLngToScreenOffset(LatLng(node.north, node.east));
+      final mid = (sw + ne) / 2;
+      expect(mid.dx, closeTo((412 + padding.left - padding.right) / 2, 0.5));
+      expect(mid.dy, closeTo((915 + padding.top - padding.bottom) / 2, 0.5));
+    });
+
+    test('a cluster whose spots almost share a point flies no further than '
+        'the map goes', () {
+      // Identical points always stack, so a tenth of a micro-degree apart,
+      // with a stack radius too small to take them, makes a cluster that
+      // splits only at the top.
+      final node = wholeOf(
+        PlaceClusterIndex.build([
+          const ClusterPoint(1, 51.5, -0.12),
+          const ClusterPoint(2, 51.5, -0.12 + 1e-7),
+        ], stackRadius: 0.001),
+      );
+      expect(node.isStack, isFalse);
+      expect(node.splitZoom, kClusterTop);
+      final target = clusterFlightTarget(node, opening, padding);
+
+      expect(target.zoom.isFinite, isTrue);
+      expect(target.zoom, lessThanOrEqualTo(kClusterTop));
+      expect(target.zoom, greaterThanOrEqualTo(node.splitZoom));
+      expect(target.centre.latitude.isFinite, isTrue);
+      expect(target.centre.longitude.isFinite, isTrue);
+    });
+
+    test('a camera the fit cannot use flies to the bubble itself, at the '
+        'zoom where it splits', () {
+      final node = wholeOf(PlaceClusterIndex.build(twoClumps));
+      for (final (camera, pad) in [
+        (cameraAt(const LatLng(54.5, -2.0), 6, rotation: double.nan), padding),
+        (opening, const EdgeInsets.fromLTRB(double.nan, 160, 60, 320)),
+      ]) {
+        final target = clusterFlightTarget(node, camera, pad);
+        expect(target.zoom, node.splitZoom);
+        expect(target.centre.latitude, node.lat);
+        expect(target.centre.longitude, node.lon);
+      }
+    });
+
+    /// The node behind each marker key at the camera's level.
+    Map<int, ClusterNode> nodesAt(
+      WidgetTester tester,
+      PlaceClusterIndex index,
+    ) => {
+      for (final n in index.nodesAt(
+        PlaceClusterIndex.levelFor(controllerOf(tester).camera.zoom),
+      ))
+        n.key: n,
+    };
+
+    /// The biggest bubble a finger can reach (the search bar and the places
+    /// sheet cover parts of the map), and its node.
+    ({ClusterBubble bubble, ClusterNode node}) biggestBubble(
+      WidgetTester tester,
+      PlaceClusterIndex index,
+    ) {
+      final nodes = nodesAt(tester, index);
+      final reachable = {
+        for (final e in find.byType(ClusterBubble).hitTestable().evaluate())
+          e.widget,
+      };
+      ({ClusterBubble bubble, ClusterNode node})? best;
+      for (final m in markersOf(tester)) {
+        final child = m.child;
+        if (child is! ClusterBubble || !reachable.contains(child)) continue;
+        final node = nodes[nodeKeyOf(m)]!;
+        if (node.isStack) continue;
+        if (best == null || node.count > best.node.count) {
+          best = (bubble: child, node: node);
+        }
+      }
+      expect(best, isNotNull, reason: 'no bubble a finger can reach');
+      return best!;
+    }
+
+    void expectCameraAt(
+      WidgetTester tester,
+      ({LatLng centre, double zoom}) want,
+    ) {
+      final camera = controllerOf(tester).camera;
+      expect(camera.zoom, closeTo(want.zoom, 1e-6));
+      expect(camera.center.latitude, closeTo(want.centre.latitude, 1e-6));
+      expect(camera.center.longitude, closeTo(want.centre.longitude, 1e-6));
+    }
+
+    testWidgets('a tap flies in until the bubble comes apart', (tester) async {
+      rows = ukPlacesJson(1000);
+      final points = ukPoints(1000);
+      final index = PlaceClusterIndex.build(points);
+      // A phone's screen, 412 × 915. On the test's 800 × 600 the padding
+      // leaves a strip 120 px tall, and every fit falls short of the split.
+      tester.view.physicalSize = const Size(1236, 2745);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      await pumpExplore(tester, active: true);
+      expect(controllerOf(tester).camera.zoom, 6);
+      final (:bubble, :node) = biggestBubble(tester, index);
+      final want = clusterFlightTarget(
+        node,
+        controllerOf(tester).camera,
+        padding,
+      );
+
+      expect(
+        want.zoom,
+        greaterThan(node.splitZoom),
+        reason: 'on a phone the fit frames the biggest bubble past its split',
+      );
+
+      await tester.tap(find.byWidget(bubble));
+      for (var t = 0; t < 600; t += 16) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      final zoom = controllerOf(tester).camera.zoom;
+      expect(zoom, greaterThanOrEqualTo(node.splitZoom));
+      expect(zoom, lessThanOrEqualTo(kClusterTop));
+      expectCameraAt(tester, want);
+      final now = nodesAt(tester, index);
+      final holding = [
+        for (final m in markersOf(tester))
+          if (now[nodeKeyOf(m)]!.ids.any(node.ids.contains)) m,
+      ];
+      expect(
+        holding.length,
+        greaterThanOrEqualTo(2),
+        reason: 'its ${node.count} spots are still one marker',
+      );
+      expectEachSpotOnce(tester, points);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('with less motion asked for, the tap lands at once', (
+      tester,
+    ) async {
+      rows = ukPlacesJson(1000);
+      final index = PlaceClusterIndex.build(ukPoints(1000));
+      await pumpExplore(tester, active: true, calm: true);
+      final (:bubble, :node) = biggestBubble(tester, index);
+      final want = clusterFlightTarget(
+        node,
+        controllerOf(tester).camera,
+        padding,
+      );
+
+      await tester.tap(find.byWidget(bubble));
+      await tester.pump();
+
+      expectCameraAt(tester, want);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a finger on the map stops the flight where it is', (
+      tester,
+    ) async {
+      rows = ukPlacesJson(1000);
+      final index = PlaceClusterIndex.build(ukPoints(1000));
+      await pumpExplore(tester, active: true);
+      final (:bubble, :node) = biggestBubble(tester, index);
+      final want = clusterFlightTarget(
+        node,
+        controllerOf(tester).camera,
+        padding,
+      );
+      // Where the bubble was: map, clear of the sheet and the search bar.
+      final spot = tester.getCenter(find.byWidget(bubble));
+
+      await tester.tap(find.byWidget(bubble));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final before = controllerOf(tester).camera;
+      await tester.pump(const Duration(milliseconds: 16));
+      final landed = controllerOf(tester).camera;
+      expect(landed.zoom, greaterThan(before.zoom), reason: 'under way');
+      expect(landed.zoom, lessThan(want.zoom - 0.1), reason: 'not there yet');
+
+      final finger = await tester.startGesture(spot);
+      // Past the end of the flight, and short of the 500 ms the map would
+      // take for a long press.
+      for (var t = 0; t < 400; t += 16) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      // Give or take the one frame a finger can land in.
+      final after = controllerOf(tester).camera;
+      expect(
+        (after.zoom - landed.zoom).abs(),
+        lessThanOrEqualTo((landed.zoom - before.zoom).abs() + 1e-9),
+      );
+      expect(
+        (after.center.latitude - landed.center.latitude).abs(),
+        lessThanOrEqualTo(
+          (landed.center.latitude - before.center.latitude).abs() + 1e-9,
+        ),
+      );
+      expect(
+        (after.center.longitude - landed.center.longitude).abs(),
+        lessThanOrEqualTo(
+          (landed.center.longitude - before.center.longitude).abs() + 1e-9,
+        ),
+      );
+      await finger.cancel();
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
     });
   });
 
