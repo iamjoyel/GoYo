@@ -37,7 +37,8 @@ import 'widgets/under_sheet.dart';
 import 'services/globe_assets.dart';
 import 'services/globe_handover.dart';
 import 'services/map_tile_watch.dart';
-import 'services/pin_overlap.dart';
+import 'services/place_clusters.dart';
+import 'widgets/cluster_bubble.dart';
 import 'widgets/globe_config.dart';
 import 'widgets/earth_pins.dart' show EarthPin;
 import 'widgets/globe_controller.dart';
@@ -198,7 +199,7 @@ int compareSearchOrder(PlaceModel a, PlaceModel b, SearchRanks? ranks) {
 
 /// Whether the map has moved far enough from [drawn], the view its pins were
 /// last chosen for, to choose again. They reach a quarter of a screen past
-/// that view (see `_visiblePlaces`), so half of that is still in hand.
+/// that view (see `_spotMarkers`), so half of that is still in hand.
 bool pinsNeedRefresh(LatLngBounds? drawn, LatLngBounds now) {
   if (drawn == null) return true;
   final lat = (drawn.north - drawn.south) * 0.125;
@@ -761,6 +762,10 @@ class _ExplorePageState extends State<ExplorePage>
     WidgetsBinding.instance.removeObserver(this);
     _slideController.dispose();
     _pinView.dispose();
+    // Before its notifier: a build still running elsewhere then lands
+    // nowhere rather than on a disposed one.
+    _clusters.dispose();
+    _clustersReady.dispose();
     _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -893,12 +898,45 @@ class _ExplorePageState extends State<ExplorePage>
   /// for; a second miss then drops the request (_consumeExploreFocus).
   bool _focusRefetched = false;
 
-  /// The view the pins on the map were last chosen for.
+  /// The view, and the cluster level, the markers on the map were last
+  /// chosen for.
   ///
-  /// Only the pins listen: this was page state, so every frame of a pan
+  /// Only the markers listen: this was page state, so every frame of a pan
   /// rebuilt the search bar, the chips and the whole list as well.
-  final ValueNotifier<({LatLngBounds? bounds, double zoom})> _pinView =
-      ValueNotifier((bounds: null, zoom: 6.0));
+  final ValueNotifier<({LatLngBounds? bounds, int level})> _pinView =
+      ValueNotifier((bounds: null, level: 6));
+
+  /// Every place, gathered per zoom level (services/place_clusters.dart).
+  /// 1,000+ UK places were one Marker each, culled to the screen and thinned
+  /// by `topmostPins`, and zoomed out they piled up. Now each level draws
+  /// the nodes of one precomputed level: numbered bubbles that never
+  /// overlap, single pins, and stacks at 18.
+  ///
+  /// `build()` hands it the lists' key each time, which costs one `==` when
+  /// nothing changed. A big list builds on another isolate, and
+  /// [_clustersReady] says when it lands. It and [_pinView] are all the
+  /// marker layer listens to, so a pan rebuilds the markers, never the page.
+  late final ClusterBuilder _clusters =
+      ClusterBuilder(onReady: () => _clustersReady.value++);
+  final ValueNotifier<int> _clustersReady = ValueNotifier(0);
+
+  /// [_places] by id, for the index's ids. Built again only when the list
+  /// itself is replaced.
+  Map<int, PlaceModel> get _placesById {
+    if (!identical(_placesByIdOf, _places)) {
+      _placesByIdOf = _places;
+      final byId = <int, PlaceModel>{};
+      // The first mappable row of an id, as [_splitForClusters] keeps it.
+      for (final p in _places) {
+        if (p.hasValidLocation) byId.putIfAbsent(p.id, () => p);
+      }
+      _placesByIdCache = byId;
+    }
+    return _placesByIdCache;
+  }
+
+  List<PlaceModel>? _placesByIdOf;
+  Map<int, PlaceModel> _placesByIdCache = const {};
 
   /// Below this, pins are drawn as plain markers with no photograph.
   ///
@@ -912,13 +950,15 @@ class _ExplorePageState extends State<ExplorePage>
   void _onCameraChanged(MapCamera camera) {
     final bounds = camera.visibleBounds;
     final drawn = _pinView.value;
-    // At the floor they are chosen at the floor exactly: the Earth surface
-    // chooses its own there by the same rule, and the two must be the same
-    // pins when it takes over from the map.
-    final zoomed = (camera.zoom - drawn.zoom).abs() > 0.2 ||
-        (camera.zoom <= GlobeConfig.floorZoom && camera.zoom != drawn.zoom);
-    if (!zoomed && !pinsNeedRefresh(drawn.bounds, bounds)) return;
-    _pinView.value = (bounds: bounds, zoom: camera.zoom);
+    // Markers change only at a whole level: within one, the same nodes just
+    // move with the map. At the floor the level is the index's lowest, 4,
+    // and the Earth surface draws that same level of the one index, so the
+    // two show the same markers when it takes over from the map.
+    final level = PlaceClusterIndex.levelFor(camera.zoom);
+    if (level == drawn.level && !pinsNeedRefresh(drawn.bounds, bounds)) {
+      return;
+    }
+    _pinView.value = (bounds: bounds, level: level);
   }
 
   /// Every camera change the map makes, by gesture or by code. Three jobs
@@ -1272,32 +1312,153 @@ class _ExplorePageState extends State<ExplorePage>
             ),
       ];
 
-  /// The spots worth building a marker for: on screen, and mappable.
+  /// The places the map can draw, as the cluster index takes them: those
+  /// that pass the filters, and those a filter hides, which are drawn faded
+  /// underneath. One walk of the list. A repeated id keeps its first
+  /// row, as [_placesById] does, so a doubled row can't put one spot in both
+  /// indexes.
+  (List<ClusterPoint>, List<ClusterPoint>) _splitForClusters() {
+    final match = <ClusterPoint>[], rest = <ClusterPoint>[];
+    final seen = <int>{};
+    for (final p in _places) {
+      if (!p.hasValidLocation || !seen.add(p.id)) continue;
+      (_matchesFilters(p) ? match : rest)
+          .add(ClusterPoint(p.id, p.latitude, p.longitude));
+    }
+    return (match, rest);
+  }
+
+  /// What [_spotMarkers] last handed out, and what it was chosen from.
+  List<Marker> _markers = const [];
+  ClusterPair? _markersPair;
+  List<PlaceModel>? _markersPlaces;
+  ({LatLngBounds? bounds, int level})? _markersView;
+  (int, int, bool)? _markersLook;
+
+  /// The spot markers for [_pinView]: the nodes of its level inside the
+  /// view and a quarter screen past it, or the whole level before the map
+  /// has said where it is.
   ///
-  /// Every place used to get a Marker at every zoom, with no culling and no
-  /// clustering -- non-matching ones were only dimmed, so they still built and
-  /// still decoded their photograph.
-  List<PlaceModel> get _visiblePlaces {
-    final (:bounds, :zoom) = _pinView.value;
-    var pins = _places.where((p) => p.hasValidLocation);
-    if (bounds != null) {
-      // A margin so a pin just off-screen is ready before it scrolls in.
+  /// The same list comes back until the clusters, the view, the place list
+  /// or a marker's look changes, so flutter_map only moves the markers it
+  /// has, and a kept marker keeps its element and its decoded photo. A new
+  /// place list chooses again even before its clusters land, so no pin
+  /// keeps a place the list has replaced. The look is the saved set, which
+  /// changes in place, and the theme, which the pins and bubbles read as
+  /// they build.
+  ///
+  /// Faded markers go first, so the ones that match are drawn over them.
+  List<Marker> _spotMarkers() {
+    final pair = _clusters.current;
+    final view = _pinView.value;
+    final look = (
+      Object.hashAllUnordered(_savedPlaceIds),
+      _savedPlaceIds.length,
+      GoYo.dark,
+    );
+    if (identical(pair, _markersPair) &&
+        identical(view, _markersView) &&
+        identical(_places, _markersPlaces) &&
+        look == _markersLook) {
+      return _markers;
+    }
+    _markersPair = pair;
+    _markersView = view;
+    _markersPlaces = _places;
+    _markersLook = look;
+    if (pair == null) return _markers = const [];
+
+    final bounds = view.bounds;
+    List<ClusterNode> nodesOf(PlaceClusterIndex index) {
+      if (bounds == null) return index.nodesAt(view.level);
+      // A margin so a marker just off-screen is ready before it scrolls in.
       final latPad = (bounds.north - bounds.south) * 0.25;
       final lonPad = (bounds.east - bounds.west) * 0.25;
-      pins = pins.where((p) =>
-          p.latitude >= bounds.south - latPad &&
-          p.latitude <= bounds.north + latPad &&
-          p.longitude >= bounds.west - lonPad &&
-          p.longitude <= bounds.east + lonPad);
+      return index.query(
+        view.level,
+        south: bounds.south - latPad,
+        west: bounds.west - lonPad,
+        north: bounds.north + latPad,
+        east: bounds.east + lonPad,
+      );
     }
-    const crs = Epsg3857(); // the map's own projection
-    return topmostPins(
-      pins.toList(),
-      at: (p) => crs.latLngToOffset(LatLng(p.latitude, p.longitude), zoom),
-      look: (p) =>
-          (_savedPlaceIds.contains(p.id), _matchesFilters(p), p.isPending),
+
+    final byId = _placesById;
+    final photos = view.level >= _photoPinMinZoom;
+    final markers = <Marker>[];
+    void add(PlaceClusterIndex index, {required bool dimmed}) {
+      for (final node in nodesOf(index)) {
+        if (node.isSingle) {
+          // A spot the new list dropped, while its clusters still build
+          // elsewhere: no pin, rather than one that opens a spot now gone.
+          final place = byId[node.key];
+          if (place == null) continue;
+          markers.add(
+              _pinMarker(place, node, dimmed: dimmed, photos: photos));
+        } else {
+          // Stacks are bubbles too, until they get a pin of their own.
+          markers.add(_bubbleMarker(node, dimmed: dimmed));
+        }
+      }
+    }
+
+    final rest = pair.rest;
+    if (rest != null) add(rest, dimmed: true);
+    add(pair.match, dimmed: false);
+    return _markers = markers;
+  }
+
+  /// One place's pin. Keyed by the place, so it keeps its element, and its
+  /// decoded photo, from level to level and as a filter fades it.
+  Marker _pinMarker(PlaceModel place, ClusterNode node,
+      {required bool dimmed, required bool photos}) {
+    final isSaved = _savedPlaceIds.contains(place.id);
+    // Pass the stored path through untouched: the pin resolves
+    // it to the small variant itself (see PlaceImage).
+    final imageUrl = photos &&
+            place.imageUrl != null &&
+            place.imageUrl!.isNotEmpty
+        ? place.imageUrl
+        : null;
+    return Marker(
+      key: ValueKey(place.id),
+      point: LatLng(node.lat, node.lon),
+      width: 46,
+      height: 54,
+      alignment: Alignment.topCenter,
+      child: GestureDetector(
+        onTap: () => _showPlaceSheet(place),
+        onLongPress: () => _showPlaceSheet(place),
+        child: _MapPin(
+          saved: isSaved,
+          dimmed: dimmed,
+          imageUrl: imageUrl,
+          pending: place.isPending,
+        ),
+      ),
     );
   }
+
+  /// A group's numbered bubble, centred on its seed. The faded index numbers
+  /// its groups from -1 as the bright one does, so a faded bubble's key is
+  /// marked apart: two markers with one key in the layer would throw.
+  Marker _bubbleMarker(ClusterNode node, {required bool dimmed}) => Marker(
+        key: dimmed ? ValueKey(('faded', node.key)) : ValueKey(node.key),
+        point: LatLng(node.lat, node.lon),
+        width: kClusterMarkerBox,
+        height: kClusterMarkerBox,
+        alignment: Alignment.center,
+        child: ClusterBubble(
+          count: node.count,
+          saved: node.ids.any(_savedPlaceIds.contains),
+          dimmed: dimmed,
+          semanticLabel: '${node.count} spots, zoom in',
+          onTap: (at) => _onClusterTap(node, at),
+        ),
+      );
+
+  // Empty until a tap flies the camera in to the node's places (Task 11).
+  void _onClusterTap(ClusterNode node, Offset at) {}
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -2175,6 +2336,21 @@ class _ExplorePageState extends State<ExplorePage>
     // for exactly this reason -- Explore never got the same treatment.
     _globe.calm = MediaQuery.disableAnimationsOf(context);
     _statusBarHeight = MediaQuery.paddingOf(context).top;
+    // Everything that decides which places cluster, and which fade. Most
+    // builds change none of it, and then this costs one `==`.
+    _clusters.update(
+      (
+        _places,
+        _nearbyActive,
+        _searchQuery,
+        _searchRanks,
+        _selectedCategory?.id,
+        _minRating,
+        _costFilter,
+        _nearbyDistancesMi,
+      ),
+      _splitForClusters,
+    );
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: _globeLightBar ? _globeStatusBar : const SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
@@ -2268,37 +2444,11 @@ class _ExplorePageState extends State<ExplorePage>
                   ),
                 ],
               ),
-              ValueListenableBuilder(
-                valueListenable: _pinView,
-                builder: (context, view, _) => MarkerLayer(
-                markers: _visiblePlaces.map((place) {
-                  final isMatch = _matchesFilters(place);
-                  final isSaved = _savedPlaceIds.contains(place.id);
-                  // Pass the stored path through untouched: the pin resolves
-                  // it to the small variant itself (see PlaceImage).
-                  final imageUrl = view.zoom >= _photoPinMinZoom &&
-                          place.imageUrl != null &&
-                          place.imageUrl!.isNotEmpty
-                      ? place.imageUrl
-                      : null;
-                  return Marker(
-                    point: LatLng(place.latitude, place.longitude),
-                    width: 46,
-                    height: 54,
-                    alignment: Alignment.topCenter,
-                    child: GestureDetector(
-                      onTap: () => _showPlaceSheet(place),
-                      onLongPress: () => _showPlaceSheet(place),
-                      child: _MapPin(
-                        saved: isSaved,
-                        dimmed: !isMatch,
-                        imageUrl: imageUrl,
-                        pending: place.isPending,
-                      ),
-                    ),
-                  );
-                }).toList(),
-                ),
+              // Chosen again only for a new view or new clusters; within a
+              // view a pan just moves the markers it has.
+              ListenableBuilder(
+                listenable: Listenable.merge([_pinView, _clustersReady]),
+                builder: (_, _) => MarkerLayer(markers: _spotMarkers()),
               ),
               // "You are here" — drawn last so it sits above every spot pin.
               if (_myLocation != null) ...[
