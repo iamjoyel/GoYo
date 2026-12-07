@@ -10,6 +10,7 @@ import 'package:flutter_app/services/api_cache.dart';
 import 'package:flutter_app/services/place_clusters.dart';
 import 'package:flutter_app/services/saved_spots_store.dart';
 import 'package:flutter_app/widgets/cluster_bubble.dart';
+import 'package:flutter_app/widgets/soft.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -38,11 +39,20 @@ void main() {
   /// The rows `/api/app/places` answers with, set by each test.
   late List<Map<String, dynamic>> rows;
 
+  /// The filter chips `/api/app/categories` answers with: none, unless a
+  /// test serves some.
+  var categories = <Map<String, dynamic>>[];
+
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    categories = [];
     cache.resetForTest();
     cache.fetcher = (uri, {headers}) async => http.Response(
-      uri.path == '/api/app/places' ? jsonEncode(rows) : '[]',
+      switch (uri.path) {
+        '/api/app/places' => jsonEncode(rows),
+        '/api/app/categories' => jsonEncode(categories),
+        _ => '[]',
+      },
       200,
     );
     store.resetForTest();
@@ -117,28 +127,52 @@ void main() {
     fail('marker at ${m.point} has no node key: $key');
   }
 
+  /// Whether [m] stands for spots a filter hides. A bubble's or a stack's
+  /// key says so, marked ('faded', …); a single spot's pin is keyed by the
+  /// spot either way, and is drawn dimmed.
+  bool isFaded(Marker m) {
+    if (m.key case ValueKey(value: ('faded', _))) return true;
+    final child = m.child;
+    return child is GestureDetector && (child.child as dynamic).dimmed == true;
+  }
+
   /// Checks the markers against [points]' own index at the camera's level:
   /// each is a node of that level (a bubble with that node's count), no
   /// place is in two of them, and every place inside the camera's visible
   /// bounds is in one. Returns how many places the view holds.
-  int expectEachSpotOnce(WidgetTester tester, List<ClusterPoint> points) {
+  ///
+  /// [faded] are the places a filter hides, which have an index of their
+  /// own: the faded markers are read against it and the bright ones against
+  /// [points]. So a bright marker holds only places that match, a faded one
+  /// only places that don't, and between them every place in view is drawn
+  /// once.
+  int expectEachSpotOnce(
+    WidgetTester tester,
+    List<ClusterPoint> points, {
+    List<ClusterPoint> faded = const [],
+  }) {
     final camera = controllerOf(tester).camera;
     final level = PlaceClusterIndex.levelFor(camera.zoom);
-    final nodes = {
-      for (final n in PlaceClusterIndex.build(points).nodesAt(level)) n.key: n,
+    Map<int, ClusterNode> nodesOf(List<ClusterPoint> of) => {
+      for (final n in PlaceClusterIndex.build(of).nodesAt(level)) n.key: n,
     };
+    final bright = nodesOf(points), dim = nodesOf(faded);
     final drawn = <int>{};
     for (final m in markersOf(tester)) {
       final key = nodeKeyOf(m);
-      final node = nodes[key];
+      final isDim = isFaded(m);
+      final node = (isDim ? dim : bright)[key];
       expect(
         node,
         isNotNull,
-        reason: 'marker $key is no node at level $level of the same rows',
+        reason:
+            '${isDim ? 'faded ' : ''}marker $key is no node at level $level '
+            'of the same rows',
       );
       final child = m.child;
       if (child is ClusterBubble) {
         expect(child.count, node!.count, reason: 'bubble $key');
+        expect(child.dimmed, isDim, reason: 'bubble $key');
       }
       for (final id in node!.ids) {
         expect(drawn.add(id), isTrue, reason: 'spot $id is drawn twice');
@@ -146,7 +180,7 @@ void main() {
     }
     final view = camera.visibleBounds;
     final inView = [
-      for (final p in points)
+      for (final p in [...points, ...faded])
         if (view.contains(LatLng(p.lat, p.lon))) p.id,
     ];
     expect(
@@ -159,6 +193,37 @@ void main() {
     );
     return inView.length;
   }
+
+  /// Checks that the faded markers all come before the bright ones, so the
+  /// map draws the spots that match over the spots a filter hides.
+  void expectFadedFirst(WidgetTester tester) {
+    final faded = [for (final m in markersOf(tester)) isFaded(m)];
+    expect(
+      faded.skipWhile((f) => f),
+      everyElement(isFalse),
+      reason: 'a faded marker drawn over a bright one',
+    );
+  }
+
+  /// The Castle category, as `/api/app/categories` and a place's row give
+  /// it.
+  const castle = {'id': 1, 'name': 'Castle', 'icon_name': 'castle'};
+
+  /// Serves the Castle chip, and makes a castle of each row whose id
+  /// [isCastle] picks.
+  void serveCastles(bool Function(int id) isCastle) {
+    categories = [castle];
+    rows = [
+      for (final r in rows)
+        isCastle(r['id'] as int) ? {...r, 'categories': [castle]} : r,
+    ];
+  }
+
+  /// The Castle chip above the map. A tap picks it; a second tap clears the
+  /// filter back to all.
+  final castleChip = find.byWidgetPredicate(
+    (w) => w is SoftChip && w.semanticLabel == 'Filter: Castle',
+  );
 
   group('the Explore map draws clusters', () {
     testWidgets('the opening view gathers the UK into bubbles, each spot '
@@ -728,6 +793,254 @@ void main() {
 
       expect(stackHead(tester).saved, isTrue);
       expect(stackHead(tester).pending, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('spots a filter hides all fade as one stack, its head and '
+        'count together', (tester) async {
+      // Castles all over the fixture's towns, and none of the three here.
+      bool isCastle(int id) => id <= 1000 && id.isEven;
+      serveCastles(isCastle);
+      final match = [
+        for (final p in points)
+          if (isCastle(p.id)) p,
+      ];
+      final rest = [
+        for (final p in points)
+          if (!isCastle(p.id)) p,
+      ];
+      await openAt(tester, 18);
+
+      await tester.tap(castleChip);
+      await settle(tester);
+
+      final node = PlaceClusterIndex.build(
+        rest,
+      ).nodesAt(kClusterTop).singleWhere((n) => n.ids.contains(5001));
+      expect(node.isStack, isTrue);
+      final faded = find.byKey(ValueKey(('faded', 'stack${node.key}')));
+      expect(faded, findsOneWidget);
+      final dim = find.descendant(of: faded, matching: find.byType(Opacity));
+      expect(
+        dim,
+        findsOneWidget,
+        reason: 'one fade over the head and the count, so the head never '
+            'shows through the count',
+      );
+      expect(tester.widget<Opacity>(dim).opacity, kClusterDimmedOpacity);
+      expect(find.descendant(of: dim, matching: pins), findsOneWidget);
+      expect(find.descendant(of: dim, matching: find.text('3')), findsOneWidget);
+      expect(expectEachSpotOnce(tester, match, faded: rest), 3);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('a filter fades the spots it hides', () {
+    // Every other spot a castle, so the two halves lie all through each
+    // other's towns.
+    bool isCastle(int id) => id.isEven;
+    final points = ukPoints(1000);
+    final match = [
+      for (final p in points)
+        if (isCastle(p.id)) p,
+    ];
+    final rest = [
+      for (final p in points)
+        if (!isCastle(p.id)) p,
+    ];
+
+    setUp(() {
+      rows = ukPlacesJson(1000);
+      serveCastles(isCastle);
+    });
+
+    /// Checks the map as a filter draws it: some markers faded and some
+    /// bright, the faded ones first, the bright ones holding each castle in
+    /// view once and the faded ones each other spot in view once.
+    void expectCastlesOverTheRest(WidgetTester tester) {
+      final markers = markersOf(tester);
+      expect(markers.where(isFaded), isNotEmpty);
+      expect(markers.where((m) => !isFaded(m)), isNotEmpty);
+      expectFadedFirst(tester);
+      expect(expectEachSpotOnce(tester, match, faded: rest), greaterThan(0));
+    }
+
+    testWidgets('a chip draws its spots bright over the rest, faded, each '
+        'spot once', (tester) async {
+      await pumpExplore(tester);
+      expect(castleChip, findsOneWidget);
+      expect(
+        markersOf(tester).where(isFaded),
+        isEmpty,
+        reason: 'with no chip picked nothing is hidden',
+      );
+      expectEachSpotOnce(tester, points);
+
+      await tester.tap(castleChip);
+      await settle(tester);
+      expectCastlesOverTheRest(tester);
+
+      // A real view, a quarter screen past its edges, rather than the whole
+      // level the map opens with.
+      controllerOf(tester).move(const LatLng(53.6, -1.2), 7);
+      await settle(tester);
+      expectCastlesOverTheRest(tester);
+
+      await tester.tap(castleChip);
+      await settle(tester);
+      expect(
+        markersOf(tester).where(isFaded),
+        isEmpty,
+        reason: 'the chip cleared, nothing is hidden',
+      );
+      expectEachSpotOnce(tester, points);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('a pan within a level builds nothing again', () {
+    /// Waits, in real time, for clusters built on another isolate to land:
+    /// past 2,000 spots Explore builds them off the UI thread, where fake
+    /// time never reaches. Returns how long they took.
+    Future<Duration> landed(WidgetTester tester) async {
+      final clock = Stopwatch()..start();
+      while (markersOf(tester).isEmpty) {
+        expect(
+          clock.elapsed,
+          lessThan(const Duration(seconds: 30)),
+          reason: 'the clusters never landed',
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      return clock.elapsed;
+    }
+
+    /// Explore with ten thousand spots, the most the engine is timed at,
+    /// once their clusters have landed. Returns how long they took.
+    Future<Duration> openBig(WidgetTester tester) async {
+      rows = ukPlacesJson(10000);
+      await pumpExplore(tester);
+      expect(
+        markersOf(tester),
+        isEmpty,
+        reason: 'ten thousand spots build on another isolate, so nothing is '
+            'drawn until they land',
+      );
+      return landed(tester);
+    }
+
+    /// Moves the map to a view of its own at zoom 6.2: the opening markers
+    /// are the whole level, chosen before the map has said where it is.
+    Future<void> lookAround(WidgetTester tester) async {
+      controllerOf(tester).move(const LatLng(54.5, -2.0), 6.2);
+      await settle(tester);
+    }
+
+    /// Moves the map [by] screen pixels at its zoom, as a drag would.
+    Future<void> panBy(WidgetTester tester, Offset by) async {
+      final map = controllerOf(tester);
+      final camera = map.camera;
+      map.move(
+        camera.unprojectAtZoom(camera.projectAtZoom(camera.center) + by),
+        camera.zoom,
+      );
+      await tester.pump();
+    }
+
+    testWidgets('a pan of a few pixels keeps the very markers it had', (
+      tester,
+    ) async {
+      await openBig(tester);
+      await lookAround(tester);
+      final before = markersOf(tester);
+      final from = controllerOf(tester).camera.center;
+
+      for (var i = 0; i < 3; i++) {
+        await panBy(tester, const Offset(10, 0));
+      }
+
+      expect(controllerOf(tester).camera.center, isNot(from));
+      expect(
+        identical(markersOf(tester), before),
+        isTrue,
+        reason: 'the same nodes just move with the map',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a zoom within a level keeps them too, and the next level '
+        'chooses again', (tester) async {
+      await openBig(tester);
+      await lookAround(tester);
+      final before = markersOf(tester);
+      final centre = controllerOf(tester).camera.center;
+
+      controllerOf(tester).move(centre, 6.8);
+      await tester.pump();
+      expect(
+        identical(markersOf(tester), before),
+        isTrue,
+        reason: 'zoom 6.8 draws level 6, as 6.2 does',
+      );
+
+      controllerOf(tester).move(centre, 7.1);
+      await tester.pump();
+      expect(identical(markersOf(tester), before), isFalse);
+      expectEachSpotOnce(tester, ukPoints(10000));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('saving a spot redraws its marker from the clusters it has', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({'user_email': 'ada@example.com'});
+      store.client = MockClient(
+        (req) async =>
+            http.Response(req.method == 'GET' ? '[]' : '{}', 200),
+      );
+      final took = await openBig(tester);
+      final before = markersOf(tester);
+
+      await tester.tap(find.byTooltip('Save spot').first);
+      await settle(tester);
+
+      final after = markersOf(tester);
+      expect(identical(after, before), isFalse);
+      // The opening view draws the whole level, so the saved spot's node is
+      // one of the markers, before the save and after it.
+      final saved = store.ids.single;
+      final node = PlaceClusterIndex.build(ukPoints(10000))
+          .nodesAt(
+            PlaceClusterIndex.levelFor(controllerOf(tester).camera.zoom),
+          )
+          .singleWhere((n) => n.ids.contains(saved));
+      bool showsSaved(List<Marker> markers) {
+        final child = markers.singleWhere((m) => nodeKeyOf(m) == node.key).child;
+        return child is ClusterBubble
+            ? child.saved
+            : ((child as GestureDetector).child as dynamic).saved as bool;
+      }
+
+      expect(showsSaved(before), isFalse);
+      expect(showsSaved(after), isTrue);
+
+      // Explore keeps its clusters private, so this watches for new ones
+      // landing instead. Ten thousand spots build on another isolate, in
+      // their own time: three times as long as the first build took, and
+      // more, is room for any. The markers are still the ones the save
+      // drew, so no clusters landed, and none were built.
+      await tester.runAsync(
+        () => Future<void>.delayed(took * 3 + const Duration(seconds: 1)),
+      );
+      await settle(tester);
+      expect(
+        identical(markersOf(tester), after),
+        isTrue,
+        reason: 'a save changes no cluster, so none were built again',
+      );
       expect(tester.takeException(), isNull);
     });
   });
