@@ -26,6 +26,7 @@ import 'services/json_body.dart';
 import 'services/location_access.dart';
 import 'services/plurals.dart';
 import 'services/tile_cache.dart';
+import 'services/earth_tiles.dart' show kOsmTileUrl, kMapUserAgentPackage;
 import 'services/foreground_poller.dart';
 import 'services/tab_refresh.dart';
 import 'services/visit_photos.dart';
@@ -2016,8 +2017,10 @@ class _ExplorePageState extends State<ExplorePage>
               // ocean, green parks, tinted roads, like the classic
               // Google-map look. No dark-mode inversion filter.
               TileLayer(
-                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                userAgentPackageName: 'com.goyonders.goyo',
+                // The Earth surface below the floor takes the same tiles
+                // the same way (earth_tiles.dart), so the two match.
+                urlTemplate: kOsmTileUrl,
+                userAgentPackageName: kMapUserAgentPackage,
                 // Disk-cache tiles as they're viewed, so anywhere already
                 // looked at still paints with no signal.
                 tileProvider: DiskCacheTileProvider(),
