@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import '../app_theme.dart';
 import '../services/earth_tiles.dart';
 import '../services/globe_assets.dart';
+import 'cluster_bubble.dart';
 import 'earth_pins.dart';
 import 'earth_surface.dart';
 import 'globe_controller.dart';
@@ -264,8 +265,8 @@ class _GlobeViewState extends State<GlobeView> {
 
   // ---------------------------------------------------------------- badges
 
-  /// The badges follow the text size, up to a point: past 1.3 a count no
-  /// longer fits its circle. Read in build, never from inside the paint.
+  /// The counts follow the text size as the map's bubbles do, through
+  /// [clusterLabelScaler]. Read in build, never from inside the paint.
   void _useScaler(TextScaler scaler) {
     if (scaler == _labelScaler) return;
     for (final p in _labels.values) {
@@ -275,20 +276,15 @@ class _GlobeViewState extends State<GlobeView> {
     _labelScaler = scaler;
   }
 
-  /// Count badges, laid out once per count rather than once per frame.
+  /// The bubbles' counts, laid out once per label rather than once per
+  /// frame. The map's own text, so a bubble reads the same either side of
+  /// the hand-over; no cap, since the bubble's own label shortens to "1.2k".
   TextPainter _label(int count) {
-    final text = count > 99 ? '99+' : '$count';
     final scaler = _labelScaler ?? TextScaler.noScaling;
     return _labels.putIfAbsent(
-      text,
+      clusterLabel(count),
       () => TextPainter(
-        text: TextSpan(
-          text: text,
-          style: GoYoType.caption.copyWith(
-            color: Colors.white,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
+        text: clusterLabelSpan(count),
         textDirection: TextDirection.ltr,
         textScaler: scaler,
       )..layout(),
@@ -391,9 +387,7 @@ class _GlobeViewState extends State<GlobeView> {
           bottom: widget.restBottom,
         );
         _size = box.biggest;
-        _useScaler(
-          MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3),
-        );
+        _useScaler(clusterLabelScaler(MediaQuery.textScalerOf(context)));
         final here = widget.here;
         final globe = Stack(
           fit: StackFit.expand,

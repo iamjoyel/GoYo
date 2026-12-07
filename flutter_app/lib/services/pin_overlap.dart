@@ -12,9 +12,10 @@ const double kPinOverlap = 10;
 /// pins are drawn on top, so they are the ones kept. [look] is whatever tells
 /// two pins apart: a saved spot is never dropped for a plain one above it.
 ///
-/// The map's pins (explore_page.dart) and the Earth surface's
-/// (widgets/earth_pins.dart) both go through here, so at the floor the two
-/// draw the same pins.
+/// The Earth surface's pins (widgets/earth_pins.dart) go through here. The
+/// map's no longer do: its cluster index (services/place_clusters.dart)
+/// never draws two markers that close, and the surface draws that index's
+/// floor, so at the floor this leaves out nothing the map shows.
 List<T> topmostPins<T>(
   List<T> pins, {
   required Offset Function(T pin) at,

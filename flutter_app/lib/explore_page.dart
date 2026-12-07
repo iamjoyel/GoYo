@@ -1335,19 +1335,49 @@ class _ExplorePageState extends State<ExplorePage>
     }
   }
 
-  /// The spots for the globe: every mappable one, looking as its map pin.
-  List<EarthPin> _globePins() => [
-        for (final p in _places)
-          if (p.hasValidLocation)
-            EarthPin(
-              id: p.id,
-              lat: p.latitude,
-              lon: p.longitude,
-              saved: _savedPlaceIds.contains(p.id),
-              pending: p.isPending,
-              dimmed: !_matchesFilters(p),
-            ),
-      ];
+  /// The spots for the globe: the map's own markers at the floor, where the
+  /// two swap, in the map's order (faded under bright). A spot is its pin,
+  /// a group the map's bubble, both at the node's point, so the swap never
+  /// shows. Nothing until the first index is built, as on the map.
+  List<EarthPin> _globePins() {
+    final pair = _clusters.current;
+    if (pair == null) return const [];
+    final byId = _placesById;
+    final pins = <EarthPin>[];
+    void add(PlaceClusterIndex? index, {required bool dimmed}) {
+      if (index == null) return;
+      for (final node in index.nodesAt(kClusterFloor)) {
+        if (node.isSingle) {
+          final place = byId[node.key];
+          if (place == null) continue;
+          pins.add(EarthPin(
+            id: place.id,
+            lat: node.lat,
+            lon: node.lon,
+            saved: _savedPlaceIds.contains(place.id),
+            pending: place.isPending,
+            dimmed: dimmed,
+          ));
+        } else {
+          // Both indexes number their groups from -1, so this id may repeat:
+          // the globe answers a bubble's tap with its members, never its id.
+          pins.add(EarthPin(
+            id: node.key,
+            lat: node.lat,
+            lon: node.lon,
+            saved: node.ids.any(_savedPlaceIds.contains),
+            dimmed: dimmed,
+            count: node.count,
+            members: node.ids,
+          ));
+        }
+      }
+    }
+
+    add(pair.rest, dimmed: true);
+    add(pair.match, dimmed: false);
+    return pins;
+  }
 
   /// The places the map can draw, as the cluster index takes them: those
   /// that pass the filters, and those a filter hides, which are drawn faded
