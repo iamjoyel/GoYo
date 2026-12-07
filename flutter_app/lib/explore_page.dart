@@ -39,6 +39,7 @@ import 'services/globe_handover.dart';
 import 'services/map_tile_watch.dart';
 import 'services/place_clusters.dart';
 import 'widgets/cluster_bubble.dart';
+import 'widgets/action_popover.dart';
 import 'widgets/globe_config.dart';
 import 'widgets/earth_pins.dart' show EarthPin;
 import 'widgets/globe_controller.dart';
@@ -1431,8 +1432,12 @@ class _ExplorePageState extends State<ExplorePage>
           if (place == null) continue;
           markers.add(
               _pinMarker(place, node, dimmed: dimmed, photos: photos));
+        } else if (node.isStack && view.level >= kClusterTop) {
+          final stack =
+              _stackMarker(node, byId, dimmed: dimmed, photos: photos);
+          if (stack != null) markers.add(stack);
         } else {
-          // Stacks are bubbles too, until they get a pin of their own.
+          // A stack further out is a bubble too; its tap lists the spots.
           markers.add(_bubbleMarker(node, dimmed: dimmed));
         }
       }
@@ -1449,13 +1454,7 @@ class _ExplorePageState extends State<ExplorePage>
   Marker _pinMarker(PlaceModel place, ClusterNode node,
       {required bool dimmed, required bool photos}) {
     final isSaved = _savedPlaceIds.contains(place.id);
-    // Pass the stored path through untouched: the pin resolves
-    // it to the small variant itself (see PlaceImage).
-    final imageUrl = photos &&
-            place.imageUrl != null &&
-            place.imageUrl!.isNotEmpty
-        ? place.imageUrl
-        : null;
+    final imageUrl = _pinPhoto(place, photos: photos);
     return Marker(
       key: ValueKey(place.id),
       point: LatLng(node.lat, node.lon),
@@ -1475,6 +1474,88 @@ class _ExplorePageState extends State<ExplorePage>
     );
   }
 
+  /// The photo a pin shows for [place], if any. Pass the stored path
+  /// through untouched: the pin resolves it to the small variant itself
+  /// (see PlaceImage).
+  String? _pinPhoto(PlaceModel place, {required bool photos}) =>
+      photos && place.imageUrl != null && place.imageUrl!.isNotEmpty
+          ? place.imageUrl
+          : null;
+
+  /// Spots on one point, at the top zoom: one pin for them all, with how
+  /// many on its shoulder. The pin is the spot most worth seeing, saved
+  /// before waiting for review before the rest, so a saved spot never hides
+  /// under one that isn't; then the smallest id, so the choice holds still
+  /// from build to build. Keyed apart from bubbles and pins, and faded apart
+  /// from bright, as bubbles are. Null when every spot in it has left the
+  /// list, as a single's pin is.
+  Marker? _stackMarker(ClusterNode node, Map<int, PlaceModel> byId,
+      {required bool dimmed, required bool photos}) {
+    int rank(PlaceModel p) =>
+        _savedPlaceIds.contains(p.id) ? 0 : (p.isPending ? 1 : 2);
+    PlaceModel? lead;
+    for (final id in node.ids) {
+      final place = byId[id];
+      if (place == null) continue;
+      if (lead == null ||
+          rank(place) < rank(lead) ||
+          (rank(place) == rank(lead) && place.id < lead.id)) {
+        lead = place;
+      }
+    }
+    if (lead == null) return null;
+
+    Widget pin = Stack(
+      // The count sits on the head's shoulder, past the marker's edge.
+      clipBehavior: Clip.none,
+      fit: StackFit.expand,
+      children: [
+        _MapPin(
+          saved: _savedPlaceIds.contains(lead.id),
+          dimmed: false,
+          imageUrl: _pinPhoto(lead, photos: photos),
+          pending: lead.isPending,
+        ),
+        Positioned(top: -4, right: -6, child: _StackCount(count: node.count)),
+      ],
+    );
+    // Faded as one, as a dimmed pin is, so the head never shows through the
+    // count.
+    if (dimmed) pin = Opacity(opacity: kClusterDimmedOpacity, child: pin);
+
+    return Marker(
+      key: dimmed
+          ? ValueKey(('faded', 'stack${node.key}'))
+          : ValueKey('stack${node.key}'),
+      point: LatLng(node.lat, node.lon),
+      width: 46,
+      height: 54,
+      alignment: Alignment.topCenter,
+      child: Builder(
+        builder: (marker) => Semantics(
+          container: true,
+          button: true,
+          label: '${node.count} spots here',
+          excludeSemantics: true,
+          onTap: () => _showStackFrom(marker, node),
+          child: GestureDetector(
+            onTapUp: (d) => _showStack(node, d.globalPosition),
+            onLongPress: () => _showStackFrom(marker, node),
+            child: pin,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// A long press or a screen reader's double-tap has no lift point to
+  /// open from, so the list opens from the middle of the stack's marker.
+  void _showStackFrom(BuildContext marker, ClusterNode node) {
+    final box = marker.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    _showStack(node, box.localToGlobal(box.size.center(Offset.zero)));
+  }
+
   /// A group's numbered bubble, centred on its seed. The faded index numbers
   /// its groups from -1 as the bright one does, so a faded bubble's key is
   /// marked apart: two markers with one key in the layer would throw.
@@ -1488,7 +1569,10 @@ class _ExplorePageState extends State<ExplorePage>
           count: node.count,
           saved: node.ids.any(_savedPlaceIds.contains),
           dimmed: dimmed,
-          semanticLabel: '${node.count} spots, zoom in',
+          // A stack's tap lists its spots rather than zooming in.
+          semanticLabel: node.isStack
+              ? '${node.count} spots here'
+              : '${node.count} spots, zoom in',
           onTap: (at) => _onClusterTap(node, at),
         ),
       );
@@ -1505,8 +1589,37 @@ class _ExplorePageState extends State<ExplorePage>
     _mapGoOn(clusterFlightTarget(node, _mapController.camera, _fitPadding));
   }
 
-  // Task 12 opens the list of the stack's spots here.
-  void _showStack(ClusterNode node, Offset at) {}
+  /// A stack never comes apart, so its spots are listed by name instead, and
+  /// each opens its own sheet. The card scrolls by itself when the list is
+  /// long. A spot the new list dropped is left out, as it has no pin either.
+  void _showStack(ClusterNode node, Offset at) {
+    final byId = _placesById;
+    final places = [
+      for (final id in node.ids) ?byId[id],
+    ]..sort((a, b) {
+        final byName =
+            a.placeName.toLowerCase().compareTo(b.placeName.toLowerCase());
+        return byName != 0 ? byName : a.id.compareTo(b.id);
+      });
+    if (places.isEmpty) return;
+    ActionPopover.show(
+      context: context,
+      anchorPoint: at,
+      header: Text('${places.length} spots here', style: GoYoType.strongSmall),
+      actions: [
+        for (final place in places)
+          PopoverAction(
+            icon: Icons.place_rounded,
+            label: place.placeName,
+            // It runs once the list has closed, by when the page may have
+            // gone too.
+            onSelected: () {
+              if (mounted) _showPlaceSheet(place);
+            },
+          ),
+      ],
+    );
+  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -3543,6 +3656,45 @@ class _MapPin extends StatelessWidget {
       return Opacity(opacity: 0.3, child: pin);
     }
     return pin;
+  }
+}
+
+/// How many spots a stack's pin stands for: an accent disc in a white ring,
+/// as the bubble's saved dot is, which stretches sideways into a pill rather
+/// than let a long count spill out of it.
+class _StackCount extends StatelessWidget {
+  final int count;
+
+  const _StackCount({required this.count});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+      // Enough for a pill's digits to clear its round ends; two digits still
+      // sit in the disc.
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      alignment: Alignment.center,
+      decoration: ShapeDecoration(
+        color: GoYo.accent,
+        shape: const StadiumBorder(
+          side: BorderSide(color: Colors.white, width: 1.5),
+        ),
+      ),
+      child: Text(
+        clusterLabel(count),
+        // Clamped as the bubble's count is, past which it no longer fits.
+        textScaler: clusterLabelScaler(MediaQuery.textScalerOf(context)),
+        style: GoYoType.caption.copyWith(
+          color: Colors.white,
+          fontWeight: FontWeight.w700,
+          // No leading: at the largest text size the disc stays round.
+          height: 1,
+          // Tabular, as the bubble's, so a count never shifts sideways.
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
   }
 }
 
