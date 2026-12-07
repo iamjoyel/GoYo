@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter_app/services/earth_projection.dart';
+import 'package:flutter_app/services/globe_geometry.dart' as globe;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -91,6 +92,93 @@ void main() {
       ]) {
         expect(mercatorScreen(10, 10, bad), isNull);
       }
+    });
+  });
+  group('globe (Task 2)', () {
+    test('agrees with the globe maths it replaces, at any bearing', () {
+      final rnd = math.Random(11);
+      var compared = 0;
+      for (var i = 0; i < 300; i++) {
+        final cam = EarthCamera(
+          lat: -80 + rnd.nextDouble() * 160,
+          lon: -180 + rnd.nextDouble() * 360,
+          zoom: 1 + rnd.nextDouble() * 3,
+          bearing: rnd.nextDouble() * 360,
+          size: const Size(412, 915),
+        );
+        final lat = -89 + rnd.nextDouble() * 178;
+        final lon = -180 + rnd.nextDouble() * 360;
+        final want = globe.project(
+          globe.GlobeCamera(
+            lat: cam.lat,
+            lon: cam.lon,
+            radius: cam.radius,
+            disc: cam.centre,
+            roll: cam.bearing * math.pi / 180,
+          ),
+          lat,
+          lon,
+        );
+        final got = orthoScreen(lat, lon, cam);
+        expect(got == null, want == null);
+        if (got == null || want == null) continue;
+        expect((got - want).distance, lessThan(1e-9));
+        compared++;
+      }
+      expect(compared, greaterThan(100));
+    });
+
+    test('shows the centre at the map\'s scale and bearing', () {
+      // A step of a ten-thousandth of a degree east and north of the centre
+      // has to move the same on the globe as on the map, at any latitude.
+      for (final lat in [-78.0, -45.0, 0.0, 30.0, 54.5, 78.0]) {
+        for (final bearing in [0.0, 37.0, 211.0]) {
+          final cam = EarthCamera(
+            lat: lat,
+            lon: 20,
+            zoom: 3.4,
+            bearing: bearing,
+            size: const Size(412, 915),
+          );
+          for (final (dLat, dLon) in [(0.0, 1e-4), (1e-4, 0.0)]) {
+            final m = mercatorScreen(lat + dLat, 20 + dLon, cam)! - cam.centre;
+            final o = orthoScreen(lat + dLat, 20 + dLon, cam)! - cam.centre;
+            expect((m - o).distance / m.distance, lessThan(1e-4));
+          }
+        }
+      }
+    });
+
+    test('the radius is the map\'s scale at the centre latitude', () {
+      final cam = EarthCamera(
+        lat: 60,
+        lon: 0,
+        zoom: 4,
+        size: const Size(412, 915),
+      );
+      // 4096 px of world over 2π radians, stretched by 1/cos 60° = 2.
+      expect(cam.radius, closeTo(4096 / (2 * math.pi) * 2, 1e-9));
+    });
+
+    test('the far side is not drawn, and NaN answers null', () {
+      final cam = EarthCamera(
+        lat: 0,
+        lon: 0,
+        zoom: 2,
+        size: const Size(412, 915),
+      );
+      expect(orthoScreen(0, 180, cam), isNull);
+      expect(orthoScreen(0, 89, cam), isNull); // inside the limb cut
+      expect(orthoScreen(0, 88, cam), isNotNull);
+      expect(orthoScreen(double.nan, 0, cam), isNull);
+      expect(
+        orthoScreen(
+          0,
+          0,
+          EarthCamera(lat: 0, lon: 0, zoom: double.nan, size: cam.size),
+        ),
+        isNull,
+      );
     });
   });
 }

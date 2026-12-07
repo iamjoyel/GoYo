@@ -15,13 +15,17 @@
 /// same bearing, so the middle of the screen stays put while the edges curl
 /// away.
 ///
-/// Like `globe_geometry.dart`, this file imports only dart:math and dart:ui:
-/// every case is a fast unit test, and the painter, the pins, the hit test and
-/// the gestures all read the same positions from it.
+/// Like `globe_geometry.dart`, whose rotation it reuses, this file imports
+/// only dart:math, dart:typed_data and dart:ui: every case is a fast unit
+/// test, and the painter, the pins, the hit test and the gestures all read the
+/// same positions from it.
 library;
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui';
+
+import 'globe_geometry.dart' show kFarSideZ, radiusForZoom, viewToWorld;
 
 const double _deg = math.pi / 180;
 
@@ -70,6 +74,19 @@ class EarthCamera {
   /// Screen px per radian of longitude on the flat map: 256·2^zoom / 2π.
   late final double perRad = 256 * math.pow(2, zoom) / (2 * math.pi);
 
+  /// The globe's radius in px: the map's scale at the centre latitude
+  /// (`radiusForZoom`), so the centre shows the same size either way.
+  ///
+  /// It grows as the centre turns towards a pole, as the map's scale does.
+  /// The whole-Earth globe keeps its size while it turns because its camera
+  /// moves the zoom down as the latitude rises, not because the radius
+  /// ignores latitude: a radius that left the 1/cos φ out anywhere in the band
+  /// would make the picture outrun the fingers in a pinch.
+  late final double radius = radiusForZoom(zoom, lat);
+
+  /// View → world at a bearing of 0; the bearing is turned on screen after.
+  late final Float64List _toWorld = viewToWorld(lat, lon, 0);
+
   late final double _cosB = math.cos(bearing * _deg);
   late final double _sinB = math.sin(bearing * _deg);
   late final double _merc0 = mercatorY(lat);
@@ -105,4 +122,36 @@ Offset? mercatorScreen(double latDeg, double lonDeg, EarthCamera cam) {
   final x = (lonDeg - cam.lon) * _deg * cam.perRad;
   final y = -(mercatorY(latDeg) - cam._merc0) * cam.perRad;
   return _place(cam, x, y);
+}
+
+/// A place's view coordinates on the unit sphere: x right, y up, z towards
+/// the viewer, at a bearing of 0. Mᵀ·world, as `globe_geometry.project`.
+({double x, double y, double z}) _view(
+  EarthCamera cam,
+  double latDeg,
+  double lonDeg,
+) {
+  final m = cam._toWorld;
+  final cp = math.cos(latDeg * _deg);
+  final wx = cp * math.sin(lonDeg * _deg);
+  final wy = math.sin(latDeg * _deg);
+  final wz = cp * math.cos(lonDeg * _deg);
+  return (
+    x: m[0] * wx + m[3] * wy + m[6] * wz,
+    y: m[1] * wx + m[4] * wy + m[7] * wz,
+    z: m[2] * wx + m[5] * wy + m[8] * wz,
+  );
+}
+
+/// Where the whole globe draws a place: orthographic, at [EarthCamera.radius]
+/// round the viewport centre, turned by the bearing.
+///
+/// Null on the far side, past the same limb cut ([kFarSideZ]) as the globe
+/// it replaces, and for NaN or infinite input (the z gate is written so NaN
+/// fails it).
+Offset? orthoScreen(double latDeg, double lonDeg, EarthCamera cam) {
+  if (!latDeg.isFinite || !lonDeg.isFinite || !cam.isFinite) return null;
+  final v = _view(cam, latDeg, lonDeg);
+  if (!(v.z >= kFarSideZ)) return null;
+  return _place(cam, cam.radius * v.x, -cam.radius * v.y);
 }
