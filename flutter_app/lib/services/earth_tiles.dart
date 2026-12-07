@@ -322,6 +322,23 @@ class EarthAtlas {
 
 typedef _Key = (int, int, int);
 
+/// A finished picture made outside [EarthTiles], for painter tests.
+@visibleForTesting
+EarthAtlas debugEarthAtlas(AtlasWindow window, ui.Image image) =>
+    EarthAtlas._(window, image, true, const {});
+
+/// Puts [atlas] on screen in [tiles] as if its tiles had all landed, for
+/// painter tests; the picture it replaces is let go.
+@visibleForTesting
+void debugSetEarthAtlas(EarthTiles tiles, EarthAtlas atlas) {
+  final old = tiles._atlas;
+  tiles
+    .._wanted = atlas.window
+    .._atlas = atlas;
+  old?.image.dispose();
+  tiles._changed();
+}
+
 /// Keeps the picture for the window Explore's surface wants: loads its tiles
 /// a few at a time, tries a failed one again, and puts the picture together
 /// as they land.
@@ -441,6 +458,8 @@ class EarthTiles extends ChangeNotifier {
     _disposed = true;
     super.dispose();
   }
+
+  void _changed() => notifyListeners();
 
   bool _settled(_Key k) {
     if (_landed.containsKey(k) || _failed.containsKey(k)) return true;
