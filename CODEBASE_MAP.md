@@ -488,7 +488,7 @@ the full original for pre-variant uploads and GIFs) · `user_avatar.dart`
 (circle over `PeopleImage`: thumb ≤ radius 60, medium above, decoded at its
 diameter; optional `placeholder`) · `place_image.dart` (place photos; its
 thumb preview shares a real thumb's disk key) ·
-`safe_map_camera.dart` · `under_sheet.dart` (clips Explore's map to what its list leaves in view) ·
+`safe_map_camera.dart` · `under_sheet.dart` (clips Explore's map to what its list leaves in view; `SheetCover`, the list's share of the page, which the globe's OSM credit rides just above) ·
 `globe_view.dart` (the Explore globe: `EarthSurface` under the map's pins and
 puck, drawn as pictures and clustered; the OSM credit on screen; tap →
 `onMarkerTap`/`onClusterTap`; an empty box when hidden, `IgnorePointer` while

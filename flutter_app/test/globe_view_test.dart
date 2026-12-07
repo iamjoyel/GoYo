@@ -1,7 +1,9 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/services/earth_projection.dart';
 import 'package:flutter_app/services/earth_tiles.dart';
 import 'package:flutter_app/services/globe_assets.dart';
@@ -60,6 +62,7 @@ void main() {
     LatLng? here,
     Widget? puck = const ColoredBox(color: Color(0xFFFF0000)),
     ImageProvider? puckImage,
+    ValueListenable<double>? listCover,
   }) => MaterialApp(
     home: Scaffold(
       body: Stack(
@@ -89,6 +92,7 @@ void main() {
               onCreditTap: () => creditTaps++,
               restTop: 150,
               restBottom: 300,
+              listCover: listCover,
             ),
           ),
         ],
@@ -109,6 +113,7 @@ void main() {
     List<EarthPin> pins = const [lone, pairA, pairB],
     LatLng? here,
     bool show = true,
+    ValueListenable<double>? listCover,
   }) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
@@ -134,7 +139,7 @@ void main() {
     expect(ok, isTrue);
     c = GlobeController(vsync: const TestVSync());
     addTearDown(c.dispose);
-    await tester.pumpWidget(page(pins: pins, here: here));
+    await tester.pumpWidget(page(pins: pins, here: here, listCover: listCover));
     await drawArt(tester);
     if (!show) return;
     c.enterAnimated(lat: 0, lon: 0);
@@ -387,6 +392,30 @@ void main() {
     expect(creditTaps, 1);
     expect(taps, isEmpty);
     handle.dispose();
+  });
+
+  testWidgets('the credit sits at the very bottom of what shows, just above '
+      'the list, wherever the list is', (tester) async {
+    final list = ValueNotifier<double>(0.2);
+    addTearDown(list.dispose);
+    await pumpGlobe(tester, listCover: list);
+    double creditBottom() =>
+        tester.getRect(find.text('© OpenStreetMap contributors')).bottom;
+    // 800 tall: the list covers the bottom fifth.
+    expect(creditBottom(), 800 - 160 - GoYoSpace.sm);
+
+    list.value = 0.5;
+    await tester.pump();
+    expect(creditBottom(), 800 - 400 - GoYoSpace.sm,
+        reason: 'it moves with the list, not with the resting band');
+    expect(c.phase, GlobePhase.shown);
+  });
+
+  testWidgets('with no list to follow the credit sits above the resting band',
+      (tester) async {
+    await pumpGlobe(tester);
+    expect(tester.getRect(find.text('© OpenStreetMap contributors')).bottom,
+        800 - 300 - GoYoSpace.sm);
   });
 
   testWidgets('settles with nothing ticking', (tester) async {

@@ -117,6 +117,41 @@ void main() {
     expect(shown(), 600, reason: 'the sheet has not slid in yet');
   });
 
+  testWidgets('what the sheet covers, as a share of the page, follows the '
+      'sheet', (tester) async {
+    final sheet = DraggableScrollableController();
+    final slide = AnimationController(vsync: tester, value: 1);
+    addTearDown(slide.dispose);
+    final cover = SheetCover(sheet, slide);
+    expect(cover.value, 0, reason: 'no sheet yet');
+    await tester.pumpWidget(MaterialApp(
+      home: Stack(children: [
+        DraggableScrollableSheet(
+          controller: sheet,
+          initialChildSize: 0.4,
+          minChildSize: 0.2,
+          maxChildSize: 1,
+          builder: (_, scroll) => ListView(controller: scroll),
+        ),
+      ]),
+    ));
+    expect(cover.value, closeTo(0.4, 1e-9));
+
+    var told = 0;
+    void heard() => told++;
+    cover.addListener(heard);
+    sheet.jumpTo(0.2);
+    await tester.pump();
+    expect(cover.value, closeTo(0.2, 1e-9));
+    expect(told, greaterThan(0));
+
+    slide.value = 0.9;
+    expect(cover.value, closeTo(0.1, 1e-9), reason: 'still sliding in');
+    slide.value = 0;
+    expect(cover.value, 0, reason: 'the sheet has not slid in yet');
+    cover.removeListener(heard);
+  });
+
   test('moving the map rebuilds the pins, not the page', () {
     final s = File('lib/explore_page.dart')
         .readAsStringSync()

@@ -93,6 +93,13 @@ void main() {
       expect(args, contains("'https://www.openstreetmap.org/copyright'"));
     });
 
+    test('its credit follows the list, as the clip on the map does', () {
+      final globe = s.substring(s.indexOf('GlobeView('));
+      final args = globe.substring(0, globe.indexOf('restBottom:'));
+      expect(args, contains('listCover: _sheetCover'));
+      expect(s, contains('SheetCover(_sheetController, _slideAnimation)'));
+    });
+
     test('the status bar turns light only where space shows behind it', () {
       final region = s.substring(s.indexOf('AnnotatedRegion<'));
       expect(region.substring(0, 200), contains('_globeLightBar'));

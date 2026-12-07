@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:latlong2/latlong.dart';
@@ -45,6 +46,7 @@ class GlobeView extends StatefulWidget {
     this.onCreditTap,
     this.restTop = 0,
     this.restBottom = 0,
+    this.listCover,
   });
 
   final GlobeController controller;
@@ -78,6 +80,11 @@ class GlobeView extends StatefulWidget {
 
   /// The band the globe rests in: below the search chips, above the list.
   final double restTop, restBottom;
+
+  /// How much of the page the list covers from the bottom, 0 to 1, as it
+  /// moves: the OpenStreetMap credit sits at the very bottom of what shows,
+  /// just above the list. Null keeps it above the resting band.
+  final ValueListenable<double>? listCover;
 
   @override
   State<GlobeView> createState() => _GlobeViewState();
@@ -337,6 +344,33 @@ class _GlobeViewState extends State<GlobeView> {
     );
   }
 
+  Widget _credit(double height) {
+    final credit = Semantics(
+      button: widget.onCreditTap != null,
+      child: GestureDetector(
+        onTap: widget.onCreditTap,
+        child: Text(
+          '© OpenStreetMap contributors',
+          style: GoYoType.caption.copyWith(
+            color: Colors.white.withValues(alpha: 0.7),
+          ),
+        ),
+      ),
+    );
+    Widget at(double bottom, Widget child) => Positioned(
+          left: GoYoSpace.md,
+          bottom: bottom + GoYoSpace.sm,
+          child: child,
+        );
+    final cover = widget.listCover;
+    if (cover == null) return at(widget.restBottom, credit);
+    return ValueListenableBuilder<double>(
+      valueListenable: cover,
+      child: credit,
+      builder: (context, share, child) => at(share * height, child!),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     _ratio = MediaQuery.devicePixelRatioOf(context);
@@ -411,24 +445,11 @@ class _GlobeViewState extends State<GlobeView> {
                 ),
               ),
             ),
-            // The map's tiles, so the map's credit: where the map keeps its
-            // own, above the list.
-            Positioned(
-              left: GoYoSpace.md,
-              bottom: widget.restBottom + GoYoSpace.sm,
-              child: Semantics(
-                button: widget.onCreditTap != null,
-                child: GestureDetector(
-                  onTap: widget.onCreditTap,
-                  child: Text(
-                    '© OpenStreetMap contributors',
-                    style: GoYoType.caption.copyWith(
-                      color: Colors.white.withValues(alpha: 0.7),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            // The map's tiles, so the map's credit, at the very bottom of
+            // what shows: just above the list, wherever the list is, rather
+            // than where it rests, which left it mid-screen over the space
+            // once the list was pulled down.
+            _credit(box.biggest.height),
           ],
         );
         return ListenableBuilder(

@@ -280,6 +280,11 @@ class _ExplorePageState extends State<ExplorePage>
 
   late final AnimationController _slideController;
   late final Animation<double> _slideAnimation;
+
+  /// How much of the page the list covers, as it moves: the globe's credit
+  /// sits just above it.
+  late final SheetCover _sheetCover =
+      SheetCover(_sheetController, _slideAnimation);
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   /// The latest typo-tolerant answer for the search text, and the pause in
@@ -2358,6 +2363,7 @@ class _ExplorePageState extends State<ExplorePage>
                 if (place != null) _showPlaceSheet(place);
               },
               onClusterTap: _flyToCluster,
+              listCover: _sheetCover,
               restTop: _mapButtonsTop(context),
               restBottom: MediaQuery.sizeOf(context).height * _sheetRestSize,
             ),
