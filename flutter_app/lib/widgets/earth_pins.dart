@@ -1,17 +1,20 @@
-/// GoYo's spots, and you, on the Earth surface: the map's own pins, standing
-/// where [earthScreen] puts their places.
+/// GoYo's spots, and you, on the Earth surface: the map's own pins and
+/// bubbles, standing where [earthScreen] puts their places.
 ///
-/// From zoom 4 to 3 the pins are the map's, unchanged: the same picture, the
-/// same box (Explore's 46 × 54 `Marker`, its point at the bottom middle), the
-/// same order, so nothing about them changes at the swap. Below 3 the whole
-/// globe is in view and pins pile up, so they gather into clusters: each pin
-/// slides from its place to its cluster's centre as the zoom falls to 2.5,
-/// and the cluster's count fades in as it goes. The slide is a function of
+/// From zoom 4 to 3 they are the map's, unchanged: the same picture, the
+/// same box (Explore's 46 × 54 pin `Marker`, its point at the bottom middle;
+/// its 56 × 56 bubble `Marker`, centred on its point), the same order, so
+/// nothing about them changes at the swap. Below 3 the whole globe is in
+/// view and they pile up, so pins gather into clusters and bubbles into
+/// bigger bubbles: each slides from its place to its cluster's centre as the
+/// zoom falls to 2.5, fading as it goes, while the cluster's own bubble,
+/// counting every spot in it, fades in over them. The slide is a function of
 /// the camera alone, so zooming back plays it backwards exactly.
 ///
-/// Pins are pictures (the real widgets, drawn once by Explore), not widgets:
-/// a whole globe can hold a few thousand spots, and a widget each would be
-/// thousands of layouts a frame.
+/// Pins are pictures (the real widgets, drawn once by Explore) and bubbles
+/// are painted by the map's own [paintClusterBubble], not widgets: a whole
+/// globe can hold a few thousand spots, and a widget each would be thousands
+/// of layouts a frame.
 library;
 
 import 'dart:math' as math;
@@ -19,16 +22,18 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-import '../app_theme.dart';
 import '../services/earth_projection.dart';
 import '../services/globe_geometry.dart' show clusterMarkers;
 import '../services/pin_overlap.dart';
+import 'cluster_bubble.dart';
 
 /// What a map pin looks like: the three things Explore's `_MapPin` is
 /// drawn from at the floor, where no pin shows a photo.
 typedef EarthPinLook = ({bool saved, bool pending, bool dimmed});
 
-/// One GoYo spot.
+/// One GoYo spot, or one of the map's bubbles: a group of spots Explore's
+/// cluster index gathered at the floor, which the globe must draw where
+/// and as the map does, or the swap would show.
 @immutable
 class EarthPin {
   const EarthPin({
@@ -38,6 +43,8 @@ class EarthPin {
     this.saved = false,
     this.pending = false,
     this.dimmed = false,
+    this.count = 1,
+    this.members = const [],
   });
 
   final int id;
@@ -51,6 +58,18 @@ class EarthPin {
 
   /// Filtered out by the search or a category, as the map pin dims.
   final bool dimmed;
+
+  /// How many spots it stands for: 1 for a spot, more for a bubble.
+  final int count;
+
+  /// A bubble's spots, by place id; empty for a spot.
+  final List<int> members;
+
+  /// The spots a tap on it means.
+  List<int> get ids => members.isEmpty ? [id] : members;
+
+  /// Drawn as the map's numbered bubble rather than as a pin.
+  bool get bubble => count > 1;
 
   EarthPinLook get look => (saved: saved, pending: pending, dimmed: dimmed);
 }
@@ -85,8 +104,13 @@ class PinCluster {
   /// The mean of the members' own positions.
   final Offset centre;
 
-  /// The count's opacity: the merge, for a cluster of two or more.
+  /// The opacity of the cluster's own bubble: the merge, for a cluster of
+  /// two or more. Its members fade out by as much.
   final double badge;
+
+  /// How many spots it holds: a bubble among its members brings all of its
+  /// own.
+  int get total => members.fold(0, (n, m) => n + m.count);
 }
 
 /// One pin as drawn.
@@ -123,19 +147,32 @@ class PinLayout {
 
   static final PinLayout empty = PinLayout(const [], const [], 0, null);
 
-  /// The pin on top under [tap], within a fingertip's slop of its box. Once
-  /// a cluster has half gathered, a tap on it means the whole cluster.
+  /// What is on top under [tap], within a fingertip's slop of its box. Once
+  /// a cluster has half gathered, a tap on it means the whole cluster; a
+  /// bubble always means its whole group.
   PinHit? hit(Offset tap, {double slop = 4}) {
-    for (final p in drawn.reversed) {
-      if (!_box(p.at).inflate(slop).contains(tap)) continue;
-      if (merge >= 0.5 && p.cluster.members.length > 1) {
-        return PinHit([for (final m in p.cluster.members) m.id], cluster: true);
+    if (merge >= 0.5) {
+      // The gathered bubbles are drawn over every pin, so they come first.
+      for (final c in clusters.reversed) {
+        if (c.members.length < 2) continue;
+        if (!_bubbleBox(c.centre).inflate(slop).contains(tap)) continue;
+        return PinHit(_idsOf(c), cluster: true);
       }
+    }
+    for (final p in drawn.reversed) {
+      if (!_boxFor(p.pin, p.at).inflate(slop).contains(tap)) continue;
+      if (merge >= 0.5 && p.cluster.members.length > 1) {
+        return PinHit(_idsOf(p.cluster), cluster: true);
+      }
+      if (p.pin.bubble) return PinHit(p.pin.ids, cluster: true);
       return PinHit([p.pin.id], cluster: false);
     }
     return null;
   }
 }
+
+/// Every spot in [c], a bubble among its members bringing all of its own.
+List<int> _idsOf(PinCluster c) => [for (final m in c.members) ...m.ids];
 
 Rect _box(Offset at) => Rect.fromLTWH(
   at.dx - kPinBox.width / 2,
@@ -143,6 +180,18 @@ Rect _box(Offset at) => Rect.fromLTWH(
   kPinBox.width,
   kPinBox.height,
 );
+
+/// The map's bubble `Marker`, centred on its point.
+Rect _bubbleBox(Offset centre) => Rect.fromCenter(
+  center: centre,
+  width: kClusterMarkerBox,
+  height: kClusterMarkerBox,
+);
+
+/// Where [pin] is drawn, and can be tapped, when its point is at [at]: a
+/// bubble's box is centred on its point, a pin's stands on it.
+Rect _boxFor(EarthPin pin, Offset at) =>
+    pin.bubble ? _bubbleBox(at) : _box(at);
 
 int _rank(EarthPin p) =>
     (p.saved
@@ -227,14 +276,14 @@ PinLayout layoutPins(
     // The map's order: as Explore lists them, later on top.
     for (final p in own.keys) {
       final placed = place(p);
-      if (_box(placed.at).overlaps(screen)) drawn.add(placed);
+      if (_boxFor(p, placed.at).overlaps(screen)) drawn.add(placed);
     }
   } else {
     // Gathered: each cluster's lead on top of its own members.
     for (final c in clusters) {
       for (final p in c.members.reversed) {
         final placed = place(p);
-        if (_box(placed.at).overlaps(screen)) drawn.add(placed);
+        if (_boxFor(p, placed.at).overlaps(screen)) drawn.add(placed);
       }
     }
   }
@@ -242,10 +291,15 @@ PinLayout layoutPins(
   final you = here == null ? null : onSurface(here.lat, here.lon);
   // The map leaves out a pin all but hidden under a same-looking one above
   // it; so does the surface, by the same rule, or the pins under the UK
-  // would stack their shadows into a smear the map never shows.
-  final shown = topmostPins(drawn, at: (p) => p.at, look: (p) => p.pin.look);
+  // would stack their shadows into a smear the map never shows. A bubble
+  // looks like nothing but itself (a placed pin is equal only to itself):
+  // its count is the one thing saying how many spots are there, and the
+  // map never drops one.
+  final shown = topmostPins(drawn, at: (p) => p.at, look: _lookOf);
   return PinLayout(shown, clusters, merge, you);
 }
+
+Object _lookOf(PlacedPin p) => p.pin.bubble ? p : p.pin.look;
 
 /// Room round each picture for what the widget draws outside its box: the
 /// pin's and the puck's drop shadows, which the map draws unclipped.
@@ -273,8 +327,9 @@ class EarthPinArt {
   }
 }
 
-/// Draws [layout]: the pins bottom first, then the clusters' counts, then
-/// you, on top as on the map. [badge] lays out a count's text.
+/// Draws [layout]: the pins and bubbles bottom first, then the gathered
+/// clusters' bubbles over them, then you, on top as on the map. [badge]
+/// lays out a count's text, once per count rather than once a frame.
 void paintPins(
   Canvas canvas,
   PinLayout layout,
@@ -282,48 +337,51 @@ void paintPins(
   required TextPainter? Function(int count) badge,
 }) {
   final paint = Paint()..filterQuality = FilterQuality.medium;
+  // A picture fades through its paint's alpha; one paint, recoloured, for
+  // every pin fading into its cluster, rather than one each.
+  final faded = Paint()..filterQuality = FilterQuality.medium;
   for (final p in layout.drawn) {
-    final image = art.pins[p.pin.look];
+    // A gathered cluster's members give way as its own bubble comes in.
+    final opacity = 1 - p.cluster.badge;
+    if (!(opacity > 0)) continue;
+    final pin = p.pin;
+    if (pin.bubble) {
+      paintClusterBubble(
+        canvas,
+        p.at,
+        pin.count,
+        label: badge(pin.count),
+        saved: pin.saved,
+        opacity: pin.dimmed ? opacity * kClusterDimmedOpacity : opacity,
+      );
+      continue;
+    }
+    final image = art.pins[pin.look];
     if (image == null) continue;
     canvas.drawImageRect(
       image,
       Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
       _box(p.at).inflate(art.pad),
-      paint,
+      opacity < 1
+          ? (faded..color = Colors.white.withValues(alpha: opacity))
+          : paint,
     );
   }
   for (final c in layout.clusters) {
     if (!(c.badge > 0)) continue;
-    final n = c.members.length;
-    final text = badge(n);
-    // On the head's shoulder, where the count sits on a map cluster.
-    final at = c.centre + kPinHead + const Offset(15, -15);
-    final r = math.max(10.0, (text?.width ?? 0) / 2 + 5);
-    final a = c.badge;
-    canvas.drawCircle(
-      at,
-      r + 1.5,
-      Paint()..color = Colors.white.withValues(alpha: a),
+    final total = c.total;
+    paintClusterBubble(
+      canvas,
+      c.centre,
+      total,
+      label: badge(total),
+      saved: c.members.any((m) => m.saved),
+      // Faded, as on the map, when a filter hides every spot in it; one
+      // spot that passes keeps it bright.
+      opacity: c.members.every((m) => m.dimmed)
+          ? c.badge * kClusterDimmedOpacity
+          : c.badge,
     );
-    canvas.drawCircle(
-      at,
-      r,
-      Paint()..color = GoYo.verdigris.withValues(alpha: a),
-    );
-    if (text != null) {
-      final origin = at - Offset(text.width / 2, text.height / 2);
-      if (a >= 0.99) {
-        text.paint(canvas, origin);
-      } else {
-        // A TextPainter has no opacity of its own: fade it on a layer.
-        canvas.saveLayer(
-          Rect.fromCircle(center: at, radius: r),
-          Paint()..color = Colors.white.withValues(alpha: a),
-        );
-        text.paint(canvas, origin);
-        canvas.restore();
-      }
-    }
   }
   final you = layout.here, puck = art.puck;
   if (you != null && puck != null) {
