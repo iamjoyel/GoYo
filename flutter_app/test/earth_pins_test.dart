@@ -2,7 +2,9 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/services/earth_projection.dart';
+import 'package:flutter_app/widgets/cluster_bubble.dart';
 import 'package:flutter_app/widgets/earth_pins.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -301,7 +303,225 @@ void main() {
       expect(px![at(150 - 23 - 12, 150 - 30) + 3], 0);
     }
   });
+
+  test('a group of spots is a bubble: drawn on its point in the band, and '
+      'never left out under a heap of pins', () {
+    final bubble = EarthPin(
+      id: -5,
+      lat: 20,
+      lon: 10,
+      count: 40,
+      members: _ids(100, 40),
+    );
+    expect(bubble.bubble, isTrue);
+    expect(bubble.ids, _ids(100, 40));
+    const pin = EarthPin(id: 7, lat: 20, lon: 10);
+    expect(pin.bubble, isFalse);
+    expect(pin.count, 1);
+    expect(pin.ids, [7]);
+    // Listed first, so under every pin of the heap, and with their look.
+    final heap = [
+      bubble,
+      for (var i = 0; i < 30; i++)
+        EarthPin(id: 1000 + i, lat: 20 + i * 1e-4, lon: 10),
+    ];
+    for (final zoom in [4.0, 3.7, 3.3, 3.0]) {
+      final cam = _cam(zoom);
+      final layout = layoutPins(cam, heap);
+      final mine = [
+        for (final p in layout.drawn)
+          if (p.pin.id == -5) p,
+      ];
+      expect(mine, hasLength(1), reason: 'zoom $zoom');
+      final at = earthScreen(20, 10, cam)!;
+      expect((mine.single.at - at).distance, lessThan(1e-9));
+    }
+    // Its box is centred on its point, as the map's bubble Marker is: 20 px
+    // above the screen a pin's box is all off it, a bubble's reaches in.
+    final cam = _cam(4);
+    final above = placeAt(const Offset(206, -20), cam)!;
+    expect(
+      layoutPins(cam, [EarthPin(id: 1, lat: above.lat, lon: above.lon)]).drawn,
+      isEmpty,
+    );
+    final shown = layoutPins(cam, [
+      EarthPin(
+        id: -5,
+        lat: above.lat,
+        lon: above.lon,
+        count: 40,
+        members: _ids(100, 40),
+      ),
+    ]);
+    expect(shown.drawn, hasLength(1));
+  });
+
+  test('a tap anywhere in a bubble\'s box opens its group', () {
+    final cam = _cam(3.5);
+    final layout = layoutPins(cam, [
+      EarthPin(id: -5, lat: 20, lon: 10, count: 40, members: _ids(100, 40)),
+    ]);
+    final at = earthScreen(20, 10, cam)!;
+    // Below its point, where no pin's box reaches: a bubble is centred there.
+    for (final d in [
+      Offset.zero,
+      const Offset(20, 24),
+      const Offset(-24, -20),
+    ]) {
+      final hit = layout.hit(at + d);
+      expect(hit, isNotNull, reason: '$d');
+      expect(hit!.cluster, isTrue);
+      expect(hit.ids, _ids(100, 40));
+    }
+    // Past half the box and the slop.
+    expect(layout.hit(at + const Offset(0, kClusterMarkerBox / 2 + 6)), isNull);
+  });
+
+  test('below 3 bubbles gather into a bigger one that counts every spot', () {
+    final group = [
+      EarthPin(id: -5, lat: 20, lon: 10, count: 40, members: _ids(100, 40)),
+      EarthPin(
+        id: -6,
+        lat: 20.01,
+        lon: 10.01,
+        count: 7,
+        members: _ids(200, 7),
+      ),
+      const EarthPin(id: 300, lat: 20.01, lon: 10),
+    ];
+    final layout = layoutPins(_cam(2.5), group);
+    expect(layout.merge, 1);
+    final c = layout.clusters.single;
+    expect(c.members, hasLength(3));
+    expect(c.total, 48);
+    final hit = layout.hit(c.centre)!;
+    expect(hit.cluster, isTrue);
+    expect(hit.ids, hasLength(48));
+    expect(
+      hit.ids,
+      unorderedEquals([..._ids(100, 40), ..._ids(200, 7), 300]),
+    );
+  });
+
+  testWidgets('a bubble is painted as the map paints it: a navy disc in a '
+      'white ring, and no pin picture', (tester) async {
+    final art = await tester.runAsync(() async => _blueArt());
+    final cam = EarthCamera(
+      lat: 0,
+      lon: 0,
+      zoom: 3.5,
+      size: const Size(300, 300),
+    );
+    final layout = layoutPins(cam, [
+      EarthPin(id: -5, lat: 0, lon: 0, count: 40, members: _ids(100, 40)),
+    ]);
+    final px = await _paint(tester, layout, art!);
+    int at(int x, int y) => (y * 300 + x) * 4;
+    // 40 spots: a 42 px disc, its 2.5 px ring 18.5 to 21 out.
+    expect(_rgba(px, at(150, 150)), _argb(GoYo.abyss));
+    expect(_rgba(px, at(130, 150)), _argb(Colors.white));
+    expect(_rgba(px, at(169, 150)), _argb(Colors.white));
+    // Where a pin's head would be: no pin.
+    expect(px[at(150, 115) + 2], isNot(255));
+  });
+
+  testWidgets('gathered, a cluster\'s pins give way to its bubble', (
+    tester,
+  ) async {
+    final art = await tester.runAsync(() async => _blueArt());
+    final cam = EarthCamera(
+      lat: 0,
+      lon: 0,
+      zoom: 2.5,
+      size: const Size(300, 300),
+    );
+    final layout = layoutPins(cam, const [
+      EarthPin(id: 1, lat: 0, lon: 0),
+      EarthPin(id: 2, lat: 0.01, lon: 0.01),
+    ]);
+    expect(layout.merge, 1);
+    final c = layout.clusters.single;
+    expect(c.badge, 1);
+    final px = await _paint(tester, layout, art!);
+    int at(Offset o) => (o.dy.floor() * 300 + o.dx.floor()) * 4;
+    // The head of the pins at the centre: no pin picture there.
+    expect(_rgba(px, at(c.centre + kPinHead)), isNot(_argb(_blue)));
+    // The bubble of two over the centre.
+    expect(_rgba(px, at(c.centre)), _argb(GoYo.abyss));
+  });
+
+  testWidgets('a gathered cluster of filtered-out spots is faded, as on the '
+      'map', (tester) async {
+    final art = await tester.runAsync(() async => _blueArt());
+    final cam = EarthCamera(
+      lat: 0,
+      lon: 0,
+      zoom: 2.5,
+      size: const Size(300, 300),
+    );
+    Future<int> alphaAtCentre(List<EarthPin> pins) async {
+      final layout = layoutPins(cam, pins);
+      final px = await _paint(tester, layout, art!);
+      final c = layout.clusters.single.centre;
+      return px[(c.dy.floor() * 300 + c.dx.floor()) * 4 + 3];
+    }
+
+    final faded = await alphaAtCentre(const [
+      EarthPin(id: 1, lat: 0, lon: 0, dimmed: true),
+      EarthPin(id: 2, lat: 0.01, lon: 0.01, dimmed: true),
+    ]);
+    expect(faded, closeTo(kClusterDimmedOpacity * 255, 2));
+    // One spot that passes the filters keeps the bubble bright.
+    final bright = await alphaAtCentre(const [
+      EarthPin(id: 1, lat: 0, lon: 0, dimmed: true),
+      EarthPin(id: 2, lat: 0.01, lon: 0.01),
+    ]);
+    expect(bright, 255);
+  });
 }
+
+List<int> _ids(int from, int n) => [for (var i = 0; i < n; i++) from + i];
+
+const _blue = Color(0xFF0000FF);
+
+/// Every look drawn as a blue box, with no room round it.
+EarthPinArt _blueArt() => EarthPinArt(
+  pins: {
+    for (final saved in [false, true])
+      for (final pending in [false, true])
+        for (final dimmed in [false, true])
+          (saved: saved, pending: pending, dimmed: dimmed): _solid(
+            _blue,
+            kPinBox,
+          ),
+  },
+  pad: 0,
+);
+
+/// [layout] painted onto a 300 px square, as RGBA bytes.
+Future<List<int>> _paint(
+  WidgetTester tester,
+  PinLayout layout,
+  EarthPinArt art,
+) async {
+  final rec = ui.PictureRecorder();
+  paintPins(Canvas(rec), layout, art, badge: (n) => null);
+  final image = rec.endRecording().toImageSync(300, 300);
+  final px = await tester.runAsync(() async {
+    final d = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    return d!.buffer.asUint8List();
+  });
+  return px!;
+}
+
+List<int> _rgba(List<int> px, int i) => px.sublist(i, i + 4);
+
+List<int> _argb(Color c) => [
+  (c.r * 255).round(),
+  (c.g * 255).round(),
+  (c.b * 255).round(),
+  (c.a * 255).round(),
+];
 
 ui.Image _solid(Color c, Size s) {
   final rec = ui.PictureRecorder();

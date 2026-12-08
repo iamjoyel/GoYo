@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter_app/services/place_clusters.dart';
+import 'package:flutter_app/widgets/globe_config.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// How Explore hands over to the globe and back. The globe's own pieces have
@@ -286,14 +288,30 @@ void main() {
       expect(b.indexOf('_showSnack('), greaterThan(guard));
     });
 
-    test('at the floor the map chooses its pins at the floor, as the '
-        'surface does', () {
-      final c = body('void _onCameraChanged(');
-      expect(c, contains('GlobeConfig.floorZoom'));
-      // Both leave out hidden pins by the one rule.
-      expect(s, contains("import 'services/pin_overlap.dart';"));
+    test('at the floor the map and the surface draw one level of one index',
+        () {
+      // The map picks its level from the camera, which stops at the floor;
+      // the surface takes the floor's level of the same pair.
+      expect(kClusterFloor, GlobeConfig.floorZoom);
+      expect(body('void _onCameraChanged('),
+          contains('PlaceClusterIndex.levelFor('));
+      final g = body('List<EarthPin> _globePins(');
+      expect(g, contains('_clusters.current'));
+      expect(g, contains('nodesAt(kClusterFloor)'));
+      // The surface still leaves out a pin hidden under its like.
       expect(source('lib/widgets/earth_pins.dart'),
           contains('topmostPins(drawn,'));
+    });
+
+    test('clusters built on another isolate reach the surface too', () {
+      // The surface's pins are read in the page's build, which the marker
+      // layer's notifier never runs: a big list landing has to build the
+      // page while the surface is up, or it keeps the old filters.
+      final start = s.indexOf('ClusterBuilder(onReady:');
+      expect(start, isNonNegative);
+      final ready = s.substring(start, s.indexOf('});', start));
+      expect(ready, contains('_clustersReady.value++'));
+      expect(ready, contains('if (_globeVisible && mounted) setState('));
     });
   });
 }
