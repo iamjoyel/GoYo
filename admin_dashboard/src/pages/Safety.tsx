@@ -13,6 +13,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LoadError } from '../components/LoadError';
 import { Modal } from '../components/Modal';
 import { useToast } from '../components/toast-context';
+import { lastPageOf } from '../lib/pager';
 
 /**
  * Safety: the one queue for every report, and the decisions taken on them.
@@ -137,7 +138,7 @@ function ReportsTab() {
         // Closing the last case on the last page leaves that page empty. Ask
         // for the page that does exist rather than drawing "No reports" over
         // a total that is not zero (the same clamp as Support and Feedback).
-        const lastPage = Math.max(1, Math.ceil(res.total / res.page_size));
+        const lastPage = lastPageOf(res.total, res.page_size);
         if (res.page > lastPage) setQuery(q => ({ ...q, page: lastPage }));
       })
       .catch(err => {
@@ -166,7 +167,7 @@ function ReportsTab() {
   };
   const counts = list?.counts;
   const allCount = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
-  const pageCount = list ? Math.max(1, Math.ceil(list.total / PAGE_SIZE)) : 1;
+  const pageCount = list ? lastPageOf(list.total, PAGE_SIZE) : 1;
 
   return (
     <div className="panel">

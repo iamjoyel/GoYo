@@ -11,6 +11,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
 import { Modal } from '../components/Modal';
+import { lastPageOf } from '../lib/pager';
 
 const STATUSES: FeedbackStatus[] = ['New', 'Planned', 'Fixed', "Won't fix"];
 
@@ -688,7 +689,7 @@ export function Feedback() {
         // browser asking for a page past the end of the match, which the
         // server answers honestly with no rows. Ask for the last page that
         // does exist rather than showing an empty table over a total of 240.
-        const lastPage = Math.max(1, Math.ceil(data.total / data.page_size));
+        const lastPage = lastPageOf(data.total, data.page_size);
         if (data.page > lastPage) setQuery(q => ({ ...q, page: lastPage }));
       })
       .catch(err => {
@@ -950,7 +951,7 @@ export function Feedback() {
   const anyFilter = hasFilter || query.status !== 'All';
 
   const allCount = Object.values(counts).reduce((sum, n) => sum + n, 0);
-  const pageCount = Math.max(1, Math.ceil(shown.total / shown.page_size));
+  const pageCount = lastPageOf(shown.total, shown.page_size);
 
   // "Showing 0–0 of 0" states a range that does not exist and "1–1 of 1" reads
   // badly, the same two cases Users.tsx spells out.

@@ -4,6 +4,7 @@ import { api, errorMessage, imageUrl } from '../api';
 import type { PhotoReport, PhotoReportList } from '../api';
 import { LoadError } from './LoadError';
 import { Modal } from './Modal';
+import { clampPage, lastPageOf } from '../lib/pager';
 import { outcomeFor, REPLY_MAX, reporterFor } from '../lib/photoReview';
 import { thumbPath } from '../lib/visitPhotos';
 import { useToast } from './toast-context';
@@ -75,7 +76,7 @@ export function PhotoReportsPanel() {
         // The last report on a later page was just answered: step back.
         if (data.reports.length === 0 && page > 1) {
           // Always an earlier one: the total can still count what has gone.
-          setPage(Math.max(1, Math.min(page - 1, Math.ceil(data.total / data.page_size))));
+          setPage(clampPage(page - 1, data.total, data.page_size));
           return;
         }
         setLoaded({ query, data });
@@ -128,7 +129,7 @@ export function PhotoReportsPanel() {
       }));
   };
 
-  const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
+  const pages = data ? lastPageOf(data.total, data.page_size) : 1;
 
   return (
     <div className="card">

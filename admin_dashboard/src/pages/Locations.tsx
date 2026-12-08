@@ -8,6 +8,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
 import { Pagination } from '../components/Pagination';
+import { lastPageOf } from '../lib/pager';
 import { Thumb } from '../components/Thumb';
 import { TrailheadsPanel } from '../components/TrailheadsPanel';
 import { TravellerPhotosPanel } from '../components/TravellerPhotosPanel';
@@ -242,7 +243,7 @@ export function Locations() {
     [visible],
   );
 
-  const pageCount = Math.max(1, Math.ceil(listedPlaces.length / PAGE_SIZE));
+  const pageCount = lastPageOf(listedPlaces.length, PAGE_SIZE);
   const safePage = Math.min(page, pageCount);
   const pageRows = listedPlaces.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
