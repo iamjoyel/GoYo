@@ -453,6 +453,9 @@ export interface Category {
   icon_name: string;
   default_spending_minutes?: number;
   points?: number;
+  // Does a place in this category sprawl? Widens the check-in ring from 150 m
+  // to 200 m. A flag on the row, so renaming the category cannot break it.
+  large_area?: boolean;
 }
 
 export interface Place {
@@ -984,9 +987,9 @@ export const api = {
     axios.post<OsmPreview>(`${ADMIN}/trailheads/${trailheadId}/routes/osm-preview`).then(res => res.data),
   // Admin-only, uncached — the panel edits categories and must see them fresh.
   getCategories: () => axios.get<Category[]>(`${ADMIN}/categories`).then(res => res.data),
-  createCategory: (data: { name: string; icon_name?: string; default_spending_minutes?: number; points?: number }) =>
+  createCategory: (data: { name: string; icon_name?: string; default_spending_minutes?: number; points?: number; large_area?: boolean }) =>
     axios.post<Category>(`${ADMIN}/categories`, data).then(res => res.data),
-  updateCategory: (id: number, data: { name?: string; icon_name?: string; default_spending_minutes?: number; points?: number }) =>
+  updateCategory: (id: number, data: { name?: string; icon_name?: string; default_spending_minutes?: number; points?: number; large_area?: boolean }) =>
     axios.put<Category>(`${ADMIN}/categories/${id}`, data).then(res => res.data),
   deleteCategory: (id: number) =>
     axios.delete<{ status: string; unlinked_places: number }>(`${ADMIN}/categories/${id}`).then(res => res.data),

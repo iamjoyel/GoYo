@@ -1349,6 +1349,14 @@ class Category(Base):
     icon_name = Column(String, nullable=False)
     default_spending_minutes = Column(Integer, default=60)
     points = Column(Integer, default=10)  # XP awarded for completing a place in this category
+    # Does a spot in this category sprawl? Decides the check-in ring
+    # (completion_radius_m). Kept ON THE ROW rather than in a list of names
+    # in the code, because an admin can rename a category from the panel and
+    # a name list silently stops matching -- which is exactly how "Mountain"
+    # came to mean nothing once the category was called "Mountain peak".
+    # NULL means "never decided": _seed_large_area_flags fills those in once
+    # from the names below, and leaves anything an admin has set alone.
+    large_area = Column(Boolean, nullable=True)
 class User(Base):
     __tablename__ = "users"
     # Account ids are owners now (ACCOUNT_EMAIL_COLUMNS), so one must never be
@@ -2313,6 +2321,7 @@ def _end_schema_lock(conn):
 # rewrite data, which is what a real migration tool would be for.
 _ADDITIVE_COLUMNS = [
     # (table, column, sqlite type, postgres type)
+    ("categories", "large_area", "BOOLEAN", "BOOLEAN"),
     ("users", "pref_interests", "VARCHAR", "VARCHAR"),
     ("users", "token_version", "INTEGER", "INTEGER"),
     ("users", "pref_dietary", "VARCHAR", "VARCHAR"),
@@ -2508,6 +2517,49 @@ def _ensure_saved_places_place_fk(conn) -> bool:
         return False
 
 
+# The categories whose spots sprawl, as NAMES -- used in exactly two places,
+# both of them "this row has never been decided about": the one-time fill for
+# databases that predate the column (_seed_large_area_flags) and the initial
+# catalogue on a brand-new one (seed_data). After that the flag on the row is
+# the only thing read, so renaming a category here changes nothing.
+#
+# "Mountain" and "Campsite" match nothing in production; they are kept so a
+# database that does have them keeps the ring it already had.
+_LARGE_AREA_SEED_NAMES = ("Beach", "Waterfall", "Cave", "Campsite",
+                          "Mountain", "Mountain peak", "Lake")
+
+def _seed_large_area_flags(conn):
+    """Give `categories.large_area` a value, once, for rows that have none.
+
+    The wide check-in ring used to be a set of category NAMES in the code.
+    Names are editable from the admin panel, so the rule broke silently
+    whenever one changed -- and had: the set said "Mountain" while the
+    category is called "Mountain peak", so those spots never got the wider
+    ring at all. The flag lives on the row now, which a rename cannot touch.
+
+    This fills in the rows that predate the column and nothing else: a row an
+    admin has already set either way is not NULL, so it is left alone. That
+    makes the function safe to run on every boot, which is what it does.
+    """
+    seed = _LARGE_AREA_SEED_NAMES
+    try:
+        placeholders = ", ".join(f":n{i}" for i in range(len(seed)))
+        params = {f"n{i}": name.lower() for i, name in enumerate(seed)}
+        # Bound booleans, not the literals 1/0: `large_area` is a real
+        # BOOLEAN on Postgres, where "= 1" is a type error -- and the
+        # except below would have swallowed it, leaving every category
+        # NULL in production while SQLite went on passing in CI.
+        params["wide"] = True
+        conn.execute(
+            text(f"UPDATE categories SET large_area = :wide "
+                 f"WHERE large_area IS NULL AND lower(name) IN ({placeholders})"),
+            params)
+        conn.execute(
+            text("UPDATE categories SET large_area = :narrow "
+                 "WHERE large_area IS NULL"), {"narrow": False})
+    except Exception as _exc:          # never block boot over a default
+        print(f"[schema] could not seed categories.large_area: {_exc}")
+
 def _run_additive_migrations(conn, is_sqlite):
     """Apply the two lists above to `conn` -- the whole in-place migration.
 
@@ -2610,6 +2662,8 @@ with engine.connect() as _conn:
     _conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_saved_itineraries_user ON saved_itineraries (user_email)"))
     _run_additive_migrations(_conn, _IS_SQLITE)
+    # Must follow the additive migrations: the column it fills is added there.
+    _seed_large_area_flags(_conn)
 
     # In-place column migrations for pre-existing SQLite databases only
     # (Postgres schemas come fully-formed from create_all / Alembic).
@@ -4078,6 +4132,16 @@ class CategorySchema(BaseModel):
     icon_name: str
     default_spending_minutes: Optional[int] = 60
     points: Optional[int] = 10
+    # Sent so the app can size its own offline check-in ring the same way the
+    # server does, instead of keeping a second list of category names.
+    #
+    # Optional, and it has to be: the column is nullable ("never decided"),
+    # and a plain `bool` default does NOT cover that -- a default only applies
+    # when the key is absent, so from_orm handing over None raised
+    # ResponseValidationError and took out every categories response,
+    # /api/app/places included. Null reaches the clients as "undecided",
+    # which both of them already read as the narrow ring.
+    large_area: Optional[bool] = False
     class Config:
         from_attributes = True
 
@@ -4350,8 +4414,12 @@ def seed_data():
         # Essential everywhere: the category catalogue.
         if db.query(Category).count() == 0:
             db.add_all([
+                # large_area here as well as in _seed_large_area_flags:
+                # seed_data runs AFTER that migration step, so a row created
+                # here would otherwise stay NULL on a brand-new database.
                 Category(name=n, icon_name=n.lower(), points=10,
-                         default_spending_minutes=m)
+                         default_spending_minutes=m,
+                         large_area=(n in _LARGE_AREA_SEED_NAMES))
                 for n, m in _DEFAULT_CATEGORIES
             ])
             db.commit()
@@ -9661,7 +9729,13 @@ def level_from_xp(total_xp: int):
 
 # How close (metres) a user must be, by category footprint: sprawling
 # outdoor spots get a wider ring than a cafe or bar.
-LARGE_AREA_CATEGORIES = {"Mountain", "Beach", "Waterfall", "Campsite", "Cave"}
+#
+# Which categories sprawl is `categories.large_area`, a flag on the row, not
+# a list of names here. The names below are only the SEED for databases that
+# predate the column -- see _seed_large_area_flags. Matching on names meant
+# the rule broke the moment a category was renamed, and it had: the set said
+# "Mountain" while production's category is "Mountain peak", so for every one
+# of those 19 spots the wide ring had never once applied.
 BASE_COMPLETION_RADIUS_M = 150.0
 LARGE_COMPLETION_RADIUS_M = 200.0
 
@@ -9669,9 +9743,22 @@ LARGE_COMPLETION_RADIUS_M = 200.0
 # (covers cars and fast trains; nobody claims spots mid-flight).
 MAX_TRAVEL_SPEED_KMH = 200.0
 
+def _category_is_wide(cat) -> bool:
+    """One category's answer. NULL is "never decided", not "no": a row the
+    boot seed has not reached -- or could not, since it swallows its own
+    failures -- falls back to the seed names rather than quietly narrowing
+    a beach from 200 m to 150 m. The app does exactly this with a place list
+    it cached before the field existed (OfflineVisitQueue.completionRadiusM),
+    so the two sides agree on an undecided row instead of disagreeing."""
+    flag = getattr(cat, "large_area", None)
+    if flag is None:
+        return (getattr(cat, "name", None) or "") in _LARGE_AREA_SEED_NAMES
+    return bool(flag)
+
 def completion_radius_m(place: Place) -> float:
-    names = {c.name for c in (place.categories or [])}
-    return LARGE_COMPLETION_RADIUS_M if names & LARGE_AREA_CATEGORIES else BASE_COMPLETION_RADIUS_M
+    """The ring for a place: the widest its categories ask for."""
+    wide = any(_category_is_wide(c) for c in (place.categories or []))
+    return LARGE_COMPLETION_RADIUS_M if wide else BASE_COMPLETION_RADIUS_M
 
 def place_points(place: Place) -> int:
     """XP a place pays: the best of its categories' configured points."""
@@ -12361,12 +12448,14 @@ class CategoryUpdateSchema(BaseModel):
     icon_name: Optional[str] = None
     default_spending_minutes: Optional[int] = None
     points: Optional[int] = None
+    large_area: Optional[bool] = None
 
 class CategoryCreateSchema(BaseModel):
     name: str
     icon_name: Optional[str] = None
     default_spending_minutes: int = 60
     points: int = 10
+    large_area: bool = False
 
 def _clean_category_name(raw: str) -> str:
     name = sanitize_text(raw or "").strip()
@@ -12386,7 +12475,7 @@ def create_category(data: CategoryCreateSchema,
     icon = sanitize_text(data.icon_name or "").strip() or name.lower().replace(" ", "_")
     cat = Category(name=name, icon_name=icon,
                    default_spending_minutes=data.default_spending_minutes,
-                   points=data.points)
+                   points=data.points, large_area=bool(data.large_area))
     db.add(cat)
     db.commit()
     db.refresh(cat)
@@ -12419,6 +12508,8 @@ def update_category(category_id: int, data: CategoryUpdateSchema,
         if data.points < 0:
             raise HTTPException(status_code=400, detail="Points cannot be negative")
         cat.points = data.points
+    if data.large_area is not None:
+        cat.large_area = bool(data.large_area)
     db.commit()
     db.refresh(cat)
     _invalidate_places_cache()   # categories are embedded in place payloads
