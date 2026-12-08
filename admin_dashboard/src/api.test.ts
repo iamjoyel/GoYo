@@ -275,3 +275,15 @@ describe('trailhead endpoints', () => {
     expect(last().url).toBe(`${ADMIN}/trailheads/3/routes/osm-preview`);
   });
 });
+
+describe('a server from before pages', () => {
+  it('still fills the users and coins pages', async () => {
+    const page = { page: 1, page_size: 8, q: '' };
+    respond = async config => ({ ...reply(config, 200), data: [{ id: 1 }, { id: 2 }] });
+    expect(await api.getUsers({ ...page, status: '' })).toMatchObject({ total: 2 });
+
+    const coins = [{ coins: 5, verified: true }, { coins: 7, verified: false }];
+    respond = async config => ({ ...reply(config, 200), data: { coins } });
+    expect(await api.getCoins(page)).toMatchObject({ total: 2, in_wallets: 12, tampered: 1 });
+  });
+});

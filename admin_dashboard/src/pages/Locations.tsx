@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent } from 'react';
+import type { ChangeEvent, CSSProperties } from 'react';
 import { Plus, Edit2, Trash2, X, MapPin, Clock, Star, Search, Upload, CheckCircle2, XCircle, Hourglass } from 'lucide-react';
 import { api, imageUrl, errorMessage } from '../api';
 import type { Place, Category, PlaceHourEntry } from '../api';
@@ -7,6 +7,8 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
+import { Pagination } from '../components/Pagination';
+import { Thumb } from '../components/Thumb';
 import { TrailheadsPanel } from '../components/TrailheadsPanel';
 import { TravellerPhotosPanel } from '../components/TravellerPhotosPanel';
 
@@ -32,6 +34,21 @@ interface PlaceForm {
 }
 
 const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+// The two check-in rings, for the category manager's wording only. The ring
+// that actually applies is the backend's (completion_radius_m), chosen from
+// `categories.large_area`; these numbers are here so the admin reads what the
+// checkbox does rather than "wide area" with no units. Keep them in step with
+// BASE_COMPLETION_RADIUS_M / LARGE_COMPLETION_RADIUS_M in backend/main.py.
+const BASE_RADIUS_M = 150;
+const LARGE_AREA_RADIUS_M = 200;
+
+// A checkbox on its own line, under a .cat-row. Matches the inline-labelled
+// checkboxes this page already uses (trailheads, "Closed").
+const WIDE_AREA_TOGGLE: CSSProperties = {
+  display: 'flex', alignItems: 'center', gap: 7, marginTop: 8,
+  fontSize: '0.75rem', color: 'var(--muted)', cursor: 'pointer',
+};
 
 /**
  * How a stored coordinate is written out.
@@ -70,6 +87,8 @@ const EMPTY_FORM: PlaceForm = {
   trailheads_enabled: false,
 };
 
+const PAGE_SIZE = 25;
+
 export function Locations() {
   const toast = useToast();
 
@@ -77,6 +96,11 @@ export function Locations() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  // '' is every category and 'none' is the places that have none at all.
+  // Held as a string because that is what a <select> hands back; the ids
+  // themselves are numbers.
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [page, setPage] = useState(1);
 
   const [placeModal, setPlaceModal] = useState(false);
   const [placeForm, setPlaceForm] = useState<PlaceForm>(EMPTY_FORM);
@@ -107,8 +131,8 @@ export function Locations() {
   const hoursSeq = useRef(0);
 
   const [catModal, setCatModal] = useState(false);
-  const [catEditing, setCatEditing] = useState<Record<number, { name: string; minutes: number; points: number }>>({});
-  const [newCat, setNewCat] = useState({ name: '', icon_name: '', minutes: 60, points: 10 });
+  const [catEditing, setCatEditing] = useState<Record<number, { name: string; minutes: number; points: number; largeArea: boolean }>>({});
+  const [newCat, setNewCat] = useState({ name: '', icon_name: '', minutes: 60, points: 10, largeArea: false });
   const [catBusy, setCatBusy] = useState(false);
   const [catConfirmDel, setCatConfirmDel] = useState<number | null>(null);
 
@@ -151,7 +175,7 @@ export function Locations() {
     fetchCategories();
   }, [fetchPlaces, fetchCategories]);
 
-  const visible = useMemo(() => {
+  const searched = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return places;
     return places.filter(p =>
@@ -160,6 +184,51 @@ export function Locations() {
       (p.categories || []).some(c => c.name.toLowerCase().includes(q))
     );
   }, [places, query]);
+
+  /**
+   * How many of the searched places each category holds, and how many hold
+   * none.
+   *
+   * Counted after the text search and before the category filter, so the
+   * number beside an option is exactly how many rows picking it will show.
+   * "Beaches (12)" that then lists three would be worse than no number.
+   * A place in two categories counts once under each: the question is what
+   * is in a category, not how the places divide up.
+   */
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<number | 'none', number>();
+    for (const p of searched) {
+      const own = p.categories || [];
+      if (own.length === 0) {
+        counts.set('none', (counts.get('none') ?? 0) + 1);
+        continue;
+      }
+      for (const c of own) counts.set(c.id, (counts.get(c.id) ?? 0) + 1);
+    }
+    return counts;
+  }, [searched]);
+
+  /**
+   * The filter actually in force.
+   *
+   * The category manager on this very page can delete a category. Derived
+   * rather than stored so a filter naming one that has gone simply stops
+   * applying: holding the dead id would empty the list while the picker,
+   * having no matching option, read as though nothing were filtered.
+   */
+  const activeCategory =
+    categoryFilter === 'none' || categories.some(c => String(c.id) === categoryFilter)
+      ? categoryFilter
+      : '';
+
+  const visible = useMemo(() => {
+    if (!activeCategory) return searched;
+    if (activeCategory === 'none') {
+      return searched.filter(p => (p.categories || []).length === 0);
+    }
+    const id = Number(activeCategory);
+    return searched.filter(p => (p.categories || []).some(c => c.id === id));
+  }, [searched, activeCategory]);
 
   const savedPlace = placeForm.id ? places.find(p => p.id === placeForm.id) : undefined;
 
@@ -173,11 +242,19 @@ export function Locations() {
     [visible],
   );
 
+  const pageCount = Math.max(1, Math.ceil(listedPlaces.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount);
+  const pageRows = listedPlaces.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  /** A review changes one spot, so the others are not loaded again. */
+  const putPlace = (saved: Place) =>
+    setPlaces(list => list.map(p => (p.id === saved.id ? saved : p)));
+
   const approvePlace = (place: Place) => {
     api.reviewPlace(place.id, 'approved')
-      .then(() => {
+      .then(saved => {
         toast.success(`"${place.place_name}" approved — now public`);
-        fetchPlaces();
+        putPlace(saved);
       })
       .catch(err => toast.error(errorMessage(err, 'Review failed')));
   };
@@ -196,11 +273,11 @@ export function Locations() {
     }
     setRejecting(true);
     api.reviewPlace(rejectTarget.id, 'rejected', reason)
-      .then(() => {
+      .then(saved => {
         toast.success(`"${rejectTarget.place_name}" rejected — submitter notified`);
         setRejectTarget(null);
         setRejectReason('');
-        fetchPlaces();
+        putPlace(saved);
       })
       .catch(err => toast.error(errorMessage(err, 'Review failed')))
       .finally(() => setRejecting(false));
@@ -365,12 +442,13 @@ export function Locations() {
   };
 
   const openCategoryManager = () => {
-    const initial: Record<number, { name: string; minutes: number; points: number }> = {};
+    const initial: Record<number, { name: string; minutes: number; points: number; largeArea: boolean }> = {};
     categories.forEach(c => {
-      initial[c.id] = { name: c.name, minutes: c.default_spending_minutes ?? 60, points: c.points ?? 10 };
+      initial[c.id] = { name: c.name, minutes: c.default_spending_minutes ?? 60, points: c.points ?? 10,
+                        largeArea: !!c.large_area };
     });
     setCatEditing(initial);
-    setNewCat({ name: '', icon_name: '', minutes: 60, points: 10 });
+    setNewCat({ name: '', icon_name: '', minutes: 60, points: 10, largeArea: false });
     setCatConfirmDel(null);
     setCatModal(true);
   };
@@ -384,10 +462,11 @@ export function Locations() {
       icon_name: newCat.icon_name.trim() || undefined,
       default_spending_minutes: newCat.minutes,
       points: newCat.points,
+      large_area: newCat.largeArea,
     })
       .then(() => {
         toast.success(`Category "${name}" added`);
-        setNewCat({ name: '', icon_name: '', minutes: 60, points: 10 });
+        setNewCat({ name: '', icon_name: '', minutes: 60, points: 10, largeArea: false });
         fetchCategories();
       })
       .catch(err => toast.error(errorMessage(err, 'Could not add category')))
@@ -398,7 +477,8 @@ export function Locations() {
     const v = catEditing[id];
     if (!v || !v.name.trim()) { toast.error('Category name is required'); return; }
     setCatBusy(true);
-    api.updateCategory(id, { name: v.name.trim(), default_spending_minutes: v.minutes, points: v.points })
+    api.updateCategory(id, { name: v.name.trim(), default_spending_minutes: v.minutes, points: v.points,
+                             large_area: v.largeArea })
       .then(() => { toast.success('Category saved'); fetchCategories(); })
       .catch(err => toast.error(errorMessage(err, 'Could not save category')))
       .finally(() => setCatBusy(false));
@@ -452,7 +532,7 @@ export function Locations() {
           {pendingPlaces.map(item => (
             <div key={item.id} className="list-row">
               {item.image_url
-                ? <img src={imageUrl(item.image_url)} className="thumb" alt={item.place_name} />
+                ? <Thumb path={item.image_url} alt={item.place_name} />
                 : <div className="thumb-placeholder"><MapPin size={20} /></div>}
               <div className="grow">
                 <div className="title" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -503,9 +583,33 @@ export function Locations() {
             <MapPin size={18} style={{ color: 'var(--accent-hover)' }} />
             Locations ({listedPlaces.length})
           </h2>
-          <div className="input-icon-wrap" style={{ width: 260, maxWidth: '50%' }}>
-            <Search size={15} />
-            <input className="input" placeholder="Search locations…" value={query} onChange={e => setQuery(e.target.value)} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {/* Both controls send you back to page 1: staying on page 3 of a
+                narrower match is an empty table over a real total. */}
+            <select
+              className="input"
+              style={{ width: 200 }}
+              aria-label="Filter by category"
+              value={activeCategory}
+              onChange={e => { setCategoryFilter(e.target.value); setPage(1); }}
+            >
+              {/* Says so when the category list itself failed, rather than
+                  offering an empty dropdown that reads as "there are no
+                  categories". */}
+              <option value="">{catError ? 'All categories (list unavailable)' : 'All categories'}</option>
+              {/* Worth its own entry: a spot with no category is the one an
+                  admin most needs to find, and nothing else surfaces them. */}
+              <option value="none">No category ({categoryCounts.get('none') ?? 0})</option>
+              {categories.map(c => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.name} ({categoryCounts.get(c.id) ?? 0})
+                </option>
+              ))}
+            </select>
+            <div className="input-icon-wrap" style={{ width: 260, maxWidth: '50%' }}>
+              <Search size={15} />
+              <input className="input" placeholder="Search locations…" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} />
+            </div>
           </div>
         </div>
 
@@ -516,14 +620,19 @@ export function Locations() {
         ) : listedPlaces.length === 0 ? (
           <div className="empty-state">
             <MapPin size={32} />
-            <p>{places.length === 0 ? 'No locations yet. Add one to place it on the explorer map.' : 'No locations match your search.'}</p>
+            <p>{places.length === 0
+              ? 'No locations yet. Add one to place it on the explorer map.'
+              : activeCategory && !query.trim()
+                ? 'No locations in this category.'
+                : 'No locations match your search.'}</p>
           </div>
         ) : (
-          <div className="panel-scroll">
-          {listedPlaces.map(item => (
+          // Keyed, so each page starts from its top.
+          <div className="panel-scroll" key={safePage}>
+          {pageRows.map(item => (
             <div key={item.id} className="list-row">
               {item.image_url
-                ? <img src={imageUrl(item.image_url)} className="thumb" alt={item.place_name} />
+                ? <Thumb path={item.image_url} alt={item.place_name} />
                 : <div className="thumb-placeholder"><MapPin size={20} /></div>}
               <div className="grow">
                 <div className="title" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -569,6 +678,9 @@ export function Locations() {
             </div>
           ))}
           </div>
+        )}
+        {!loading && !loadError && (
+          <Pagination page={safePage} pageSize={PAGE_SIZE} total={listedPlaces.length} noun="location" onPage={setPage} />
         )}
       </div>
 
@@ -945,6 +1057,13 @@ export function Locations() {
             <span style={{ flex: 1 }}>name</span><span style={{ width: 70, textAlign: 'center' }}>min</span>
             <span style={{ width: 70, textAlign: 'center' }}>XP</span><span style={{ width: 62 }} />
           </div>
+          {/* Its own line rather than a fifth .cat-row column: the rule needs a
+              sentence to be usable, and a 70px track cannot hold one. */}
+          <label style={WIDE_AREA_TOGGLE}>
+            <input type="checkbox" checked={newCat.largeArea}
+              onChange={e => setNewCat({ ...newCat, largeArea: e.target.checked })} />
+            Wide area — check in from {LARGE_AREA_RADIUS_M} m away instead of {BASE_RADIUS_M} m
+          </label>
         </div>
 
         {/* Existing */}
@@ -960,8 +1079,10 @@ export function Locations() {
             <div className="empty-state" style={{ padding: 20, fontSize: 13 }}>No categories yet — add one above.</div>
           )}
           {categories.map(cat => {
-            const e = catEditing[cat.id] ?? { name: cat.name, minutes: cat.default_spending_minutes ?? 60, points: cat.points ?? 10 };
-            const dirty = e.name !== cat.name || e.minutes !== (cat.default_spending_minutes ?? 60) || e.points !== (cat.points ?? 10);
+            const e = catEditing[cat.id] ?? { name: cat.name, minutes: cat.default_spending_minutes ?? 60, points: cat.points ?? 10,
+                                              largeArea: !!cat.large_area };
+            const dirty = e.name !== cat.name || e.minutes !== (cat.default_spending_minutes ?? 60) || e.points !== (cat.points ?? 10)
+              || e.largeArea !== !!cat.large_area;
             return (
               <div key={cat.id} style={{ padding: '8px 10px', background: 'var(--surface-3)', borderRadius: 'var(--radius-sm)' }}>
                 <div className="cat-row">
@@ -981,6 +1102,17 @@ export function Locations() {
                     </button>
                   </div>
                 </div>
+                <label style={WIDE_AREA_TOGGLE}
+                  title={`Check in from ${LARGE_AREA_RADIUS_M} m away instead of ${BASE_RADIUS_M} m`}>
+                  {/* The name carries the category: every row's visible label
+                      reads the same, so without it a screen reader announces
+                      ten identical checkboxes. It opens with that visible
+                      text, which is what voice control listens for. */}
+                  <input type="checkbox" checked={e.largeArea}
+                    aria-label={`Wide area (${LARGE_AREA_RADIUS_M} m check-in) for ${cat.name}`}
+                    onChange={ev => setCatEditing({ ...catEditing, [cat.id]: { ...e, largeArea: ev.target.checked } })} />
+                  Wide area ({LARGE_AREA_RADIUS_M} m check-in)
+                </label>
                 {catConfirmDel === cat.id && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 8, fontSize: '0.8rem' }}>
                     <span style={{ color: 'var(--muted)' }}>Delete "{cat.name}"? It will be removed from any places using it.</span>

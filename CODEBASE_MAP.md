@@ -156,6 +156,39 @@ and 986 more by 10-18 (the feedback platform and the support inbox).
 (The rows above 9090 are as anchored on 10-18; everything after the Nearby models moved down by ~270 lines and the
 Secure Nearby block added ~1,650 — main.py is 13,491 lines, 164 HTTP routes, 57 tables after PR 1 of Secure Nearby.)
 
+### Cases, GoYo Chat Support and admin roles (case-support, 2026-12-06)
+
+Anchored on the `feat/case-support` branch, when main.py was 22,309 lines with
+225 HTTP routes and 72 tables. A photo report **is** a case: there is no second
+reports table. The design and the task list are in `.claude/workflow/case-support/`.
+
+| Line (≈) | Symbol |
+|---|---|
+| 255–290 | Reserved names: `_RESERVED_NAME_LETTERS`, `reserved_name(*parts)` (NFKC, casefold, lookalikes, letters only, substring), `RESERVED_NAME_COPY`. Used by `validate_username`, `signup_complete`, the profile PUT and the Connect profile setter, refusing only a NEW reserved name |
+| 700 | `_store_case_file`: magic bytes and pixel cap, re-encode (metadata goes), `key_service.seal_file`, `evidence/<uuid>.bin` (R2) or `private_uploads/` (local, never mounted); `serve_upload` 404s `evidence/` |
+| 2190–2330 | Models `ReportCategory` (the six shipped keys never renamed; `hides_photo` replaced `PHOTO_REPORT_HIDING_REASONS`), `SupportConversation` (one per case and party, `ref` is the app's only name for it), `CaseFile`, `CaseEvent` (the timeline), `InternalNote`, `SupportIdentity` (sender names). New `photo_reports` columns: `case_ref` (GY-XXXXXX, partial unique index), `description`, `client_ref`, `owner_id`, `status`, `priority`, `assignee_email`, `duplicate_of`, `updated_at`, `solved_at`. Read status and priority only through `_case_status_expr` / `_case_priority_expr` |
+| 2730–2790 | `_LATE_ADDITIVE_COLUMNS` (`moderation_actions.case_id`, applied after the second `create_all`) and `_ADDITIVE_PARTIAL_UNIQUE_INDEXES` |
+| 3536–3560 | `ADMIN_ROLE_REFUSAL`, `admin_role_of`, `require_perm(perm)` (a 403, never a 401: the panel signs out on a 401). AccessGuard decides the areas a role may enter (`admin_roles.allows`); `require_perm` is the finer rule. `backend/admin_roles.py` holds the matrix; NULL `admin_role` on an Admin means Super Admin |
+| 6555–6615 | `_super_admin_count` (rows locked), `PUT /api/admin/users/{id}/admin-role`, `GET /api/admin/me`. A new promotion to Admin starts Read-only |
+| 7645–7720 | Case files: `POST`/`GET /api/app/support/files`, `POST`/`GET /api/admin/support/files` (evidence needs `evidence.view`; each admin's first look in an hour is a timeline event) |
+| 7727–8060 | **App support conversations**: `GENERAL_REF` ("general" = the old thread), `_post_support_message` (the one writer for new messages: bell row, push and socket after the commit, never the text; a traveller writing again reopens a resolved general thread), `GET /api/app/support/conversations`, `GET`/`POST …/{ref}/messages`, `POST …/{ref}/appeal`. The legacy `GET /api/app/support/messages/{email}` also returns case messages, each prefixed `[Report GY-…]`, for builds 1.0.5 and earlier |
+| 8104–8300 | Admin Support list: groups by (address, conversation). **`kind` defaults to general** (the old panel keys rows by address); `kind=all` or `case` lists case conversations; `waiting` and `counts` follow `kind` |
+| 8450–8560 | Admin case conversations: `GET`/`PATCH /api/admin/support/conversations/{id}`, `…/messages`, `…/notes`, `POST /api/admin/support/notes/{email}` (general-thread notes, by account id); all above the `{email}` routes |
+| 11900 | `_delete_case_children(db, case_ids)`: files, both conversations and their messages, notes, timeline and their bell rows; actions keep standing without the link. Used by `purge_personal_data` (which also takes the person's side of cases about their photos and blanks `owner_id`) and by `retention.py`'s photo_reports policy |
+| 12533–12680 | Sweeps in `run_deletion_maintenance`: `expire_case_files` (7 days after the case's `solved_at` or the general thread's `resolved_at`, and each file a week old itself; per-case row lock), `sweep_unclaimed_case_files` (24 h), `sweep_orphaned_case_objects` (R2 only) |
+| 13374–13700 | Case constants (`CASE_STATUSES`, `CASE_STATUS_LABELS` is what travellers read, `CASE_FILE_KEEP_DAYS` = 7), `seed_case_defaults` (insert-only, at startup), `_claim_case_files`, `report_visit_photo` (opens the case, the reporter's conversation and its receipt message; `client_ref` makes a retry safe; the old `{reason}` body still works), `GET /api/app/report-categories` |
+| 13926–14790 | **Moderation Centre**: `_set_case_status` (solving sets `solved_at` and `closed_at`, resolves both conversations; reopening undoes it), `GET /api/admin/cases` (+ `/attention` for the bell), `GET`/`PATCH /api/admin/cases/{id}`, `…/notes`, `…/photo` (keep / hide / restore (from hidden only) / remove), `…/account-action`, `…/duplicate`, `…/messages` |
+| 14791–14990 | Report categories and sender names (`/api/admin/report-categories`, `/api/admin/support-identities`; written by Super Admins only, never deleted) |
+| 20229–20245 | `_refuse_unless_may_lift` (lifting a suspension needs `account.suspend`), `_refuse_if_photos_restricted` (spot photo add/replace) |
+| 21689 | `_issue_moderation_action`: shared by the Safety page and the case account action; `photos_restricted` is a new `ACTION_KINDS` entry |
+
+`_close_photo_reports` records `owner_id` before letting go of a photo, so a
+case from before cases can still reach its owner; the owner's purge passes
+`keep_owner=False`. Push kind `support` is in `push_service.py`; byte sealing
+(`seal_file`/`open_file`) is in `key_service.py`. Tests: `test_cases.py`,
+`test_case_files.py`, `test_support_conversations.py`, `test_admin_roles.py`,
+`test_admin_role_routes.py`.
+
 ### Tables (57)
 
 Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
@@ -185,6 +218,8 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
   `owner_state`; every address column is classified in `ACCOUNT_EMAIL_COLUMNS`
 - **Content & ops** `highlights` `destinations` `app_config`
   `support_messages` `support_threads` (lazy: no row = Open, unassigned)
+- **Cases & support (2026-12-06)** `photo_reports` (the case) `report_categories`
+  `support_conversations` `case_files` `case_events` `internal_notes` `support_identities`
   `app_feedback` `feedback_events` (per-item triage history) `telemetry_events`
 
 ### `backend/itinerary/` — the planning pipeline (17 modules)
@@ -336,7 +371,7 @@ Pages (root of `lib/`), largest first:
 |---|---|---|
 | `connect_page.dart` | 5877 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
 | `saved_page.dart` | 3885 | Itinerary tab + saved-places grid: day timeline, drag-reorder, travel badges |
-| `explore_page.dart` | 2757 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck |
+| `explore_page.dart` | 3366 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck; past the map's floor (zoom 4) the map and the **globe are one Earth** (2026-12-07, `widgets/globe_view.dart`): a pointer `Listener` round the map feeds `PinchPastFloor`, and once `GlobeAssets.readyFor` the floor the Earth surface takes over from the map's own picture (`takeOver`/`pinchTo`/`settle`); at the floor `_onGlobeFloor` moves the map exactly under the surface (`_moveMapForGlobe`, guarded) and the surface stays over it until `MapTileWatch` (the TileLayer's `tileBuilder`) says the map's tiles have landed, 800 ms at most; `_onMapEvent` (MapOptions.onMapEvent) flies the surface to any `mapController` move (`_flyGlobeTo`, then `_mapGoOn` to the target zoom), so search, deep links, Share Place, my location and fit-all need no globe code of their own; light status-bar icons only where `showsSpaceAlong`; the map's long press does nothing while the surface is engaged or up; pins at the floor are chosen at the floor exactly, so the map and the surface leave out the same hidden ones (`services/pin_overlap.dart`) |
 | `home_page.dart` | 2366 | Home feed: highlights, upcoming-trip card, top destinations |
 | `itinerary_wizard.dart` | 2168 | 8-question trip builder |
 | `personal_info_page.dart` | 1085 | Edit personal data |
@@ -362,7 +397,7 @@ Pages (root of `lib/`), largest first:
 | `api_config.dart` | — | Backend base URL + `mediaUrl()`; `mediaPath()` canonicalises a stored media URL (own-host absolute → `/uploads/<key>`) so the thumb variant applies |
 | `coming_soon_page.dart` | — | "Coming soon" stub, opened by a manual (admin-listed) Home destination card |
 
-`lib/services/` (47 files) — the ones worth knowing:
+`lib/services/` (64 files) — the ones worth knowing:
 `secure_http.dart` (**the** HTTP client: SSL pinning, sanitizers, token
 attach) · `api_cache.dart` (TTL + stale-while-revalidate; `peek(key)` paints the
 last copy with no network, `cacheKey` names an entry independently of its URL —
@@ -414,7 +449,10 @@ fetch Explore and Profile share; saved spots have no signal — the store
 notifies) · `share_links.dart` (Share Place: `placeTokenFromUri` accepts only `https://goyonders.com/p/<16 chars>`; `fetchShareLink` for the sheet's Share; `ShareLinkRouter` reads app_links' stream ONLY, since it already carries the launch link, then `ExploreFocus.openPlace` + `AppRouting.openTab = explore`, handled before the guest check) · `app_routing.dart` (one-shot notification-tap intents;
 `openFromNotification` is the one notification → destination mapping for both
 the bell and a push tap, returning a `NotificationTarget` tab, and `openTab`
-carries a push tap's tab to the shell) · `push_service.dart` (`PushService`:
+carries a push tap's tab to the shell) · `tab_refresh.dart` (`TabRefresh.ask(tab)`:
+a hold on a nav-bar tab asks that tab's page to reload; Home, Explore, Profile and
+Connect's Chats answer with their pull-to-refresh's own `show()`, Discover deals a
+fresh deck) · `push_service.dart` (`PushService`:
 Firebase init from `main()`, permission + token registration on sign-in,
 sign-out unregisters the row then deletes the token at Google, push taps
 routed through `AppRouting`; inert when Firebase cannot initialise; re-registers
@@ -435,7 +473,30 @@ is a **soft sign-out**: only the session keys go, with `session_ended_email`
 marking it, and trips saved on the phone, guest saves, the visit queue and
 settings stay. `settleEndedSession` at sign-in keeps them for the same account
 and wipes them for anyone else) · `settings_service.dart` (login events: sign-ins always,
-app opens at most every 12 h via `recordAppOpen`).
+app opens at most every 12 h via `recordAppOpen`) · `earth_projection.dart`
+(**the one Earth camera**, pure: `EarthCamera` {lat, lon, zoom, bearing, size,
+anchor}; at zoom ≥ 4 `earthScreen` is flutter_map's own Web Mercator to the
+pixel, by zoom 3 a globe at the map's ground scale, the curl between;
+`placeAt` inverts it; `centreAtFloor` is the centre Explore's
+`CameraConstraint.contain` accepts; `showsSpaceAlong` for the status bar) ·
+`earth_tiles.dart` (the surface's imagery is the map's own OSM tiles:
+`cameraWindow` picks the tile zoom and window, `EarthTiles` fetches through the
+map's disk cache and composes an atlas, a sea picture where a tile can't come;
+`atlasHolds`) · `globe_geometry.dart` (`radiusForZoom`/`zoomForRadius` matching
+the map's ground scale, `wrapLon`, hash-grid `clusterMarkers`; the old disc
+camera maths — `GlobeCamera`, `project`, `morphRadius`, `dragBy`,
+`hitCluster` — is no longer used by lib) · `globe_handover.dart`
+(`PinchPastFloor`: raw finger spread past the floor → zoom by the map's own law,
+4 + log₂(spread/spread at the floor), the fingers' midpoint, and the zoom speed
+over the last 80 ms at the lift) · `globe_assets.dart` (`GlobeAssets`: the
+tiles and pin pictures, warmed below zoom 5, released above 6 and off screen;
+`readyFor`/`readyToDraw` say when the surface can stand in for the map; a paint
+failure is sticky for the session and reported once as `GlobeUnavailable`) ·
+`map_tile_watch.dart` (`MapTileWatch`: which map tiles on screen have landed
+and faded in, noted only between `start` and `stop` since each tile holds its
+picture) · `pin_overlap.dart` (`topmostPins`: leaves out a pin all but hidden
+under a same-looking one above it, within `kPinOverlap` px; the map's pins and
+the surface's both go through it).
 
 `lib/models/`: `place_model.dart`, `itinerary_state.dart`.
 
@@ -462,7 +523,32 @@ the full original for pre-variant uploads and GIFs) · `user_avatar.dart`
 (circle over `PeopleImage`: thumb ≤ radius 60, medium above, decoded at its
 diameter; optional `placeholder`) · `place_image.dart` (place photos; its
 thumb preview shares a real thumb's disk key) ·
-`safe_map_camera.dart` · `time_window.dart` (the shared start/end hour control,
+`safe_map_camera.dart` · `under_sheet.dart` (clips Explore's map to what its list leaves in view; `SheetCover`, the list's share of the page, which the globe's OSM credit rides just above) ·
+`globe_view.dart` (the Explore globe: `EarthSurface` under the map's pins and
+puck, drawn as pictures and clustered; the OSM credit on screen; tap →
+`onMarkerTap`/`onClusterTap`; an empty box when hidden, `IgnorePointer` while
+handing back; tiles that fail or a paint that throws hide it, and the map is
+underneath; counts its fingers and calls `fingersUp` after the last lift) ·
+`earth_surface.dart` (`EarthSurface`: the atlas on a curling mesh through
+`earthScreen`, the sea past the atlas window (decal over a sea pass whose
+colour rides in its vertices, `seaShade`, since vertex colours leave out the
+paint's; clamp on an axis the window spans); `debugPaintFailure` for the
+fallback check) ·
+`earth_pins.dart` (`EarthPin`, the eight pin looks, clusters and hit-testing on
+the surface; hidden pins left out by `topmostPins`, as on the map) · `widget_raster.dart` (draws a widget into a picture off screen,
+one a frame) · `globe_controller.dart` (`GlobeController`: one camera — a free
+centre, zoom and the map's bearing; what is drawn is a pure function of those
+and the layout; `takeOver`, `pinchTo`, `settle` by direction of motion,
+`enterAnimated`, `zoomStep`, `flyTo` (slerp), `handBack`/`hide`, its own
+drag/flick/pinch, with `fingersUp` settling a pinch whose fingers lifted
+together (Flutter never ends the drag after it); `onFloor` when it reaches
+zoom 4; reduced motion as a
+crossfade; no ticker when idle or when Explore is inactive) ·
+`globe_config.dart` (every globe threshold, and `enabled`) ·
+`hold_to_refresh.dart` (a pointer `Listener` around the frozen nav bar, at its call
+site: held still for `kLongPressTimeout` it ticks, and on release, after the bar's
+own tap, asks `TabRefresh` for the open tab; it never joins the gesture arena, so the
+bar's tap and droplet drag are untouched) · `time_window.dart` (the shared start/end hour control,
 used by both the wizard and Quick Build) · `trip_notes_popover.dart`.
 
 **Design system.** All UI is built on `app_theme.dart` tokens —
@@ -489,10 +575,12 @@ page**, and on a `BoxShadow(` or a literal Icon size anywhere but
 grounds and every badge to 4.5:1 against its own fill · `route_rebuild_test.dart`
 fails on a `const` route builder or a second `MainScreen` ·
 `nav_bar_lock_test.dart` pins the bottom nav bar's source hash (**the bar is off
-limits**; the one approved change is the width cap, applied at the Scaffold).
+limits**; the approved changes are the width cap and, from 2026-12-05, the
+hold-to-refresh `Listener`, both applied around it at the Scaffold call site).
 Invoke the `apple-design` skill before any UI work.
 
-`test/` — 105 test files plus `test/support/contrast.dart`.
+`test/` — 164 test files (the count read 105 until 2026-12-05, long out of date) plus
+`flutter_test_config.dart`, `test/support/contrast.dart` and `test/fixtures/`.
 
 ---
 

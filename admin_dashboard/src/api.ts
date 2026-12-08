@@ -415,6 +415,11 @@ export interface AdminUser {
   token?: string | null;
 }
 
+export interface AdminUserPage {
+  users: AdminUser[];
+  total: number;
+}
+
 export interface Highlight {
   id: number;
   title: string;
@@ -448,6 +453,9 @@ export interface Category {
   icon_name: string;
   default_spending_minutes?: number;
   points?: number;
+  // Does a place in this category sprawl? Widens the check-in ring from 150 m
+  // to 200 m. A flag on the row, so renaming the category cannot break it.
+  large_area?: boolean;
 }
 
 export interface Place {
@@ -572,7 +580,38 @@ export interface PhotoReviewItem {
    *  nudity (the server's CLIP check, when switched on). */
   flags: string[];
   scores: Record<string, number> | null;
+  /** Reports still open on it, and what they said. */
   reports: number;
+  report_reasons?: { reason: string; count: number }[];
+}
+
+/** One traveller's report about someone else's spot photo. */
+export interface PhotoReport {
+  id: number;
+  reason: string;
+  reason_label: string;
+  created_at: string | null;
+  /** How it ended: kept | removed | replaced; null while undecided. */
+  outcome: string | null;
+  /** Null once the photo is gone; the report itself stays. */
+  photo_id: number | null;
+  image_url: string | null;
+  place_name: string | null;
+  reporter_id: number;
+  reporter_name: string | null;
+  reply: string | null;
+  replied_at: string | null;
+  /** Answered, or marked as needing no answer. */
+  settled: boolean;
+}
+
+export interface PhotoReportList {
+  reports: PhotoReport[];
+  total: number;
+  /** Reports still to be answered, whichever list was asked for. */
+  waiting: number;
+  page: number;
+  page_size: number;
 }
 
 export interface TrailheadPayload {
@@ -630,8 +669,21 @@ export interface CoinRow {
   updated_at: string | null;
 }
 
-export interface CoinsResponse {
-  coins: CoinRow[];
+/** One page of a list; `q` searches all of it, not just the page. */
+export interface PageQuery {
+  page: number;
+  page_size: number;
+  q: string;
+}
+
+interface CoinTotals {
+  total: number;           // wallets matching the search
+  in_wallets: number;      // coins in every wallet
+  tampered: number;        // wallets with a broken seal
+}
+
+export interface CoinsResponse extends CoinTotals {
+  coins: CoinRow[];        // the page asked for
   vault: number;           // available coins in the main vault (admin-only)
   total_minted: number;    // lifetime supply (100 per account created)
   vault_verified: boolean;
@@ -827,10 +879,21 @@ export const api = {
   getAuditActions: () => axios.get<string[]>(`${ADMIN}/audit/actions`).then(res => res.data),
 
   // GoYo coins (sealed ledger — admin-only view)
-  getCoins: () => axios.get<CoinsResponse>(`${ADMIN}/coins`).then(res => res.data),
+  getCoins: (params: PageQuery) => axios
+    .get<Omit<CoinsResponse, keyof CoinTotals> & Partial<CoinTotals>>(`${ADMIN}/coins`, { params })
+    .then(({ data }): CoinsResponse => ({
+      // A server from before pages sends every wallet and none of these.
+      total: data.coins.length,
+      in_wallets: data.coins.reduce((sum, r) => sum + r.coins, 0),
+      tampered: data.coins.filter(r => !r.verified).length,
+      ...data,
+    })),
 
   // Users
-  getUsers: () => axios.get<AdminUser[]>(`${ADMIN}/users`).then(res => res.data),
+  getUsers: (params: PageQuery & { status: string }) =>
+    axios.get<AdminUserPage | AdminUser[]>(`${ADMIN}/users`, { params })
+      // A server from before pages sends a plain list of every account.
+      .then(({ data }) => (Array.isArray(data) ? { users: data, total: data.length } : data)),
   updateUserStatus: (id: number, status: string) =>
     axios.put<AdminUser>(`${ADMIN}/users/${id}/status`, { status }).then(res => res.data),
   updateUserRole: (id: number, role: string) =>
@@ -890,6 +953,15 @@ export const api = {
   approveReviewedPhoto: (photoId: number) =>
     axios.post<{ status: string; id: number }>(`${ADMIN}/photo-review/${photoId}/approve`)
       .then(res => res.data),
+  getPhotoReports: (needsReply: boolean, page: number) =>
+    axios.get<PhotoReportList>(`${ADMIN}/photo-reports`, { params: { needs_reply: needsReply, page } })
+      .then(res => res.data),
+  settlePhotoReport: (reportId: number) =>
+    axios.post<{ status: string; id: number }>(`${ADMIN}/photo-reports/${reportId}/settle`)
+      .then(res => res.data),
+  replyToPhotoReport: (reportId: number, text: string) =>
+    axios.post<{ status: string; id: number }>(`${ADMIN}/photo-reports/${reportId}/reply`, { text })
+      .then(res => res.data),
   rejectReviewedPhoto: (photoId: number) =>
     axios.post<{ status: string; id: number }>(`${ADMIN}/photo-review/${photoId}/reject`)
       .then(res => res.data),
@@ -915,9 +987,9 @@ export const api = {
     axios.post<OsmPreview>(`${ADMIN}/trailheads/${trailheadId}/routes/osm-preview`).then(res => res.data),
   // Admin-only, uncached — the panel edits categories and must see them fresh.
   getCategories: () => axios.get<Category[]>(`${ADMIN}/categories`).then(res => res.data),
-  createCategory: (data: { name: string; icon_name?: string; default_spending_minutes?: number; points?: number }) =>
+  createCategory: (data: { name: string; icon_name?: string; default_spending_minutes?: number; points?: number; large_area?: boolean }) =>
     axios.post<Category>(`${ADMIN}/categories`, data).then(res => res.data),
-  updateCategory: (id: number, data: { name?: string; icon_name?: string; default_spending_minutes?: number; points?: number }) =>
+  updateCategory: (id: number, data: { name?: string; icon_name?: string; default_spending_minutes?: number; points?: number; large_area?: boolean }) =>
     axios.put<Category>(`${ADMIN}/categories/${id}`, data).then(res => res.data),
   deleteCategory: (id: number) =>
     axios.delete<{ status: string; unlinked_places: number }>(`${ADMIN}/categories/${id}`).then(res => res.data),

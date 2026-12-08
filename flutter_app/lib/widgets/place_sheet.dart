@@ -56,7 +56,8 @@ class PlaceSheetDeps {
 
   /// Report someone else's visit photo to the admins; [reportVisitPhoto]
   /// unless a host passes its own (tests do).
-  final Future<bool> Function(int placeId, int photoId) reportPhoto;
+  final Future<bool> Function(int placeId, int photoId, String reason)
+      reportPhoto;
 
   /// Put a new file in place of one of the traveller's own visit photos
   /// (the new image path, or null when nothing was replaced), or delete one
@@ -102,7 +103,7 @@ class PlaceSheetDeps {
     Future<void> Function(String text, Rect? origin)? shareText,
     Future<String?> Function(int placeId, int photoId)? replacePhoto,
     Future<bool> Function(int placeId, int photoId)? deletePhoto,
-    Future<bool> Function(int placeId, int photoId)? reportPhoto,
+    Future<bool> Function(int placeId, int photoId, String reason)? reportPhoto,
     this.uploadPhotos,
     required this.userEmail,
     required this.savedPlaceIds,
@@ -127,8 +128,8 @@ class PlaceSheetDeps {
             ((placeId, photoId) =>
                 deleteVisitPhoto(placeId, photoId, showSnack)),
         reportPhoto = reportPhoto ??
-            ((placeId, photoId) =>
-                reportVisitPhoto(placeId, photoId, showSnack));
+            ((placeId, photoId, reason) =>
+                reportVisitPhoto(placeId, photoId, reason, showSnack));
 
   /// Self-contained deps for hosts outside the Explore page. Uses the same
   /// backend endpoints and completion rules (server-side GPS verification).
@@ -533,7 +534,8 @@ void showPlaceSheet(
                     originKey: photoKeys[p['id'] as int],
                   ),
               ],
-              onReport: (p) => deps.reportPhoto(place.id, p.id!),
+              onReport: (p, reason) =>
+                  deps.reportPhoto(place.id, p.id!, reason),
               // Read from the card's list, which replaceOne has reloaded by
               // the time the viewer asks.
               isPending: (p) => photos.any(
@@ -1117,7 +1119,7 @@ void showPlaceSheet(
                   const SizedBox(height: GoYoSpace.sm),
                   Center(
                     child: Text(
-                      'Get within ${(place.categories ?? []).any((c) => const {'Mountain', 'Beach', 'Waterfall', 'Campsite'}.contains(c.name)) ? 200 : 150} m of this spot to complete it',
+                      'Get within ${OfflineVisitQueue.completionRadiusM(place).round()} m of this spot to complete it',
                       style: GoYoType.caption.copyWith(fontWeight: FontWeight.w600),
                     ),
                   ),

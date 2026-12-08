@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Locations } from './Locations';
 import type { Place, PlaceHourEntry } from '../api';
@@ -7,6 +7,9 @@ import type { Place, PlaceHourEntry } from '../api';
 const mocks = vi.hoisted(() => ({
   getPlaces: vi.fn(),
   getCategories: vi.fn(),
+  deleteCategory: vi.fn(),
+  createCategory: vi.fn(),
+  updateCategory: vi.fn(),
   getPlaceHours: vi.fn(),
   savePlaceHours: vi.fn(),
   updatePlace: vi.fn(),
@@ -331,5 +334,359 @@ describe('Enable trailheads', () => {
     expect(screen.getByText('Save the spot first to add trailheads')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: /^trailheads$/i })).not.toBeInTheDocument();
     expect(mocks.getTrailheads).not.toHaveBeenCalled();
+  });
+});
+
+describe('the list', () => {
+  it('shows small photos, loaded on scroll, and falls back to the original', async () => {
+    mocks.getPlaces.mockResolvedValue([{ ...FORT, image_url: '/uploads/a.jpg' }]);
+    render(<Locations />);
+    const photo = await screen.findByAltText(FORT.place_name);
+    expect(photo).toHaveAttribute('src', expect.stringMatching(/\/uploads\/a_th\.webp$/));
+    expect(photo).toHaveAttribute('loading', 'lazy');
+
+    fireEvent.error(photo);
+    expect(photo).toHaveAttribute('src', expect.stringMatching(/\/uploads\/a\.jpg$/));
+  });
+
+  it('comes in pages, and a search covers all of them', async () => {
+    const many = Array.from({ length: 30 }, (_, i) => place(i + 1, `Spot ${i + 1}`));
+    mocks.getPlaces.mockResolvedValue(many);
+    const press = userEvent.setup();
+    render(<Locations />);
+    await screen.findByText('Spot 25');
+    expect(screen.queryByText('Spot 26')).not.toBeInTheDocument();
+
+    await press.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Spot 26')).toBeInTheDocument();
+
+    await press.type(screen.getByPlaceholderText(/search locations/i), 'Spot 7');
+    expect(screen.getByText('Spot 7')).toBeInTheDocument();
+  });
+
+  it('updates the approved spot without loading every spot again', async () => {
+    const pending = { ...FORT, status: 'pending' as const };
+    mocks.getPlaces.mockResolvedValue([pending, BEACH]);
+    mocks.reviewPlace.mockResolvedValue(FORT);
+    const press = userEvent.setup();
+    render(<Locations />);
+    await press.click(await screen.findByRole('button', { name: /approve/i }));
+
+    await waitFor(() => expect(screen.queryByText(/pending review/i)).not.toBeInTheDocument());
+    expect(screen.getByText(FORT.place_name)).toBeInTheDocument();
+    expect(mocks.getPlaces).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * Filtering the list by category.
+ *
+ * The page holds every place in memory and filters in the browser, so this
+ * narrows the same `visible` set the search already feeds: the Pending review
+ * panel, the Locations list, its count and its pagination all follow it.
+ */
+describe('filtering by category', () => {
+  const BEACHES = { id: 10, name: 'Beaches', icon_name: 'waves' };
+  const FORTS = { id: 11, name: 'Forts', icon_name: 'castle' };
+
+  const inCategories = (p: Place, ...cats: typeof BEACHES[]): Place =>
+    ({ ...p, categories: cats });
+
+  const CHERAI = inCategories(place(1, 'Cherai Beach'), BEACHES);
+  const VARKALA = inCategories(place(2, 'Varkala Beach'), BEACHES);
+  const BEKAL = inCategories(place(3, 'Bekal Fort'), FORTS);
+  // Two categories: counted under each, which is what "what is in this
+  // category" means.
+  const BOTH = inCategories(place(4, 'Fort Beach'), BEACHES, FORTS);
+  const UNSORTED = place(5, 'Nothing filed yet');
+
+  const categoryPicker = () => screen.getByLabelText(/filter by category/i);
+  const rowNames = () =>
+    // The first text node only: .title also carries the rating badge.
+    [...document.querySelectorAll('.list-row .title')]
+      .map(e => e.firstChild?.textContent?.trim());
+
+  beforeEach(() => {
+    mocks.getPlaces.mockResolvedValue([CHERAI, VARKALA, BEKAL, BOTH, UNSORTED]);
+    mocks.getCategories.mockResolvedValue([BEACHES, FORTS]);
+  });
+
+  it('shows only the places in the chosen category', async () => {
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    fireEvent.change(categoryPicker(), { target: { value: String(BEACHES.id) } });
+
+    expect(rowNames()).toEqual(['Cherai Beach', 'Varkala Beach', 'Fort Beach']);
+    expect(screen.queryByText('Bekal Fort')).not.toBeInTheDocument();
+    expect(screen.queryByText('Nothing filed yet')).not.toBeInTheDocument();
+  });
+
+  it('counts a place in two categories under each of them', async () => {
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    fireEvent.change(categoryPicker(), { target: { value: String(FORTS.id) } });
+
+    expect(rowNames()).toEqual(['Bekal Fort', 'Fort Beach']);
+  });
+
+  it('can single out the places with no category at all', async () => {
+    // The ones an admin most needs to find; nothing else on the page
+    // surfaces them.
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    fireEvent.change(categoryPicker(), { target: { value: 'none' } });
+
+    expect(rowNames()).toEqual(['Nothing filed yet']);
+  });
+
+  it('says how many each option will show', async () => {
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    const labels = [...categoryPicker().querySelectorAll('option')]
+      .map(o => o.textContent);
+    expect(labels).toEqual([
+      'All categories', 'No category (1)', 'Beaches (3)', 'Forts (2)',
+    ]);
+  });
+
+  it('counts against the current search, so the number is what you get', async () => {
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    fireEvent.change(screen.getByPlaceholderText(/search locations/i),
+      { target: { value: 'Varkala' } });
+
+    // One Beach matches the search, so the option must not still promise 3.
+    const labels = [...categoryPicker().querySelectorAll('option')]
+      .map(o => o.textContent);
+    expect(labels).toContain('Beaches (1)');
+    expect(labels).toContain('Forts (0)');
+  });
+
+  it('counts the heading and the list together', async () => {
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    fireEvent.change(categoryPicker(), { target: { value: String(FORTS.id) } });
+
+    expect(screen.getByRole('heading', { name: /locations \(2\)/i })).toBeInTheDocument();
+  });
+
+  it('narrows the pending submissions too', async () => {
+    const waiting = { ...inCategories(place(6, 'A beach awaiting review'), BEACHES),
+                      status: 'pending' as const };
+    mocks.getPlaces.mockResolvedValue([waiting, BEKAL]);
+    render(<Locations />);
+    await screen.findByText('A beach awaiting review');
+
+    fireEvent.change(categoryPicker(), { target: { value: String(FORTS.id) } });
+
+    expect(screen.queryByText('A beach awaiting review')).not.toBeInTheDocument();
+    expect(screen.getByText('Bekal Fort')).toBeInTheDocument();
+  });
+
+  it('says which filter emptied the list', async () => {
+    mocks.getPlaces.mockResolvedValue([UNSORTED]);
+    render(<Locations />);
+    await screen.findByText('Nothing filed yet');
+
+    fireEvent.change(categoryPicker(), { target: { value: String(BEACHES.id) } });
+
+    // Not "No locations match your search" when nothing was searched for.
+    expect(screen.getByText('No locations in this category.')).toBeInTheDocument();
+  });
+
+  it('says so when the category list itself failed to load', async () => {
+    mocks.getCategories.mockRejectedValue(new Error('network down'));
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    await waitFor(() => expect(
+      [...categoryPicker().querySelectorAll('option')].map(o => o.textContent),
+    ).toContain('All categories (list unavailable)'));
+  });
+});
+
+describe('deleting the category being filtered by', () => {
+  const BEACHES = { id: 10, name: 'Beaches', icon_name: 'waves' };
+  const FORTS = { id: 11, name: 'Forts', icon_name: 'castle' };
+  const CHERAI = { ...place(1, 'Cherai Beach'), categories: [BEACHES] };
+  const BEKAL = { ...place(2, 'Bekal Fort'), categories: [FORTS] };
+
+  it('falls back to all categories instead of emptying the list', async () => {
+    // The category manager lives on this same page, so the filter can name a
+    // category that no longer exists. Holding the dead id would show "No
+    // locations in this category." over a full database, with the picker
+    // showing nothing selected because it has no matching option.
+    const press = userEvent.setup();
+    mocks.getPlaces.mockResolvedValue([CHERAI, BEKAL]);
+    mocks.getCategories.mockResolvedValue([BEACHES, FORTS]);
+    mocks.deleteCategory.mockResolvedValue({ unlinked_places: 1 });
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    const picker = screen.getByLabelText(/filter by category/i);
+    fireEvent.change(picker, { target: { value: String(BEACHES.id) } });
+    expect(screen.queryByText('Bekal Fort')).not.toBeInTheDocument();
+
+    // Beaches goes, and both lists come back without it.
+    mocks.getCategories.mockResolvedValue([FORTS]);
+    mocks.getPlaces.mockResolvedValue([{ ...CHERAI, categories: [] }, BEKAL]);
+    await press.click(screen.getByRole('button', { name: /manage categories/i }));
+    // Two categories means two delete buttons: take the one in the
+    // Beaches row, found by its name field.
+    const nameField = await screen.findByDisplayValue('Beaches');
+    let row: HTMLElement | null = nameField as HTMLElement;
+    while (row && !row.querySelector('[title="Delete category"]')) {
+      row = row.parentElement;
+    }
+    await press.click(row!.querySelector<HTMLElement>('[title="Delete category"]')!);
+    await press.click(await screen.findByRole('button', { name: /^delete$/i }));
+
+    await waitFor(() => expect(mocks.deleteCategory).toHaveBeenCalledWith(BEACHES.id));
+    // Everything is listed again, and the picker says so.
+    await waitFor(() =>
+      expect(screen.getByText('Bekal Fort')).toBeInTheDocument());
+    expect(screen.getByText('Cherai Beach')).toBeInTheDocument();
+    expect((screen.getByLabelText(/filter by category/i) as HTMLSelectElement).value).toBe('');
+  });
+});
+
+
+describe('the wide-area check-in flag', () => {
+  // The ring used to be decided by a list of category NAMES in the backend,
+  // which is how "Mountain peak" ended up on the 150 m ring: the list said
+  // "Mountain". It is a flag on the category row now, and this page is where
+  // it is set, so what matters here is that the panel reads it and writes it
+  // without ever flipping it by accident.
+  const BEACHES = { id: 10, name: 'Beaches', icon_name: 'waves', large_area: true };
+  const CAFES = { id: 11, name: 'Cafes', icon_name: 'coffee', large_area: false };
+
+  const openManager = async (press: ReturnType<typeof userEvent.setup>) => {
+    render(<Locations />);
+    await screen.findByText('Fort Kochi');
+    await press.click(screen.getByRole('button', { name: /manage categories/i }));
+  };
+
+  /** The row holding that name field, and its own wide-area checkbox. */
+  const rowFor = async (name: string) => {
+    let row: HTMLElement | null = await screen.findByDisplayValue(name);
+    while (row && !row.querySelector('input[type="checkbox"]')) {
+      row = row.parentElement;
+    }
+    return {
+      row: row!,
+      box: row!.querySelector<HTMLInputElement>('input[type="checkbox"]')!,
+      save: row!.querySelector<HTMLButtonElement>('[title="Save changes"]')!,
+    };
+  };
+
+  beforeEach(() => {
+    mocks.getCategories.mockResolvedValue([BEACHES, CAFES]);
+    mocks.createCategory.mockResolvedValue(CAFES);
+    mocks.updateCategory.mockResolvedValue(CAFES);
+  });
+
+  it('shows each category as the server has it', async () => {
+    const press = userEvent.setup();
+    await openManager(press);
+
+    expect((await rowFor('Beaches')).box.checked).toBe(true);
+    expect((await rowFor('Cafes')).box.checked).toBe(false);
+  });
+
+  it('a category the server never decided about reads as narrow', async () => {
+    // large_area is nullable on the server -- "never decided" -- and the
+    // checkbox has to show something. Narrow, which is what the ring does.
+    mocks.getCategories.mockResolvedValue([{ id: 12, name: 'Undecided', icon_name: 'pin' }]);
+    const press = userEvent.setup();
+    await openManager(press);
+
+    const { box, save } = await rowFor('Undecided');
+    expect(box.checked).toBe(false);
+    // And it is not dirty, so nothing is written until an admin says so.
+    expect(save.disabled).toBe(true);
+  });
+
+  it('ticking the box is a change, and saving sends it', async () => {
+    const press = userEvent.setup();
+    await openManager(press);
+
+    const { box, save } = await rowFor('Cafes');
+    expect(save.disabled).toBe(true);
+    await press.click(box);
+    expect(save.disabled).toBe(false);
+    await press.click(save);
+
+    await waitFor(() => expect(mocks.updateCategory).toHaveBeenCalledWith(
+      CAFES.id, expect.objectContaining({ large_area: true })));
+  });
+
+  it('renaming a wide category keeps it wide', async () => {
+    // Exactly the move that broke the old rule, now harmless: the name
+    // changes and the flag that decides the ring rides along untouched.
+    const press = userEvent.setup();
+    await openManager(press);
+
+    const { row, save } = await rowFor('Beaches');
+    const nameField = row.querySelector<HTMLInputElement>('input.input')!;
+    await press.clear(nameField);
+    await press.type(nameField, 'Coastline');
+    await press.click(save);
+
+    await waitFor(() => expect(mocks.updateCategory).toHaveBeenCalledWith(
+      BEACHES.id, expect.objectContaining({ name: 'Coastline', large_area: true })));
+  });
+
+  it('a new category can be created wide', async () => {
+    const press = userEvent.setup();
+    await openManager(press);
+
+    await press.type(screen.getByPlaceholderText(/name \(e\.g\. museum\)/i), 'Glacier');
+    await press.click(screen.getByRole('checkbox', { name: /check in from 200 m/i }));
+    await press.click(screen.getByRole('button', { name: /^add$/i }));
+
+    await waitFor(() => expect(mocks.createCategory).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Glacier', large_area: true })));
+  });
+
+  it('a new category is narrow by default', async () => {
+    const press = userEvent.setup();
+    await openManager(press);
+
+    await press.type(screen.getByPlaceholderText(/name \(e\.g\. museum\)/i), 'Kiosk');
+    await press.click(screen.getByRole('button', { name: /^add$/i }));
+
+    await waitFor(() => expect(mocks.createCategory).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Kiosk', large_area: false })));
+  });
+
+  it("each row's checkbox says which category it is for", async () => {
+    // Every row's visible label reads the same, so the accessible name has
+    // to carry the category or a screen reader announces ten identical
+    // checkboxes -- and voice control has nothing to disambiguate.
+    const press = userEvent.setup();
+    await openManager(press);
+    await screen.findByDisplayValue('Beaches');
+
+    expect(screen.getByRole('checkbox', { name: /wide area .* for Beaches/i }))
+      .toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /wide area .* for Cafes/i }))
+      .toBeInTheDocument();
+  });
+
+  it('names the distance, so the box is not just "wide area"', async () => {
+    // 200 m vs 150 m is the whole meaning of the setting; an admin should not
+    // have to read the backend to find out what ticking it does.
+    const press = userEvent.setup();
+    await openManager(press);
+    await screen.findByDisplayValue('Beaches');
+
+    expect(document.body.textContent).toContain('200 m');
+    expect(document.body.textContent).toContain('150 m');
   });
 });
