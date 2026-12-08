@@ -68,8 +68,10 @@ _TRAVELLER = "zfix2_traveller@test.com"
 
 # The fields the Users page never shows and the admin API must stop sending.
 _PRIVATE = ("address", "phone_no", "dob", "gender")
-# What it does show, plus the id its buttons act on.
-_SHOWN = {"id", "user_name", "email", "role", "status", "joined"}
+# What it does show, plus the id its buttons act on. admin_role is the
+# admin's panel role (case-support, 2026-12-06), shown and edited on the page.
+_SHOWN = {"id", "user_name", "email", "role", "status", "joined",
+          "admin_role"}
 
 # Looked up by name so this file still loads, and fails on behaviour rather
 # than on import, before the budgets exist.
