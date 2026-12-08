@@ -665,6 +665,20 @@ describe('the wide-area check-in flag', () => {
       expect.objectContaining({ name: 'Kiosk', large_area: false })));
   });
 
+  it("each row's checkbox says which category it is for", async () => {
+    // Every row's visible label reads the same, so the accessible name has
+    // to carry the category or a screen reader announces ten identical
+    // checkboxes -- and voice control has nothing to disambiguate.
+    const press = userEvent.setup();
+    await openManager(press);
+    await screen.findByDisplayValue('Beaches');
+
+    expect(screen.getByRole('checkbox', { name: /wide area .* for Beaches/i }))
+      .toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /wide area .* for Cafes/i }))
+      .toBeInTheDocument();
+  });
+
   it('names the distance, so the box is not just "wide area"', async () => {
     // 200 m vs 150 m is the whole meaning of the setting; an admin should not
     // have to read the backend to find out what ticking it does.

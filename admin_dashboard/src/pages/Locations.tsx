@@ -1104,7 +1104,12 @@ export function Locations() {
                 </div>
                 <label style={WIDE_AREA_TOGGLE}
                   title={`Check in from ${LARGE_AREA_RADIUS_M} m away instead of ${BASE_RADIUS_M} m`}>
+                  {/* The name carries the category: every row's visible label
+                      reads the same, so without it a screen reader announces
+                      ten identical checkboxes. It opens with that visible
+                      text, which is what voice control listens for. */}
                   <input type="checkbox" checked={e.largeArea}
+                    aria-label={`Wide area (${LARGE_AREA_RADIUS_M} m check-in) for ${cat.name}`}
                     onChange={ev => setCatEditing({ ...catEditing, [cat.id]: { ...e, largeArea: ev.target.checked } })} />
                   Wide area ({LARGE_AREA_RADIUS_M} m check-in)
                 </label>

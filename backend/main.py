@@ -2557,8 +2557,20 @@ def _seed_large_area_flags(conn):
         conn.execute(
             text("UPDATE categories SET large_area = :narrow "
                  "WHERE large_area IS NULL"), {"narrow": False})
+        # Commit here, and roll back below, for the same reason
+        # _run_additive_migrations does: on Postgres a failed statement
+        # ABORTS the transaction, so without the rollback every later
+        # statement in the startup block -- and that block's own closing
+        # commit -- fails too, and swallowing the error here would turn a
+        # missed default into an API that cannot boot. Which is the exact
+        # opposite of what the except is for.
+        conn.commit()
     except Exception as _exc:          # never block boot over a default
         print(f"[schema] could not seed categories.large_area: {_exc}")
+        try:
+            conn.rollback()            # clear it for the statements after
+        except Exception:              # noqa: BLE001
+            pass
 
 def _run_additive_migrations(conn, is_sqlite):
     """Apply the two lists above to `conn` -- the whole in-place migration.
