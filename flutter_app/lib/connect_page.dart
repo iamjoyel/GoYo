@@ -18,6 +18,7 @@ import 'services/connect_crypto.dart';
 import 'services/message_filter.dart';
 import 'services/app_routing.dart';
 import 'services/server_time.dart';
+import 'services/tab_refresh.dart';
 import 'widgets/action_popover.dart';
 import 'services/voice_note_service.dart';
 import 'widgets/message_bubble.dart';
@@ -31,6 +32,7 @@ import 'services/location_access.dart';
 import 'services/field_limits.dart';
 import 'services/load_state.dart';
 import 'services/photo_crop.dart';
+import 'services/photo_safety.dart';
 
 /// Ethnicity options — shared by the profile editor and the discovery filter,
 /// so a selected filter reliably matches what profiles store.
@@ -88,6 +90,7 @@ class _ConnectPageState extends State<ConnectPage> {
   bool _chatsOpened = false;
   StreamSubscription? _eventSub;
   final GlobalKey<_ChatsViewState> _chatsKey = GlobalKey();
+  final GlobalKey<_DiscoverViewState> _discoverKey = GlobalKey();
 
   @override
   void initState() {
@@ -103,6 +106,20 @@ class _ConnectPageState extends State<ConnectPage> {
     // is set. Without this the very first redirect of a session is dropped.
     _handleChatIntent();
     _handleChatsListIntent();
+    TabRefresh.request.addListener(_onTabRefresh);
+  }
+
+  /// A hold on Connect's nav-bar tab (TabRefresh): the view on screen reloads
+  /// as it would by itself. Chats as its pull does; Discover deals a fresh
+  /// deck, as opening Connect does. A guest, an under-18 account or one
+  /// still filling in its card has neither view, so nothing happens.
+  void _onTabRefresh() {
+    if (!mounted || !TabRefresh.isFor(TabRefresh.connect)) return;
+    if (_subPage == 1) {
+      _chatsKey.currentState?.refreshFromTab();
+    } else {
+      _discoverKey.currentState?.refreshFromTab();
+    }
   }
 
   void _handleChatsListIntent() {
@@ -159,6 +176,7 @@ class _ConnectPageState extends State<ConnectPage> {
     AppRouting.openChatMatchId.removeListener(_handleChatIntent);
     AppRouting.openChatsList.removeListener(_handleChatsListIntent);
     ConnectCrypto.lockState.removeListener(_onLockChanged);
+    TabRefresh.request.removeListener(_onTabRefresh);
     _eventSub?.cancel();
     super.dispose();
   }
@@ -500,6 +518,7 @@ class _ConnectPageState extends State<ConnectPage> {
               index: _subPage,
               children: [
                 _DiscoverView(
+                  key: _discoverKey,
                   email: _email!,
                   onMatchChat: () {
                     setState(() => _subPage = 1);
@@ -1108,6 +1127,14 @@ class _ProfileSetupFormState extends State<_ProfileSetupForm> {
       return;
     }
     if (bytes == null || !mounted) return;
+    // Checked on the phone before it goes anywhere; the server checks too.
+    final refusal =
+        PhotoSafety.refusalForOwnPicture(await PhotoSafety.check(bytes));
+    if (refusal != null) {
+      _snack(refusal);
+      return;
+    }
+    if (!mounted) return;
     setState(() => _uploadingMain = true);
     try {
       final request = http.MultipartRequest(
@@ -1994,7 +2021,8 @@ class _DiscoverView extends StatefulWidget {
   final String email;
   final VoidCallback onMatchChat;
 
-  const _DiscoverView({required this.email, required this.onMatchChat});
+  const _DiscoverView(
+      {super.key, required this.email, required this.onMatchChat});
 
   @override
   State<_DiscoverView> createState() => _DiscoverViewState();
@@ -2053,6 +2081,15 @@ class _DiscoverViewState extends State<_DiscoverView> {
     _smokingPref = prefs.getString('connect_smoking') ?? 'any';
     _drinkingPref = prefs.getString('connect_drinking') ?? 'any';
     await _fetch();
+  }
+
+  /// A hold on Connect's nav-bar tab, while Discover is showing: a fresh
+  /// deck, the same request opening Connect sends. Cards already swiped stay
+  /// gone, since the server leaves them out. Not mid-swipe or mid-undo,
+  /// whose answers would land on a deck that has been dealt again.
+  void refreshFromTab() {
+    if (_loading || _resolving || _undoing) return;
+    unawaited(_fetch());
   }
 
   Future<void> _fetch({bool recyclePassed = false}) async {
@@ -3806,6 +3843,23 @@ class _ChatsViewState extends State<_ChatsView> {
     refresh();
   }
 
+  /// The list's pull-to-refresh, so a hold on the tab can show the same
+  /// spinner.
+  final _pullKey = GlobalKey<RefreshIndicatorState>();
+
+  /// A hold on Connect's nav-bar tab, while Chats is showing: exactly what a
+  /// pull does, spinner and all. The empty state has no pull, so it asks for
+  /// the same reload directly; the first load is already on its way.
+  void refreshFromTab() {
+    if (_loading) return;
+    final pull = _pullKey.currentState;
+    if (pull != null) {
+      pull.show();
+    } else {
+      unawaited(refresh());
+    }
+  }
+
   Future<void> refresh() async {
     try {
       // Side by side: one after another, the list waited on the sum of all
@@ -4224,6 +4278,7 @@ class _ChatsViewState extends State<_ChatsView> {
       );
     }
     return RefreshIndicator(
+      key: _pullKey,
       onRefresh: refresh,
       color: GoYo.accent,
       child: ListView(

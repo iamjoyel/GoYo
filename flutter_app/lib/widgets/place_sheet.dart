@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import '../services/map_chooser.dart';
 
@@ -21,6 +22,7 @@ import '../trailhead_map_page.dart';
 import 'action_popover.dart';
 import 'category_illustration.dart';
 import 'celebration_overlay.dart';
+import 'photo_viewer.dart';
 import 'place_image.dart';
 import 'slide_to_complete.dart';
 import 'soft.dart';
@@ -45,6 +47,17 @@ class PlaceSheetDeps {
   /// sheet then keeps what it shows rather than showing none.
   final Future<List<Map<String, dynamic>>?> Function(int placeId) fetchPhotos;
   final Future<bool> Function(int placeId) uploadPhoto;
+
+  /// Add as many photos at once as [slotsLeft] allows, each checked on the
+  /// phone first ([addVisitPhotos]). Null keeps the one-at-a-time
+  /// [uploadPhoto] (tests that never press the button pass none).
+  final Future<bool> Function(BuildContext context, int placeId, int slotsLeft)?
+      uploadPhotos;
+
+  /// Report someone else's visit photo to the admins; [reportVisitPhoto]
+  /// unless a host passes its own (tests do).
+  final Future<bool> Function(int placeId, int photoId, String reason)
+      reportPhoto;
 
   /// Put a new file in place of one of the traveller's own visit photos
   /// (the new image path, or null when nothing was replaced), or delete one
@@ -90,6 +103,8 @@ class PlaceSheetDeps {
     Future<void> Function(String text, Rect? origin)? shareText,
     Future<String?> Function(int placeId, int photoId)? replacePhoto,
     Future<bool> Function(int placeId, int photoId)? deletePhoto,
+    Future<bool> Function(int placeId, int photoId, String reason)? reportPhoto,
+    this.uploadPhotos,
     required this.userEmail,
     required this.savedPlaceIds,
     required this.completedPlaceIds,
@@ -111,7 +126,10 @@ class PlaceSheetDeps {
                 replaceVisitPhoto(placeId, photoId, showSnack)),
         deletePhoto = deletePhoto ??
             ((placeId, photoId) =>
-                deleteVisitPhoto(placeId, photoId, showSnack));
+                deleteVisitPhoto(placeId, photoId, showSnack)),
+        reportPhoto = reportPhoto ??
+            ((placeId, photoId, reason) =>
+                reportVisitPhoto(placeId, photoId, reason, showSnack));
 
   /// Self-contained deps for hosts outside the Explore page. Uses the same
   /// backend endpoints and completion rules (server-side GPS verification).
@@ -141,6 +159,8 @@ class PlaceSheetDeps {
       onChanged: onChanged,
       fetchPhotos: fetchVisitPhotos,
       uploadPhoto: (placeId) => addVisitPhoto(placeId, userEmail, snack),
+      uploadPhotos: (c, placeId, slotsLeft) =>
+          addVisitPhotos(c, placeId, slotsLeft, userEmail, snack),
       ratePlace: (placeId, rating) async {
         if (userEmail.isEmpty) {
           snack('Sign in to rate places');
@@ -396,8 +416,13 @@ void showPlaceSheet(
   bool photosKnown = false;
   // The photo a replace or delete is under way for; its tile says so.
   int? busyPhotoId;
-  // What each of the traveller's own photos unfolds its popover from.
+  // Photos being picked, checked and uploaded: the Photo button waits, so a
+  // second tap cannot open a second picker.
+  bool addingPhotos = false;
+  // Each photo's tile: what the traveller's own unfold their popover from,
+  // and what every photo grows out of when it opens full screen.
   final photoKeys = <int, GlobalKey>{};
+  final headerPhotoKey = GlobalKey();
   bool claiming = false;
   // The week of hours, asked for once as the sheet opens so the line below
   // can say today's hours and the popover opens with the days already in.
@@ -457,10 +482,11 @@ void showPlaceSheet(
           }
         }
 
-        Future<void> replaceOne(int id) async {
+        // Answers the new path, so the full-screen viewer can show it too.
+        Future<String?> replaceOne(int id) async {
           setSheetState(() => busyPhotoId = id);
           final url = await deps.replacePhoto(place.id, id);
-          if (!ctx.mounted) return;
+          if (!ctx.mounted) return null;
           setSheetState(() {
             busyPhotoId = null;
             // Shown at once: the old file is already being deleted, so a
@@ -475,18 +501,64 @@ void showPlaceSheet(
           // Asked again whatever the answer: a replace that timed out on the
           // way back may still have landed.
           await refreshPhotos();
+          return url;
         }
 
-        Future<void> deleteOne(int id) async {
+        Future<bool> deleteOne(int id) async {
           setSheetState(() => busyPhotoId = id);
           final ok = await deps.deletePhoto(place.id, id);
-          if (!ctx.mounted) return;
+          if (!ctx.mounted) return ok;
           setSheetState(() {
             busyPhotoId = null;
             if (ok) photos = [...photos.where((p) => p['id'] != id)];
           });
           // Either way: a 404 means another device already deleted it.
           await refreshPhotos();
+          return ok;
+        }
+
+        // Every traveller's photo opens full screen for anyone who can see
+        // the spot; the list is the one the card already holds, so what the
+        // viewer shows is exactly what the server let this caller see.
+        void openPhoto(int index) => PhotoViewer.show(
+              ctx,
+              initialIndex: index,
+              photos: [
+                for (final p in photos)
+                  ViewerPhoto(
+                    path: p['image_url'],
+                    tag: 'visit-photo-${p['id']}',
+                    id: p['id'] as int,
+                    mine: isOwnVisitPhoto(p, deps.userEmail),
+                    pending: p['status'] == 'pending',
+                    originKey: photoKeys[p['id'] as int],
+                  ),
+              ],
+              onReport: (p, reason) =>
+                  deps.reportPhoto(place.id, p.id!, reason),
+              // Read from the card's list, which replaceOne has reloaded by
+              // the time the viewer asks.
+              isPending: (p) => photos.any(
+                  (q) => q['id'] == p.id && q['status'] == 'pending'),
+              // One change at a time, as on the strip, where a busy card
+              // offers none: the card has a single busy photo to show.
+              onReplace: (p) async =>
+                  busyPhotoId == null ? replaceOne(p.id!) : null,
+              onDelete: (p) async =>
+                  busyPhotoId == null ? deleteOne(p.id!) : false,
+            );
+
+        final hasHeaderPhoto =
+            place.imageUrl != null && place.imageUrl!.isNotEmpty;
+        void openHeaderPhoto() {
+          HapticFeedback.mediumImpact();
+          PhotoViewer.show(ctx, photos: [
+            ViewerPhoto(
+              path: place.imageUrl,
+              tag: 'place-header-${place.id}',
+              originKey: headerPhotoKey,
+            ),
+          ]);
         }
 
         // There is no undo, so the second popover asks; its backdrop is the
@@ -597,7 +669,20 @@ void showPlaceSheet(
                 // ── Game-card header: image + gradient + XP / status badges
                 Stack(
                   children: [
-                    ClipRRect(
+                    // Press and hold opens the spot's own picture full
+                    // screen, on its own (owner, 2026-11-27); a tap does
+                    // nothing, as before. Around the whole picture, not the
+                    // image alone: the gradient and title sit over it.
+                    Semantics(
+                      onLongPress: hasHeaderPhoto ? openHeaderPhoto : null,
+                      onLongPressHint:
+                          hasHeaderPhoto ? 'view the photo full screen' : null,
+                      child: GestureDetector(
+                      key: const ValueKey('place-header-photo'),
+                      // The Semantics above carries the action and its hint.
+                      excludeFromSemantics: true,
+                      onLongPress: hasHeaderPhoto ? openHeaderPhoto : null,
+                      child: ClipRRect(
                       borderRadius: BorderRadius.circular(GoYoRadius.card),
                       child: AspectRatio(
                         aspectRatio: 1.5,
@@ -609,6 +694,7 @@ void showPlaceSheet(
                                 // it paints the thumbnail first while that
                                 // arrives rather than sitting on a spinner.
                                 ? PlaceImage(
+                                    key: headerPhotoKey,
                                     path: place.imageUrl,
                                     size: ImageVariant.full,
                                   )
@@ -736,6 +822,8 @@ void showPlaceSheet(
                           ],
                         ),
                       ),
+                    ),
+                    ),
                     ),
                     // XP reward / completed badge. Brass, the palette's colour
                     // for achievement, rather than the purple gradient that no
@@ -1031,7 +1119,7 @@ void showPlaceSheet(
                   const SizedBox(height: GoYoSpace.sm),
                   Center(
                     child: Text(
-                      'Get within ${(place.categories ?? []).any((c) => const {'Mountain', 'Beach', 'Waterfall', 'Campsite'}.contains(c.name)) ? 200 : 150} m of this spot to complete it',
+                      'Get within ${OfflineVisitQueue.completionRadiusM(place).round()} m of this spot to complete it',
                       style: GoYoType.caption.copyWith(fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -1101,8 +1189,23 @@ void showPlaceSheet(
                                 icon: Icons.add_a_photo_rounded,
                                 compact: true,
                                 expand: true,
-                                onPressed: () async {
-                                  final ok = await deps.uploadPhoto(place.id);
+                                loading: addingPhotos,
+                                onPressed: addingPhotos
+                                    ? null
+                                    : () async {
+                                  setSheetState(() => addingPhotos = true);
+                                  final many = deps.uploadPhotos;
+                                  bool ok;
+                                  try {
+                                    ok = many != null
+                                        ? await many(ctx, place.id,
+                                            kVisitPhotoLimit - myPhotoCount)
+                                        : await deps.uploadPhoto(place.id);
+                                  } finally {
+                                    if (ctx.mounted) {
+                                      setSheetState(() => addingPhotos = false);
+                                    }
+                                  }
                                   if (ok && ctx.mounted) {
                                     await refreshPhotos();
                                   }
@@ -1153,11 +1256,12 @@ void showPlaceSheet(
                           Text(
                             myPhotoCount >= kVisitPhotoLimit
                                 ? "You've added $kVisitPhotoLimit photos, the "
-                                    'most for one spot. Tap one of yours below '
-                                    'to replace or delete it.'
+                                    'most for one spot. Press and hold one of '
+                                    'yours below to replace or delete it.'
                                 : "You've added $myPhotoCount of "
-                                    '$kVisitPhotoLimit photos. Tap one of yours '
-                                    'below to replace or delete it.',
+                                    '$kVisitPhotoLimit photos. Press and hold '
+                                    'one of yours below to replace or delete '
+                                    'it.',
                             style: GoYoType.caption,
                           ),
                         ],
@@ -1184,12 +1288,14 @@ void showPlaceSheet(
                         final mine = isOwnVisitPhoto(photos[i], deps.userEmail);
                         return _VisitPhotoTile(
                           key: ValueKey('visit-photo-$id'),
-                          anchorKey: mine
-                              ? photoKeys.putIfAbsent(id, GlobalKey.new)
-                              : null,
+                          anchorKey: photoKeys.putIfAbsent(id, GlobalKey.new),
                           path: photos[i]['image_url'],
                           mine: mine,
                           busy: busyPhotoId == id,
+                          pending: photos[i]['status'] == 'pending',
+                          position: i + 1,
+                          count: photos.length,
+                          onOpen: () => openPhoto(i),
                           onEdit: mine && busyPhotoId == null
                               ? () => editPhoto(id)
                               : null,
@@ -1226,16 +1332,22 @@ void showPlaceSheet(
 
 /// One photo on the spot card's wall.
 ///
+/// A tap opens any of them full screen, for everyone who can see the spot.
 /// The traveller's own carry a small pencil and open Replace / Delete on a
-/// tap or a long-press (the press is felt on the way down, through
-/// SoftPressable). Everyone else's are just pictures. While a change is
-/// under way the old picture stays, dimmed under a spinner, until the
-/// server has answered.
+/// long-press (the press is felt on the way down, through SoftPressable), and
+/// from the viewer's menu. While a change is under way the old picture stays,
+/// dimmed under a spinner, until the server has answered.
 class _VisitPhotoTile extends StatelessWidget {
   final GlobalKey? anchorKey;
   final dynamic path;
   final bool mine;
   final bool busy;
+
+  /// Held for review: only its owner sees it, and the tile says so.
+  final bool pending;
+  final int position;
+  final int count;
+  final VoidCallback onOpen;
   final VoidCallback? onEdit;
 
   const _VisitPhotoTile({
@@ -1244,6 +1356,10 @@ class _VisitPhotoTile extends StatelessWidget {
     required this.path,
     required this.mine,
     required this.busy,
+    this.pending = false,
+    required this.position,
+    required this.count,
+    required this.onOpen,
     required this.onEdit,
   });
 
@@ -1259,13 +1375,22 @@ class _VisitPhotoTile extends StatelessWidget {
       height: _side,
       borderRadius: radius,
     );
-    if (!mine) return image;
+    final where = '$position of $count';
+    if (!mine) {
+      return SoftPressable(
+        onTap: onOpen,
+        semanticLabel: "A traveller's photo, $where. Opens full screen",
+        builder: (context, _) =>
+            SizedBox(key: anchorKey, width: _side, height: _side, child: image),
+      );
+    }
     return SoftPressable(
-      onTap: onEdit,
+      onTap: onOpen,
       onLongPress: onEdit,
       semanticLabel: busy
-          ? 'Your photo, saving'
-          : 'Your photo. Replace or delete it',
+          ? 'Your photo, $where, saving'
+          : 'Your photo, $where${pending ? ', waiting for review' : ''}. '
+              'Opens full screen; press and hold to replace or delete it',
       builder: (context, _) => SizedBox(
         key: anchorKey,
         width: _side,
@@ -1273,6 +1398,27 @@ class _VisitPhotoTile extends StatelessWidget {
         child: Stack(
           children: [
             image,
+            // Waiting for review: other travellers do not see it yet.
+            if (pending)
+              Positioned(
+                left: GoYoSpace.xs,
+                bottom: GoYoSpace.xs,
+                child: DecoratedBox(
+                  key: const ValueKey('visit-photo-pending'),
+                  decoration: BoxDecoration(
+                    color: GoYo.abyss.withValues(alpha: 0.72),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Padding(
+                    padding: EdgeInsets.all(GoYoSpace.xs),
+                    child: Icon(
+                      Icons.schedule_rounded,
+                      size: GoYoIconSize.small,
+                      color: GoYo.brass,
+                    ),
+                  ),
+                ),
+              ),
             Positioned(
               top: GoYoSpace.xs,
               right: GoYoSpace.xs,

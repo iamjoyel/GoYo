@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import type { CoinsResponse } from '../api';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
+import { Pagination } from '../components/Pagination';
+
+const PAGE_SIZE = 50;
 
 const EMPTY: CoinsResponse = {
-  coins: [], vault: 0, total_minted: 0, vault_verified: true,
+  coins: [], total: 0, in_wallets: 0, tampered: 0, vault: 0, total_minted: 0, vault_verified: true,
   awaiting_count: 0, signup_grant: 100,
 };
 
@@ -42,34 +45,32 @@ export function Coins() {
   const [data, setData] = useState<CoinsResponse>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
   const [loadError, setLoadError] = useState('');
+  /** Only the newest request may write: a slow answer is for an older search. */
+  const requestSeq = useRef(0);
 
   const fetchCoins = useCallback(() => {
-    api.getCoins()
-      .then(d => { setData(d); setLoadError(''); })
+    const seq = ++requestSeq.current;
+    api.getCoins({ page, page_size: PAGE_SIZE, q: query.trim() })
+      .then(d => { if (seq === requestSeq.current) { setData(d); setLoadError(''); } })
       .catch(err => {
+        if (seq !== requestSeq.current) return;
         // Kept in state: an unreachable backend would otherwise show a vault
         // of 0 and "No wallets yet", which reads as a real ledger reading.
         setLoadError(errorMessage(err, 'Failed to load coins'));
         toast.error(errorMessage(err, 'Failed to load coins'));
       })
-      .finally(() => setLoading(false));
-  }, [toast]);
+      .finally(() => { if (seq === requestSeq.current) setLoading(false); });
+  }, [page, query, toast]);
 
-  useEffect(fetchCoins, [fetchCoins]);
+  // Typing waits for a pause before asking, as the Feedback search does.
+  useEffect(() => {
+    const debounce = setTimeout(fetchCoins, query ? 300 : 0);
+    return () => clearTimeout(debounce);
+  }, [fetchCoins, query]);
 
-  const rows = data.coins;
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter(r =>
-      r.user_name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q));
-  }, [rows, query]);
-
-  const inWallets = useMemo(() => rows.reduce((s, r) => s + r.coins, 0), [rows]);
-  const tampered = useMemo(
-    () => rows.filter(r => !r.verified).length + (data.vault_verified ? 0 : 1),
-    [rows, data.vault_verified]);
+  const tampered = data.tampered + (data.vault_verified ? 0 : 1);
 
   return (
     <div>
@@ -111,7 +112,7 @@ export function Coins() {
           <div className="metric-note">of {data.total_minted.toLocaleString()} minted lifetime</div>
         </div>
         <div className="metric">
-          <div className="metric-value">{inWallets.toLocaleString()}</div>
+          <div className="metric-value">{data.in_wallets.toLocaleString()}</div>
           <div className="metric-label">In traveller wallets</div>
         </div>
         <div className="metric">
@@ -131,7 +132,7 @@ export function Coins() {
           <h2>Traveller wallets</h2>
           <div className="input-icon-wrap" style={{ width: 260, maxWidth: '50%' }}>
             <Search size={15} />
-            <input className="input" placeholder="Search travellers…" value={query} onChange={e => setQuery(e.target.value)} />
+            <input className="input" placeholder="Search travellers…" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} />
           </div>
         </div>
 
@@ -139,14 +140,15 @@ export function Coins() {
           <div className="spinner" />
         ) : loadError ? (
           <LoadError message={loadError} onRetry={() => { setLoading(true); fetchCoins(); }} />
-        ) : filtered.length === 0 ? (
+        ) : data.coins.length === 0 ? (
           <div className="empty-state">
             <GoldCoin size={32} />
-            <p>{rows.length === 0 ? 'No wallets yet.' : 'No travellers match your search.'}</p>
+            <p>{query.trim() ? 'No travellers match your search.' : 'No wallets yet.'}</p>
           </div>
         ) : (
-          <div className="panel-scroll">
-          {filtered.map(item => (
+          // Keyed, so each page starts from its top.
+          <div className="panel-scroll" key={page}>
+          {data.coins.map(item => (
             <div key={item.email} className="list-row">
               {/* Plain rank numerals — the medals were three more colours
                   saying what the number beside them already said. */}
@@ -175,6 +177,9 @@ export function Coins() {
             </div>
           ))}
           </div>
+        )}
+        {!loading && !loadError && (
+          <Pagination page={page} pageSize={PAGE_SIZE} total={data.total} noun="wallet" onPage={setPage} />
         )}
       </div>
     </div>

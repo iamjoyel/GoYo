@@ -171,6 +171,47 @@ def test_place_rejected_without_a_name_falls_back():
     assert body.endswith("wasn't added to the map.")
 
 
+# ── GoYo Chat Support (case-support, 2026-12-06) ─────────────────────────────
+
+_REF = "aB3_-xYz0123456789ABcd"
+
+
+def test_a_support_push_names_the_sender_and_says_nothing_else():
+    msg = build_message(_TOKEN, "support", {
+        "title": "GoYo Team", "ref": _REF, "text": "your photo was removed",
+        "body": "your photo was removed", "email": "x@example.com",
+        "case_ref": "GY-ABCDEF", "place_name": "Fort Kochi"})["message"]
+    assert msg["notification"] == {"title": "GoYo Team",
+                                   "body": "Sent you a message."}
+    assert msg["data"] == {"type": "support", "ref": _REF}
+    assert msg["android"] == {
+        "priority": "NORMAL",
+        "notification": {"channel_id": CHANNEL_UPDATES,
+                         "tag": f"support-{_REF}"}}
+
+
+def test_a_support_push_falls_back_to_goyo_chat_support_and_is_clipped():
+    assert notification_copy("support", {})[:2] == (
+        "GoYo Chat Support", "Sent you a message.")
+    assert notification_copy("support", None)[0] == "GoYo Chat Support"
+    assert len(notification_copy("support", {"title": "T" * 200})[0]) <= 60
+
+
+@pytest.mark.parametrize("ref", ["general", "a" * 16, "Z9_-" * 10])
+def test_a_support_ref_is_passed_on(ref):
+    msg = build_message(_TOKEN, "support", {"ref": ref})["message"]
+    assert msg["data"] == {"type": "support", "ref": ref}
+
+
+@pytest.mark.parametrize("ref", [None, 7, True, "short", "GY-ABCDEF",
+                                 "has a space in it, see", "x" * 41,
+                                 "../../etc/passwd0000", "café-café-café-café"])
+def test_a_support_ref_that_is_not_one_is_dropped(ref):
+    msg = build_message(_TOKEN, "support", {"ref": ref})["message"]
+    assert msg["data"] == {"type": "support"}
+    assert "tag" not in msg["android"]["notification"]
+
+
 @pytest.mark.parametrize("kind", ["", "MATCH", "support_reply", None])
 def test_an_unknown_kind_sends_nothing(kind):
     assert notification_copy(kind, {"match_id": 1}) is None
@@ -183,6 +224,7 @@ def test_an_unknown_kind_sends_nothing(kind):
     ("intro", {}),
     ("admin", {"title": "Hello", "body": "World"}),
     ("place_rejected", {"place_name": "Fort Kochi"}),
+    ("support", {"title": "GoYo Team", "ref": "general"}),
 ])
 def test_every_data_value_is_a_string(kind, payload):
     """FCM v1 rejects the whole message with a 400 if any data value is not a

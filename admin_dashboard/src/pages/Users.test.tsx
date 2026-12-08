@@ -58,7 +58,7 @@ async function openRoleMenu(email: string, press: ReturnType<typeof userEvent.se
 beforeEach(() => {
   // `restoreMocks` wipes implementations between tests, so they are set here
   // rather than once at the top.
-  mocks.getUsers.mockResolvedValue(ROWS);
+  mocks.getUsers.mockResolvedValue({ users: ROWS, total: ROWS.length });
   mocks.updateUserRole.mockResolvedValue(TRAVELLER);
   auth.save({
     user_name: ME.user_name, email: ME.email, role: 'Admin', token: 'test-token',
@@ -154,6 +154,35 @@ describe('the list itself', () => {
     expect(await screen.findByText(/could not be loaded/i)).toBeInTheDocument();
     // "No users match your search." would be a claim about the data.
     expect(screen.queryByText(/no users match/i)).not.toBeInTheDocument();
+  });
+
+  it('asks the server for the page, search and status on screen', async () => {
+    mocks.getUsers.mockResolvedValue({ users: ROWS, total: 20 });
+    const press = userEvent.setup();
+    render(<Users />);
+    await screen.findByText(TRAVELLER.email);
+    expect(screen.getByText('Showing 1–8 of 20 users')).toBeInTheDocument();
+
+    await press.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(mocks.getUsers).toHaveBeenLastCalledWith(
+      { page: 2, page_size: 8, q: '', status: '' }));
+
+    // A new search or filter starts from the first page.
+    await press.type(screen.getByPlaceholderText(/search by name/i), 'sam');
+    await press.click(screen.getByRole('button', { name: 'Suspended' }));
+    await waitFor(() => expect(mocks.getUsers).toHaveBeenLastCalledWith(
+      { page: 1, page_size: 8, q: 'sam', status: 'Suspended' }));
+  });
+
+  it('steps back when the page on screen no longer exists', async () => {
+    mocks.getUsers.mockResolvedValue({ users: ROWS, total: 9 });
+    const press = userEvent.setup();
+    render(<Users />);
+    await screen.findByText(TRAVELLER.email);
+    mocks.getUsers.mockResolvedValue({ users: [], total: 8 });
+    await press.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(mocks.getUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1 })));
   });
 
   it('does not own the role dropdown for the signed-in admin', async () => {

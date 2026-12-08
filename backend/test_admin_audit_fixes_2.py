@@ -68,8 +68,10 @@ _TRAVELLER = "zfix2_traveller@test.com"
 
 # The fields the Users page never shows and the admin API must stop sending.
 _PRIVATE = ("address", "phone_no", "dob", "gender")
-# What it does show, plus the id its buttons act on.
-_SHOWN = {"id", "user_name", "email", "role", "status", "joined"}
+# What it does show, plus the id its buttons act on. admin_role is the
+# admin's panel role (case-support, 2026-12-06), shown and edited on the page.
+_SHOWN = {"id", "user_name", "email", "role", "status", "joined",
+          "admin_role"}
 
 # Looked up by name so this file still loads, and fails on behaviour rather
 # than on import, before the budgets exist.
@@ -159,10 +161,12 @@ def test_a2_the_user_list_carries_only_what_the_page_shows(
             f"{sorted(set(row) - _SHOWN)}")
 
 
+@pytest.mark.parametrize("page", ["", f"?page=1&q={_TRAVELLER}"])
 def test_a2_the_private_profile_fields_are_gone_from_the_list(
-        traveller_with_a_full_profile):
-    r = client.get("/api/admin/users", headers=_admin_headers())
+        traveller_with_a_full_profile, page):
+    r = client.get("/api/admin/users" + page, headers=_admin_headers())
     body = r.text
+    assert _TRAVELLER in body
     for field in _PRIVATE:
         assert field not in body, f"{field} still reaches the browser"
     # and the values themselves, in case a field is ever renamed

@@ -59,7 +59,8 @@ def test_importing_main_does_not_load_the_vision_stack():
     # is what a uvicorn worker actually is.
     probe = (
         "import sys; import main; "
-        "print('cv2' if 'cv2' in sys.modules else 'no-cv2')"
+        "print('cv2' if 'cv2' in sys.modules else 'no-cv2'); "
+        "print('onnxruntime' if 'onnxruntime' in sys.modules else 'no-ort')"
     )
     result = _probe(probe)
     assert result.returncode == 0, (
@@ -70,6 +71,11 @@ def test_importing_main_does_not_load_the_vision_stack():
         "in resident memory forever, and on a 956 MB box two workers doing so "
         "is what got the container OOM-killed. Load it inside the function "
         "that needs it -- see _load_vision in main.py."
+    )
+    assert "no-ort" in result.stdout, (
+        "onnxruntime (the photo safety CLIP check) was imported just by "
+        "starting the app; it must load on the first upload, in "
+        "image_safety._load_clip."
     )
 
 

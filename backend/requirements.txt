@@ -19,6 +19,9 @@ python-multipart==0.0.32
 pillow==13.0.0
 opencv-python-headless==4.13.0.92
 numpy==2.5.4
+# The server's graphic-violence and nudity check (image_safety.py): CLIP's
+# vision half as quantised ONNX. Loaded on first use, never at import.
+onnxruntime==1.31.0
 # Production: managed Postgres driver + Cloudflare R2 (S3) client + .env loader.
 psycopg2-binary==2.9.13
 boto3==1.43.122
@@ -66,4 +69,8 @@ s3transfer==0.19.3
 six==1.17.0
 typing-inspection==0.4.4
 typing_extensions==4.16.0
+# onnxruntime's closure.
+flatbuffers==25.12.19
+packaging==26.2
+protobuf==7.36.2
 urllib3==2.8.0

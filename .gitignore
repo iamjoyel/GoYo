@@ -42,6 +42,8 @@ backend/*.db-wal
 backend/*.db-shm
 backend/*.db.bak
 backend/uploads/
+# Sealed evidence files when running without R2 (case_files).
+backend/private_uploads/
 backend/venv/
 **/__pycache__/
 *.pyc
