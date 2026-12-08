@@ -8,7 +8,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
 import { Pagination } from '../components/Pagination';
-import { lastPageOf } from '../lib/pager';
+import { clampPage } from '../lib/pager';
 import { Thumb } from '../components/Thumb';
 import { TrailheadsPanel } from '../components/TrailheadsPanel';
 import { TravellerPhotosPanel } from '../components/TravellerPhotosPanel';
@@ -243,8 +243,7 @@ export function Locations() {
     [visible],
   );
 
-  const pageCount = lastPageOf(listedPlaces.length, PAGE_SIZE);
-  const safePage = Math.min(page, pageCount);
+  const safePage = clampPage(page, listedPlaces.length, PAGE_SIZE);
   const pageRows = listedPlaces.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   /** A review changes one spot, so the others are not loaded again. */
