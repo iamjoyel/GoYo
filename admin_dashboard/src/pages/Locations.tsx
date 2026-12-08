@@ -81,6 +81,10 @@ export function Locations() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  // '' is every category and 'none' is the places that have none at all.
+  // Held as a string because that is what a <select> hands back; the ids
+  // themselves are numbers.
+  const [categoryFilter, setCategoryFilter] = useState('');
   const [page, setPage] = useState(1);
 
   const [placeModal, setPlaceModal] = useState(false);
@@ -156,7 +160,7 @@ export function Locations() {
     fetchCategories();
   }, [fetchPlaces, fetchCategories]);
 
-  const visible = useMemo(() => {
+  const searched = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return places;
     return places.filter(p =>
@@ -165,6 +169,51 @@ export function Locations() {
       (p.categories || []).some(c => c.name.toLowerCase().includes(q))
     );
   }, [places, query]);
+
+  /**
+   * How many of the searched places each category holds, and how many hold
+   * none.
+   *
+   * Counted after the text search and before the category filter, so the
+   * number beside an option is exactly how many rows picking it will show.
+   * "Beaches (12)" that then lists three would be worse than no number.
+   * A place in two categories counts once under each: the question is what
+   * is in a category, not how the places divide up.
+   */
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<number | 'none', number>();
+    for (const p of searched) {
+      const own = p.categories || [];
+      if (own.length === 0) {
+        counts.set('none', (counts.get('none') ?? 0) + 1);
+        continue;
+      }
+      for (const c of own) counts.set(c.id, (counts.get(c.id) ?? 0) + 1);
+    }
+    return counts;
+  }, [searched]);
+
+  /**
+   * The filter actually in force.
+   *
+   * The category manager on this very page can delete a category. Derived
+   * rather than stored so a filter naming one that has gone simply stops
+   * applying: holding the dead id would empty the list while the picker,
+   * having no matching option, read as though nothing were filtered.
+   */
+  const activeCategory =
+    categoryFilter === 'none' || categories.some(c => String(c.id) === categoryFilter)
+      ? categoryFilter
+      : '';
+
+  const visible = useMemo(() => {
+    if (!activeCategory) return searched;
+    if (activeCategory === 'none') {
+      return searched.filter(p => (p.categories || []).length === 0);
+    }
+    const id = Number(activeCategory);
+    return searched.filter(p => (p.categories || []).some(c => c.id === id));
+  }, [searched, activeCategory]);
 
   const savedPlace = placeForm.id ? places.find(p => p.id === placeForm.id) : undefined;
 
@@ -516,9 +565,33 @@ export function Locations() {
             <MapPin size={18} style={{ color: 'var(--accent-hover)' }} />
             Locations ({listedPlaces.length})
           </h2>
-          <div className="input-icon-wrap" style={{ width: 260, maxWidth: '50%' }}>
-            <Search size={15} />
-            <input className="input" placeholder="Search locations…" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {/* Both controls send you back to page 1: staying on page 3 of a
+                narrower match is an empty table over a real total. */}
+            <select
+              className="input"
+              style={{ width: 200 }}
+              aria-label="Filter by category"
+              value={activeCategory}
+              onChange={e => { setCategoryFilter(e.target.value); setPage(1); }}
+            >
+              {/* Says so when the category list itself failed, rather than
+                  offering an empty dropdown that reads as "there are no
+                  categories". */}
+              <option value="">{catError ? 'All categories (list unavailable)' : 'All categories'}</option>
+              {/* Worth its own entry: a spot with no category is the one an
+                  admin most needs to find, and nothing else surfaces them. */}
+              <option value="none">No category ({categoryCounts.get('none') ?? 0})</option>
+              {categories.map(c => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.name} ({categoryCounts.get(c.id) ?? 0})
+                </option>
+              ))}
+            </select>
+            <div className="input-icon-wrap" style={{ width: 260, maxWidth: '50%' }}>
+              <Search size={15} />
+              <input className="input" placeholder="Search locations…" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} />
+            </div>
           </div>
         </div>
 
@@ -529,7 +602,11 @@ export function Locations() {
         ) : listedPlaces.length === 0 ? (
           <div className="empty-state">
             <MapPin size={32} />
-            <p>{places.length === 0 ? 'No locations yet. Add one to place it on the explorer map.' : 'No locations match your search.'}</p>
+            <p>{places.length === 0
+              ? 'No locations yet. Add one to place it on the explorer map.'
+              : activeCategory && !query.trim()
+                ? 'No locations in this category.'
+                : 'No locations match your search.'}</p>
           </div>
         ) : (
           // Keyed, so each page starts from its top.
