@@ -374,3 +374,136 @@ describe('the list', () => {
     expect(mocks.getPlaces).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * Filtering the list by category.
+ *
+ * The page holds every place in memory and filters in the browser, so this
+ * narrows the same `visible` set the search already feeds: the Pending review
+ * panel, the Locations list, its count and its pagination all follow it.
+ */
+describe('filtering by category', () => {
+  const BEACHES = { id: 10, name: 'Beaches', icon_name: 'waves' };
+  const FORTS = { id: 11, name: 'Forts', icon_name: 'castle' };
+
+  const inCategories = (p: Place, ...cats: typeof BEACHES[]): Place =>
+    ({ ...p, categories: cats });
+
+  const CHERAI = inCategories(place(1, 'Cherai Beach'), BEACHES);
+  const VARKALA = inCategories(place(2, 'Varkala Beach'), BEACHES);
+  const BEKAL = inCategories(place(3, 'Bekal Fort'), FORTS);
+  // Two categories: counted under each, which is what "what is in this
+  // category" means.
+  const BOTH = inCategories(place(4, 'Fort Beach'), BEACHES, FORTS);
+  const UNSORTED = place(5, 'Nothing filed yet');
+
+  const categoryPicker = () => screen.getByLabelText(/filter by category/i);
+  const rowNames = () =>
+    // The first text node only: .title also carries the rating badge.
+    [...document.querySelectorAll('.list-row .title')]
+      .map(e => e.firstChild?.textContent?.trim());
+
+  beforeEach(() => {
+    mocks.getPlaces.mockResolvedValue([CHERAI, VARKALA, BEKAL, BOTH, UNSORTED]);
+    mocks.getCategories.mockResolvedValue([BEACHES, FORTS]);
+  });
+
+  it('shows only the places in the chosen category', async () => {
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    fireEvent.change(categoryPicker(), { target: { value: String(BEACHES.id) } });
+
+    expect(rowNames()).toEqual(['Cherai Beach', 'Varkala Beach', 'Fort Beach']);
+    expect(screen.queryByText('Bekal Fort')).not.toBeInTheDocument();
+    expect(screen.queryByText('Nothing filed yet')).not.toBeInTheDocument();
+  });
+
+  it('counts a place in two categories under each of them', async () => {
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    fireEvent.change(categoryPicker(), { target: { value: String(FORTS.id) } });
+
+    expect(rowNames()).toEqual(['Bekal Fort', 'Fort Beach']);
+  });
+
+  it('can single out the places with no category at all', async () => {
+    // The ones an admin most needs to find; nothing else on the page
+    // surfaces them.
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    fireEvent.change(categoryPicker(), { target: { value: 'none' } });
+
+    expect(rowNames()).toEqual(['Nothing filed yet']);
+  });
+
+  it('says how many each option will show', async () => {
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    const labels = [...categoryPicker().querySelectorAll('option')]
+      .map(o => o.textContent);
+    expect(labels).toEqual([
+      'All categories', 'No category (1)', 'Beaches (3)', 'Forts (2)',
+    ]);
+  });
+
+  it('counts against the current search, so the number is what you get', async () => {
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    fireEvent.change(screen.getByPlaceholderText(/search locations/i),
+      { target: { value: 'Varkala' } });
+
+    // One Beach matches the search, so the option must not still promise 3.
+    const labels = [...categoryPicker().querySelectorAll('option')]
+      .map(o => o.textContent);
+    expect(labels).toContain('Beaches (1)');
+    expect(labels).toContain('Forts (0)');
+  });
+
+  it('counts the heading and the list together', async () => {
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    fireEvent.change(categoryPicker(), { target: { value: String(FORTS.id) } });
+
+    expect(screen.getByRole('heading', { name: /locations \(2\)/i })).toBeInTheDocument();
+  });
+
+  it('narrows the pending submissions too', async () => {
+    const waiting = { ...inCategories(place(6, 'A beach awaiting review'), BEACHES),
+                      status: 'pending' as const };
+    mocks.getPlaces.mockResolvedValue([waiting, BEKAL]);
+    render(<Locations />);
+    await screen.findByText('A beach awaiting review');
+
+    fireEvent.change(categoryPicker(), { target: { value: String(FORTS.id) } });
+
+    expect(screen.queryByText('A beach awaiting review')).not.toBeInTheDocument();
+    expect(screen.getByText('Bekal Fort')).toBeInTheDocument();
+  });
+
+  it('says which filter emptied the list', async () => {
+    mocks.getPlaces.mockResolvedValue([UNSORTED]);
+    render(<Locations />);
+    await screen.findByText('Nothing filed yet');
+
+    fireEvent.change(categoryPicker(), { target: { value: String(BEACHES.id) } });
+
+    // Not "No locations match your search" when nothing was searched for.
+    expect(screen.getByText('No locations in this category.')).toBeInTheDocument();
+  });
+
+  it('says so when the category list itself failed to load', async () => {
+    mocks.getCategories.mockRejectedValue(new Error('network down'));
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    await waitFor(() => expect(
+      [...categoryPicker().querySelectorAll('option')].map(o => o.textContent),
+    ).toContain('All categories (list unavailable)'));
+  });
+});
