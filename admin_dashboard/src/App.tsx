@@ -14,6 +14,7 @@ import Login from './pages/Login';
 import Support from './pages/Support';
 import { Feedback } from './pages/Feedback';
 import Safety from './pages/Safety';
+import { PhotoReview } from './pages/PhotoReview';
 import { NotFound } from './pages/NotFound';
 import { auth } from './auth';
 
@@ -49,6 +50,7 @@ function App() {
             <Route path="support" element={<Support />} />
             <Route path="feedback" element={<Feedback />} />
             <Route path="safety" element={<Safety />} />
+            <Route path="photo-review" element={<PhotoReview />} />
             <Route path="settings" element={<Settings />} />
             {/* Catch-all inside Layout, so an unknown path keeps the nav and
                 the admin can get back out. Without it the whole route branch

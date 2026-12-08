@@ -152,6 +152,30 @@ def unwrap_evidence(report_id: int, wrapped: str) -> Optional[bytes]:
     return _open(_derive("evidence", str(int(report_id))), wrapped)
 
 
+def seal_file(name: str, raw: bytes) -> bytes:
+    """Seal a case file (a report's screenshot, a support attachment) for the
+    bucket, bound to the storage name it will live under.
+
+    Raw nonce + ciphertext, not base64: these are objects, not columns. The
+    bucket is public through the CDN, so the object itself must be unreadable;
+    binding the name in means a blob copied onto another key opens nothing.
+    """
+    nonce = secrets.token_bytes(_NONCE_BYTES)
+    return nonce + ChaCha20Poly1305(_derive("case-file", name)).encrypt(
+        nonce, raw, None)
+
+
+def open_file(name: str, blob: bytes) -> Optional[bytes]:
+    """The bytes seal_file sealed under `name`, or None for anything else."""
+    try:
+        if not blob or len(blob) <= _NONCE_BYTES:
+            return None
+        return ChaCha20Poly1305(_derive("case-file", name)).decrypt(
+            blob[:_NONCE_BYTES], blob[_NONCE_BYTES:], None)
+    except Exception:
+        return None
+
+
 def b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 

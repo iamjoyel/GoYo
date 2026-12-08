@@ -38,7 +38,9 @@ import 'services/share_links.dart';
 import 'services/passkey_store.dart';
 import 'services/session_guard.dart';
 import 'services/session_token_store.dart';
+import 'services/tab_refresh.dart';
 import 'services/telemetry_service.dart';
+import 'widgets/hold_to_refresh.dart';
 import 'widgets/offline_banner.dart';
 
 void main() async {
@@ -507,6 +509,11 @@ class _MainScreenState extends State<MainScreen> {
             // full label still reaches screen readers through its Semantics.
             child: MediaQuery.withClampedTextScaling(
               maxScaleFactor: 1.0,
+              // Hold a tab still and let go: that page reloads, as pulling it
+              // down does. Around the bar rather than in it, since the bar is
+              // frozen; HoldToRefresh says why it fires on release.
+              child: HoldToRefresh(
+              onHold: () => TabRefresh.ask(_selectedIndex),
               child: _LiquidGlassNavBar(
               items: _navItems,
               selectedIndex: _selectedIndex,
@@ -520,6 +527,7 @@ class _MainScreenState extends State<MainScreen> {
                 });
                 if (i == _connectTab) _challengeForConnect();
               },
+              ),
               ),
             ),
           ),
