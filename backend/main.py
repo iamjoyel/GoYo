@@ -11717,12 +11717,6 @@ def _soft_delete_account(db: Session, user: "User"):
     if held:
         _audit_settlement_held(email, held, "deletion")
 
-def _days_since(iso: str) -> float:
-    try:
-        return (datetime.now() - datetime.fromisoformat(iso)).total_seconds() / 86400.0
-    except (ValueError, TypeError):
-        return 1e9
-
 def _lock_deletion_record(db: Session, rec_id: int,
                           account_id: Optional[int] = None
                           ) -> Optional["DeletedAccount"]:

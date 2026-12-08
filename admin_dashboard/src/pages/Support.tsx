@@ -6,6 +6,7 @@ import type {
 } from '../api';
 import { LoadError } from '../components/LoadError';
 import { useToast } from '../components/toast-context';
+import { lastPageOf } from '../lib/pager';
 
 /** Time-ago for an ISO timestamp, matching the other admin pages. */
 const timeAgo = (iso: string) => {
@@ -187,7 +188,7 @@ export default function Support() {
         // which the server answers honestly with no rows. Ask for the last
         // page that does exist rather than showing an empty list over a
         // total of 60.
-        const lastPage = Math.max(1, Math.ceil(data.total / data.page_size));
+        const lastPage = lastPageOf(data.total, data.page_size);
         if (data.page > lastPage) setQuery(q => ({ ...q, page: lastPage }));
       })
       .catch(err => {
@@ -295,7 +296,7 @@ export default function Support() {
   };
 
   const allCount = Object.values(counts).reduce((sum, n) => sum + n, 0);
-  const pageCount = Math.max(1, Math.ceil(shown.total / shown.page_size));
+  const pageCount = lastPageOf(shown.total, shown.page_size);
 
   // The server echoes back the page it was ASKED for and never clamps it
   // down, so between a match shrinking and the clamp in load() landing,

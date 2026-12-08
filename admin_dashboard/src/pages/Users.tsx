@@ -7,6 +7,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
 import { Pagination } from '../components/Pagination';
+import { clampPage } from '../lib/pager';
 import { auth } from '../auth';
 
 const PAGE_SIZE = 8;
@@ -53,7 +54,7 @@ export function Users() {
         setTotal(found.total);
         setLoadError('');
         // Deleting the last account on the last page leaves that page empty.
-        setPage(p => Math.max(1, Math.min(p, Math.ceil(found.total / PAGE_SIZE))));
+        setPage(p => clampPage(p, found.total, PAGE_SIZE));
       })
       .catch(err => {
         if (seq !== requestSeq.current) return;

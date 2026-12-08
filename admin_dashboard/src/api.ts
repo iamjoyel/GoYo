@@ -240,9 +240,6 @@ export interface FeedbackResponse {
   facets: FeedbackFacets;
 }
 
-/** The list response under the name the dashboard tasks refer to it by. */
-export type FeedbackListResponse = FeedbackResponse;
-
 // ── Safety: reports, moderation actions, appeals ─────────────────────────────
 // Three kinds of record, kept apart on purpose (see main.py "Secure Nearby &
 // safety"): a report is an allegation, a signal is something a rule noticed,
@@ -1100,10 +1097,6 @@ export const api = {
     return axios.post<{ url: string }>(`${ADMIN}/upload`, formData).then(res => res.data);
   },
 };
-
-/** True when the request never reached the server (down, offline, CORS, DNS). */
-export const isOffline = (err: unknown) =>
-  axios.isAxiosError(err) && !err.response;
 
 /**
  * `errorMessage` for a request made with `responseType: 'blob'`.
