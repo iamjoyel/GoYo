@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   getPlaces: vi.fn(),
   getCategories: vi.fn(),
   deleteCategory: vi.fn(),
+  createCategory: vi.fn(),
+  updateCategory: vi.fn(),
   getPlaceHours: vi.fn(),
   savePlaceHours: vi.fn(),
   updatePlace: vi.fn(),
@@ -551,5 +553,140 @@ describe('deleting the category being filtered by', () => {
       expect(screen.getByText('Bekal Fort')).toBeInTheDocument());
     expect(screen.getByText('Cherai Beach')).toBeInTheDocument();
     expect((screen.getByLabelText(/filter by category/i) as HTMLSelectElement).value).toBe('');
+  });
+});
+
+
+describe('the wide-area check-in flag', () => {
+  // The ring used to be decided by a list of category NAMES in the backend,
+  // which is how "Mountain peak" ended up on the 150 m ring: the list said
+  // "Mountain". It is a flag on the category row now, and this page is where
+  // it is set, so what matters here is that the panel reads it and writes it
+  // without ever flipping it by accident.
+  const BEACHES = { id: 10, name: 'Beaches', icon_name: 'waves', large_area: true };
+  const CAFES = { id: 11, name: 'Cafes', icon_name: 'coffee', large_area: false };
+
+  const openManager = async (press: ReturnType<typeof userEvent.setup>) => {
+    render(<Locations />);
+    await screen.findByText('Fort Kochi');
+    await press.click(screen.getByRole('button', { name: /manage categories/i }));
+  };
+
+  /** The row holding that name field, and its own wide-area checkbox. */
+  const rowFor = async (name: string) => {
+    let row: HTMLElement | null = await screen.findByDisplayValue(name);
+    while (row && !row.querySelector('input[type="checkbox"]')) {
+      row = row.parentElement;
+    }
+    return {
+      row: row!,
+      box: row!.querySelector<HTMLInputElement>('input[type="checkbox"]')!,
+      save: row!.querySelector<HTMLButtonElement>('[title="Save changes"]')!,
+    };
+  };
+
+  beforeEach(() => {
+    mocks.getCategories.mockResolvedValue([BEACHES, CAFES]);
+    mocks.createCategory.mockResolvedValue(CAFES);
+    mocks.updateCategory.mockResolvedValue(CAFES);
+  });
+
+  it('shows each category as the server has it', async () => {
+    const press = userEvent.setup();
+    await openManager(press);
+
+    expect((await rowFor('Beaches')).box.checked).toBe(true);
+    expect((await rowFor('Cafes')).box.checked).toBe(false);
+  });
+
+  it('a category the server never decided about reads as narrow', async () => {
+    // large_area is nullable on the server -- "never decided" -- and the
+    // checkbox has to show something. Narrow, which is what the ring does.
+    mocks.getCategories.mockResolvedValue([{ id: 12, name: 'Undecided', icon_name: 'pin' }]);
+    const press = userEvent.setup();
+    await openManager(press);
+
+    const { box, save } = await rowFor('Undecided');
+    expect(box.checked).toBe(false);
+    // And it is not dirty, so nothing is written until an admin says so.
+    expect(save.disabled).toBe(true);
+  });
+
+  it('ticking the box is a change, and saving sends it', async () => {
+    const press = userEvent.setup();
+    await openManager(press);
+
+    const { box, save } = await rowFor('Cafes');
+    expect(save.disabled).toBe(true);
+    await press.click(box);
+    expect(save.disabled).toBe(false);
+    await press.click(save);
+
+    await waitFor(() => expect(mocks.updateCategory).toHaveBeenCalledWith(
+      CAFES.id, expect.objectContaining({ large_area: true })));
+  });
+
+  it('renaming a wide category keeps it wide', async () => {
+    // Exactly the move that broke the old rule, now harmless: the name
+    // changes and the flag that decides the ring rides along untouched.
+    const press = userEvent.setup();
+    await openManager(press);
+
+    const { row, save } = await rowFor('Beaches');
+    const nameField = row.querySelector<HTMLInputElement>('input.input')!;
+    await press.clear(nameField);
+    await press.type(nameField, 'Coastline');
+    await press.click(save);
+
+    await waitFor(() => expect(mocks.updateCategory).toHaveBeenCalledWith(
+      BEACHES.id, expect.objectContaining({ name: 'Coastline', large_area: true })));
+  });
+
+  it('a new category can be created wide', async () => {
+    const press = userEvent.setup();
+    await openManager(press);
+
+    await press.type(screen.getByPlaceholderText(/name \(e\.g\. museum\)/i), 'Glacier');
+    await press.click(screen.getByRole('checkbox', { name: /check in from 200 m/i }));
+    await press.click(screen.getByRole('button', { name: /^add$/i }));
+
+    await waitFor(() => expect(mocks.createCategory).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Glacier', large_area: true })));
+  });
+
+  it('a new category is narrow by default', async () => {
+    const press = userEvent.setup();
+    await openManager(press);
+
+    await press.type(screen.getByPlaceholderText(/name \(e\.g\. museum\)/i), 'Kiosk');
+    await press.click(screen.getByRole('button', { name: /^add$/i }));
+
+    await waitFor(() => expect(mocks.createCategory).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Kiosk', large_area: false })));
+  });
+
+  it("each row's checkbox says which category it is for", async () => {
+    // Every row's visible label reads the same, so the accessible name has
+    // to carry the category or a screen reader announces ten identical
+    // checkboxes -- and voice control has nothing to disambiguate.
+    const press = userEvent.setup();
+    await openManager(press);
+    await screen.findByDisplayValue('Beaches');
+
+    expect(screen.getByRole('checkbox', { name: /wide area .* for Beaches/i }))
+      .toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /wide area .* for Cafes/i }))
+      .toBeInTheDocument();
+  });
+
+  it('names the distance, so the box is not just "wide area"', async () => {
+    // 200 m vs 150 m is the whole meaning of the setting; an admin should not
+    // have to read the backend to find out what ticking it does.
+    const press = userEvent.setup();
+    await openManager(press);
+    await screen.findByDisplayValue('Beaches');
+
+    expect(document.body.textContent).toContain('200 m');
+    expect(document.body.textContent).toContain('150 m');
   });
 });

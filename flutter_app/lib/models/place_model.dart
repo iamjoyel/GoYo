@@ -5,12 +5,22 @@ class CategoryModel {
   final int defaultSpendingMinutes;
   final int points;
 
+  /// Does a spot in this category sprawl? Widens the check-in ring. Set per
+  /// category on the server, so a rename cannot break the rule.
+  ///
+  /// **null means the server did not say.** A place list cached on disk
+  /// before the field existed has no such key, which is not the same as
+  /// false: see [OfflineVisitQueue.completionRadiusM], which falls back to
+  /// category names for exactly that case.
+  final bool? largeArea;
+
   CategoryModel({
     required this.id,
     required this.name,
     required this.iconName,
     this.defaultSpendingMinutes = 60,
     this.points = 10,
+    this.largeArea,
   });
 
   factory CategoryModel.fromJson(Map<String, dynamic> json) {
@@ -20,6 +30,8 @@ class CategoryModel {
       iconName: json['icon_name'],
       defaultSpendingMinutes: json['default_spending_minutes'] ?? 60,
       points: json['points'] ?? 10,
+      // Only a real bool counts: a missing key stays unknown.
+      largeArea: json['large_area'] is bool ? json['large_area'] as bool : null,
     );
   }
 
@@ -30,6 +42,9 @@ class CategoryModel {
       'icon_name': iconName,
       'default_spending_minutes': defaultSpendingMinutes,
       'points': points,
+      // Written even when null, so a cache round-trip keeps "unknown"
+      // unknown rather than quietly turning it into false.
+      'large_area': largeArea,
     };
   }
 }

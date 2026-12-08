@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent } from 'react';
+import type { ChangeEvent, CSSProperties } from 'react';
 import { Plus, Edit2, Trash2, X, MapPin, Clock, Star, Search, Upload, CheckCircle2, XCircle, Hourglass } from 'lucide-react';
 import { api, imageUrl, errorMessage } from '../api';
 import type { Place, Category, PlaceHourEntry } from '../api';
@@ -34,6 +34,21 @@ interface PlaceForm {
 }
 
 const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+// The two check-in rings, for the category manager's wording only. The ring
+// that actually applies is the backend's (completion_radius_m), chosen from
+// `categories.large_area`; these numbers are here so the admin reads what the
+// checkbox does rather than "wide area" with no units. Keep them in step with
+// BASE_COMPLETION_RADIUS_M / LARGE_COMPLETION_RADIUS_M in backend/main.py.
+const BASE_RADIUS_M = 150;
+const LARGE_AREA_RADIUS_M = 200;
+
+// A checkbox on its own line, under a .cat-row. Matches the inline-labelled
+// checkboxes this page already uses (trailheads, "Closed").
+const WIDE_AREA_TOGGLE: CSSProperties = {
+  display: 'flex', alignItems: 'center', gap: 7, marginTop: 8,
+  fontSize: '0.75rem', color: 'var(--muted)', cursor: 'pointer',
+};
 
 /**
  * How a stored coordinate is written out.
@@ -116,8 +131,8 @@ export function Locations() {
   const hoursSeq = useRef(0);
 
   const [catModal, setCatModal] = useState(false);
-  const [catEditing, setCatEditing] = useState<Record<number, { name: string; minutes: number; points: number }>>({});
-  const [newCat, setNewCat] = useState({ name: '', icon_name: '', minutes: 60, points: 10 });
+  const [catEditing, setCatEditing] = useState<Record<number, { name: string; minutes: number; points: number; largeArea: boolean }>>({});
+  const [newCat, setNewCat] = useState({ name: '', icon_name: '', minutes: 60, points: 10, largeArea: false });
   const [catBusy, setCatBusy] = useState(false);
   const [catConfirmDel, setCatConfirmDel] = useState<number | null>(null);
 
@@ -427,12 +442,13 @@ export function Locations() {
   };
 
   const openCategoryManager = () => {
-    const initial: Record<number, { name: string; minutes: number; points: number }> = {};
+    const initial: Record<number, { name: string; minutes: number; points: number; largeArea: boolean }> = {};
     categories.forEach(c => {
-      initial[c.id] = { name: c.name, minutes: c.default_spending_minutes ?? 60, points: c.points ?? 10 };
+      initial[c.id] = { name: c.name, minutes: c.default_spending_minutes ?? 60, points: c.points ?? 10,
+                        largeArea: !!c.large_area };
     });
     setCatEditing(initial);
-    setNewCat({ name: '', icon_name: '', minutes: 60, points: 10 });
+    setNewCat({ name: '', icon_name: '', minutes: 60, points: 10, largeArea: false });
     setCatConfirmDel(null);
     setCatModal(true);
   };
@@ -446,10 +462,11 @@ export function Locations() {
       icon_name: newCat.icon_name.trim() || undefined,
       default_spending_minutes: newCat.minutes,
       points: newCat.points,
+      large_area: newCat.largeArea,
     })
       .then(() => {
         toast.success(`Category "${name}" added`);
-        setNewCat({ name: '', icon_name: '', minutes: 60, points: 10 });
+        setNewCat({ name: '', icon_name: '', minutes: 60, points: 10, largeArea: false });
         fetchCategories();
       })
       .catch(err => toast.error(errorMessage(err, 'Could not add category')))
@@ -460,7 +477,8 @@ export function Locations() {
     const v = catEditing[id];
     if (!v || !v.name.trim()) { toast.error('Category name is required'); return; }
     setCatBusy(true);
-    api.updateCategory(id, { name: v.name.trim(), default_spending_minutes: v.minutes, points: v.points })
+    api.updateCategory(id, { name: v.name.trim(), default_spending_minutes: v.minutes, points: v.points,
+                             large_area: v.largeArea })
       .then(() => { toast.success('Category saved'); fetchCategories(); })
       .catch(err => toast.error(errorMessage(err, 'Could not save category')))
       .finally(() => setCatBusy(false));
@@ -1039,6 +1057,13 @@ export function Locations() {
             <span style={{ flex: 1 }}>name</span><span style={{ width: 70, textAlign: 'center' }}>min</span>
             <span style={{ width: 70, textAlign: 'center' }}>XP</span><span style={{ width: 62 }} />
           </div>
+          {/* Its own line rather than a fifth .cat-row column: the rule needs a
+              sentence to be usable, and a 70px track cannot hold one. */}
+          <label style={WIDE_AREA_TOGGLE}>
+            <input type="checkbox" checked={newCat.largeArea}
+              onChange={e => setNewCat({ ...newCat, largeArea: e.target.checked })} />
+            Wide area — check in from {LARGE_AREA_RADIUS_M} m away instead of {BASE_RADIUS_M} m
+          </label>
         </div>
 
         {/* Existing */}
@@ -1054,8 +1079,10 @@ export function Locations() {
             <div className="empty-state" style={{ padding: 20, fontSize: 13 }}>No categories yet — add one above.</div>
           )}
           {categories.map(cat => {
-            const e = catEditing[cat.id] ?? { name: cat.name, minutes: cat.default_spending_minutes ?? 60, points: cat.points ?? 10 };
-            const dirty = e.name !== cat.name || e.minutes !== (cat.default_spending_minutes ?? 60) || e.points !== (cat.points ?? 10);
+            const e = catEditing[cat.id] ?? { name: cat.name, minutes: cat.default_spending_minutes ?? 60, points: cat.points ?? 10,
+                                              largeArea: !!cat.large_area };
+            const dirty = e.name !== cat.name || e.minutes !== (cat.default_spending_minutes ?? 60) || e.points !== (cat.points ?? 10)
+              || e.largeArea !== !!cat.large_area;
             return (
               <div key={cat.id} style={{ padding: '8px 10px', background: 'var(--surface-3)', borderRadius: 'var(--radius-sm)' }}>
                 <div className="cat-row">
@@ -1075,6 +1102,17 @@ export function Locations() {
                     </button>
                   </div>
                 </div>
+                <label style={WIDE_AREA_TOGGLE}
+                  title={`Check in from ${LARGE_AREA_RADIUS_M} m away instead of ${BASE_RADIUS_M} m`}>
+                  {/* The name carries the category: every row's visible label
+                      reads the same, so without it a screen reader announces
+                      ten identical checkboxes. It opens with that visible
+                      text, which is what voice control listens for. */}
+                  <input type="checkbox" checked={e.largeArea}
+                    aria-label={`Wide area (${LARGE_AREA_RADIUS_M} m check-in) for ${cat.name}`}
+                    onChange={ev => setCatEditing({ ...catEditing, [cat.id]: { ...e, largeArea: ev.target.checked } })} />
+                  Wide area ({LARGE_AREA_RADIUS_M} m check-in)
+                </label>
                 {catConfirmDel === cat.id && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 8, fontSize: '0.8rem' }}>
                     <span style={{ color: 'var(--muted)' }}>Delete "{cat.name}"? It will be removed from any places using it.</span>

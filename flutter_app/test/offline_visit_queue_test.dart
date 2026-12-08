@@ -31,6 +31,24 @@ PlaceModel _place(int id, double lat, double lon, {List<String>? cats}) =>
       ],
     );
 
+PlaceModel _withCats(int id, List<CategoryModel> cats) => PlaceModel(
+      id: id,
+      latitude: 0,
+      longitude: 0,
+      placeName: 'Spot $id',
+      categories: cats,
+    );
+
+/// Built through fromJson so the absent-key case is the real one: a payload
+/// cached before the server sent `large_area` has no such key at all, which
+/// is different from one sent as false.
+CategoryModel _cat(String name, {bool? largeArea}) => CategoryModel.fromJson({
+      'id': name.hashCode.abs() % 1000,
+      'name': name,
+      'icon_name': name.toLowerCase(),
+      'large_area': ?largeArea,
+    });
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -55,6 +73,48 @@ void main() {
         200);
     expect(
         OfflineVisitQueue.completionRadiusM(_place(5, 0, 0, cats: ['Park'])),
+        150);
+  });
+
+  test("the server's flag decides the ring, whatever the name is", () {
+    // A rename is exactly how this broke: the rule matched the name
+    // "Mountain" while the category had been renamed "Mountain peak", so
+    // those spots silently kept the 150 m ring.
+    expect(
+        OfflineVisitQueue.completionRadiusM(
+            _withCats(10, [_cat('Mountain peak', largeArea: true)])),
+        200);
+    // A name nothing on this side knows, flagged wide by an admin.
+    expect(
+        OfflineVisitQueue.completionRadiusM(
+            _withCats(11, [_cat('Glacier', largeArea: true)])),
+        200);
+    // Flagged narrow outranks the fallback names: the server has spoken.
+    expect(
+        OfflineVisitQueue.completionRadiusM(
+            _withCats(12, [_cat('Beach', largeArea: false)])),
+        150);
+    // Widest wins, as on the server.
+    expect(
+        OfflineVisitQueue.completionRadiusM(_withCats(13, [
+          _cat('Cafe', largeArea: false),
+          _cat('Lake', largeArea: true),
+        ])),
+        200);
+  });
+
+  test('a place cached before the flag existed falls back to names', () {
+    // ApiCache keeps /api/app/places on disk, so a payload with no
+    // `large_area` key outlives the deploy that started sending it. An
+    // offline check-in against that copy still has to agree with the
+    // server, which is why the fallback names have to be the right ones.
+    expect(
+        OfflineVisitQueue.completionRadiusM(
+            _withCats(14, [_cat('Mountain peak')])),
+        200);
+    expect(OfflineVisitQueue.completionRadiusM(_withCats(15, [_cat('Lake')])),
+        200);
+    expect(OfflineVisitQueue.completionRadiusM(_withCats(16, [_cat('Cafe')])),
         150);
   });
 
