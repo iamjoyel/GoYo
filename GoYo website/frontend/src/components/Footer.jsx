@@ -33,7 +33,7 @@ export default function Footer() {
             >
               OpenStreetMap
             </a>{' '}
-            contributors
+            contributors · <a href="/credits">Photo and data credits</a>
           </p>
           <p className="footer-trademark">Apple, the Apple logo, iPhone and iPad are trademarks of Apple Inc., registered in the U.S. and other countries. App Store is a service mark of Apple Inc., registered in the U.S. and other countries.</p>
           <p className="footer-trademark">Google Play and the Google Play logo are trademarks of Google LLC.</p>
