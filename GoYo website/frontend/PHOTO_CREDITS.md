@@ -5,6 +5,9 @@ Every photograph on the site is used under the
 attribution required. It is credited here anyway, and so the originals can be
 fetched again. Selected by Joyel on 2026-09-26.
 
+The public credits are on the site's own page, goyonders.com/credits, which
+renders `CREDITS.md`. Swap a photo here and change its row there too.
+
 | File (`public/photos/`) | Where it appears | Photographer | Source |
 |---|---|---|---|
 | `hero-*` | Home hero | yelr | https://unsplash.com/photos/JtcT0Mjsfv4 |

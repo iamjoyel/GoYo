@@ -62,8 +62,21 @@ void main() {
     }
   });
 
+  // The age change moved the date to November 6, 2026; later changes move it
+  // on again, so both copies must carry the same date, no earlier than that.
   test('the change moved the last-updated date on both', () {
-    expect(app, contains('const String _kLastUpdated = "November 6, 2026";'));
-    expect(site, contains("export const LAST_UPDATED = 'November 6, 2026'"));
+    final appDate = RegExp(r'_kLastUpdated = "([^"]+)"').firstMatch(app)![1]!;
+    final siteDate =
+        RegExp(r"LAST_UPDATED = '([^']+)'").firstMatch(site)![1]!;
+    expect(siteDate, appDate);
+    const months = [
+      'January', 'February', 'March', 'April', 'May', 'June', 'July',
+      'August', 'September', 'October', 'November', 'December',
+    ];
+    final m = RegExp(r'^(\w+) (\d{1,2}), (\d{4})$').firstMatch(appDate)!;
+    final date = DateTime(int.parse(m[3]!), months.indexOf(m[1]!) + 1,
+        int.parse(m[2]!));
+    expect(months, contains(m[1]), reason: appDate);
+    expect(date.isBefore(DateTime(2026, 11, 6)), isFalse, reason: appDate);
   });
 }

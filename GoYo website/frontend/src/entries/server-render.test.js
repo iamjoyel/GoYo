@@ -15,8 +15,8 @@ const render = async (entry) => {
 }
 
 describe('server render', () => {
-  it('covers all seven pages', () => {
-    expect(PAGES).toHaveLength(7)
+  it('covers all eight pages', () => {
+    expect(PAGES).toHaveLength(8)
   })
 
   it.each(PAGES)('%s renders without a browser', async (_html, entry) => {

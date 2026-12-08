@@ -11,8 +11,8 @@ const PAGES = readdirSync('.').filter((file) => file.endsWith('.html'))
 // small icon card, which suits a document.
 const LARGE_CARD = ['index.html', 'how-it-works.html', 'faq.html', 'about.html']
 
-it('finds all seven pages', () => {
-  expect(PAGES).toHaveLength(7)
+it('finds all eight pages', () => {
+  expect(PAGES).toHaveLength(8)
 })
 
 const read = (html) => readFileSync(html, 'utf8')

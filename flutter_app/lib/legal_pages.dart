@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'app_theme.dart';
 import 'widgets/soft.dart';
 
@@ -40,6 +41,13 @@ class _Bullets extends _Block {
   const _Bullets(this.items);
 }
 
+/// A link on its own line, opened in the browser.
+class _Link extends _Block {
+  final String text;
+  final String url;
+  const _Link(this.text, this.url);
+}
+
 class _LegalContent {
   final String title;
   final String subtitle;
@@ -52,7 +60,7 @@ class _LegalContent {
 const String _kEffectiveDate = "July 28, 2026";
 // Bumped whenever the text materially changes — Section 14 promises
 // this date moves, so it is part of the policy, not decoration.
-const String _kLastUpdated = "November 6, 2026";
+const String _kLastUpdated = "December 8, 2026";
 const String _kContactEmail = "support@goyonders.com";
 const String _kPrivacyEmail = "privacy@goyonders.com";
 
@@ -195,6 +203,32 @@ class LegalDocumentPage extends StatelessWidget {
         ),
       );
     }
+    if (b is _Link) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(GoYoRadius.chip),
+            onTap: () => launchUrl(Uri.parse(b.url),
+                mode: LaunchMode.externalApplication),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Text(
+                b.text,
+                style: GoYoType.body.copyWith(
+                  height: 1.4,
+                  color: GoYo.accent,
+                  fontWeight: FontWeight.w600,
+                  decoration: TextDecoration.underline,
+                  decorationColor: GoYo.accent,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     if (b is _Bullets) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 10),
@@ -258,6 +292,7 @@ const _LegalContent _privacyContent = _LegalContent(
       "Connect (traveller matching) data: your display name, age, gender, a short bio, your interests, your \"home\" location and its label, and any content you exchange — including the messages you send in Connect chats and any reports you file about other users. Connect chats and voice notes are encrypted. Each conversation has its own key, and we hold that key so that signing back in with the same Google account restores your conversations on a new phone. That recovery is only possible because we can reach the key, which means GoYo is technically able to read these messages; we do so only where we must, such as investigating a report or complying with a legal obligation. The keys are stored encrypted with a secret kept outside the database, so a stolen copy of our database does not expose them.",
       "Voice notes: if you record a voice note in a Connect chat, we receive and store that recording. It is encrypted on your device before it is sent, so what we hold is an unreadable file that we cannot play back. We use your microphone only while you are holding the record button down, never in the background and never anywhere else in the app. Voice notes are deleted automatically 30 days after they are sent.",
       "Content you create: places or spots you add to the map (including their coordinates and descriptions), ratings and reviews, saved places, and itineraries you build.",
+      "Photo reports: if you report a spot photo, we store which photo it was, the reason you chose, when you reported it, and any reply we send you.",
       "Communications: the contents of messages you send us when you request help or support, and information you submit in account-deletion requests (including any reason you provide).",
     ]),
 
@@ -266,7 +301,7 @@ const _LegalContent _privacyContent = _LegalContent(
     _Bullets([
       "IP address — collected each time your app or device connects to our servers.",
       "Approximate location derived from your IP address (for example, the city and country), which we record alongside sign-in events for security.",
-      "Precise device location (GPS) — collected, with your device-level permission, when you use location features such as checking in to a place (we verify you are within roughly 150 metres of the spot) or setting your Connect home location. You can turn this off in your device settings, though some features will not work without it.",
+      "Precise device location (GPS) — collected, with your device-level permission, when you use location features such as checking in to a place (we verify you are within 150 metres of the spot, or 200 metres for wide-area spots such as beaches, waterfalls and caves) or setting your Connect home location. You can turn this off in your device settings, though some features will not work without it.",
       "Device and technical data: your device name and model, app version, operating system, and session/authentication tokens.",
       "Push notification token: if you allow notifications, the app registers a push token with us, which we store linked to your account together with your phone's platform (Android or iOS) and when it was last used (updated each time you open the app). We use it so we can send notifications to your phone — about new connections, messages, intro messages, notices from the GoYo team, and a place you added not being approved. You can turn notifications off in the app (Profile › Account settings › Notifications › Device notifications) or in your phone's settings.",
       "Diagnostics: if you leave \"Share diagnostics\" switched on in Account settings, the app reports crashes (the error and a stack trace), how long it takes to start, and how long requests to our servers take, along with your app version, operating system and device model. These reports are sent only to GoYo — we use no third-party crash or analytics service. They are labelled with a random identifier created on your device, not with your name or email, so several reports about one fault can be recognised as the same problem; turning the setting off deletes that identifier. Addresses in the report are stripped of anything identifying before it leaves your device, and reports never include your location, your messages, your photos or what you searched for. We keep them for 90 days.",
@@ -286,6 +321,7 @@ const _LegalContent _privacyContent = _LegalContent(
 
     _Sub("e) Sensitive information and safety processing"),
     _P("To keep the Connect community safe, when you upload Connect photos we generate and store a technical \"fingerprint\" (a perceptual hash) of the image and run automated checks — including a check for the presence of a face and a filter for prohibited language in text you submit. We use these signals, together with an internal trust score, to detect duplicate, fake, abusive or inappropriate content. These checks are used only for moderation and safety and are not used to identify you to advertisers."),
+    _P("Every photo you upload — spot photos, your profile picture and Connect photos — is checked automatically for sexually explicit content, first on your phone and then again on our own servers. Both checks run only on your phone and on GoYo's servers: your photos are not sent to any outside moderation service. We store the outcome with the photo. A spot photo the check is unsure about is held, visible only to you, until a member of the GoYo team has reviewed it."),
 
     _Section("3. How We Collect Your Information"),
     _P("We collect information in three main ways:"),
@@ -320,12 +356,15 @@ const _LegalContent _privacyContent = _LegalContent(
       "Resend — sends our transactional emails, such as sign-in verification codes.",
       "Google and Apple — provide optional sign-in.",
       "Google Firebase Cloud Messaging — delivers notifications to your phone. A notification says what happened (\"New message\") but never carries message text or other travellers' names.",
-      "OpenStreetMap / Nominatim — reverse-geocode coordinates into place names. Map data © OpenStreetMap contributors.",
+      "OpenStreetMap — its servers send the map images (tiles) the app shows straight to your phone, so they see your phone's IP address, as any website does. Its Nominatim service turns coordinates into place names. Map data © OpenStreetMap contributors.",
       "OSRM — calculates routes between places for your itineraries.",
+      "Open-Meteo — provides weather forecasts for your itineraries and elevation for hiking routes. Our servers send it only coordinates and dates, never your name, email address or account.",
       "Oracle Cloud — provides the server infrastructure that runs our back-end.",
     ]),
     _Sub("Other travellers"),
-    _P("Information you choose to make public — such as your Connect profile, places you add, ratings, and messages you send to a match — is shared with the other users it is intended for, according to the visibility settings you choose."),
+    _P("Information you choose to make public — such as your Connect profile, places you add, photos you add to a spot, ratings, and messages you send to a match — is shared with the other users it is intended for, according to the visibility settings you choose."),
+    _Sub("Share links"),
+    _P("When you share a spot, the link opens a public web page that anyone with the link can see. It shows only the spot's name, description and main photo — nothing about you, or that you shared it."),
     _Sub("Analytics and advertising partners"),
     _P("We may share limited, and where possible aggregated or de-identified, information with analytics providers to understand and improve the Service, and — if we introduce advertising in the future — with advertising partners to display and measure ads. Where the law requires consent for such sharing, we will obtain it first."),
     _Sub("Legal and safety"),
@@ -345,6 +384,7 @@ const _LegalContent _privacyContent = _LegalContent(
     _Section("9. Data Retention"),
     _P("We keep your personal information for as long as your account is active and as long as needed to provide the Service. When you ask us to delete your account, your account is first deactivated and enters a 30-day window during which it can be restored by signing back in. Once that window closes, your personal data is permanently erased — including your profile, uploaded photos, Connect profile and conversations, saved places and itineraries, ratings, check-in history and sign-in records with their IP addresses. It is not archived, and we cannot recover it for you afterwards."),
     _P("Voice notes in Connect chats are deleted automatically 30 days after they are sent, whether or not you close your account; deleting your account removes any that remain, along with the stored files themselves."),
+    _P("Photo reports you make are kept while your account exists and are deleted with it. Reports other travellers made about your photos are kept after your account is erased, as a record of what was reported, but the photos themselves are deleted with your account."),
     _P("If you allow notifications, the push token for your phone is deleted when you sign out, when your account is deleted, and after 60 days without the app being opened."),
     _P("We may retain a minimal record of a deleted account (such as the email and limited coin-integrity data) for up to 5 years to prevent fraud and abuse, protect the integrity of the coin system, and comply with legal obligations, after which the email is treated as new again. We also retain security logs, such as sign-in events, for a limited period to protect the Service. We keep backups for a limited time as part of routine operations."),
 
@@ -406,8 +446,10 @@ const _LegalContent _termsContent = _LegalContent(
     _Bullets([
       "Harass, threaten, bully, defame or impersonate any person, or post hateful, sexually explicit, violent or otherwise objectionable content.",
       "Upload content that is illegal, infringes others' rights, or that you do not have the right to share.",
+      "Upload photos you have no right to share, including photos of other people shared without their consent.",
       "Submit false, misleading or fake information, including fake places, fake check-ins, fake ratings or manipulated photos.",
       "Attempt to tamper with, reverse-engineer, defeat or game the coins, XP, levels, referral or check-in systems, or GoYo's security or moderation measures.",
+      "Report a photo, a place or another traveller falsely, or to harass someone.",
       "Scrape, harvest or collect data about other users, or access the Service through unauthorised automated means.",
       "Interfere with, disrupt, overload or attempt to gain unauthorised access to the Service or its systems.",
       "Use the Service for spam, solicitation, or any commercial purpose we have not authorised.",
@@ -421,7 +463,15 @@ const _LegalContent _termsContent = _LegalContent(
     _P("Connect lets adult travellers discover and message one another. You must be 18 or older to use it, and you agree to treat other users with respect and to follow our community rules. You can report or block users, and we use automated and manual moderation to help keep the community safe."),
     _P("Important safety notice: GoYo does not conduct background checks on users and cannot guarantee the identity, intentions or conduct of anyone you meet through the Service. You are solely responsible for your interactions with other users. Always exercise caution, meet in public places, and take sensible precautions when meeting anyone in person. GoYo is not responsible for the conduct of any user, online or offline."),
 
-    _Section("7. GoYo Coins, XP, and Virtual Items"),
+    _Section("7. Spot Photos, Photo Safety and Reports"),
+    _P("Once you have completed a spot, you can add up to three photos of it. They are shown on that spot to other travellers, and you can replace or delete your own photos at any time."),
+    _P("Every photo you upload — spot photos, your profile picture and Connect photos — is checked automatically for sexually explicit content, first on your phone and again on our servers. A photo the check finds explicit is refused. A spot photo the check is unsure about is held for review, and until the GoYo team has looked at it only you can see it; a profile or Connect photo the check is unsure about is refused. Automated checks can make mistakes either way. If one of your photos is refused or held in error, contact us at $_kContactEmail."),
+    _P("You can report a spot photo for one of these reasons: wrong place, poor image quality, pornography or explicit content, hate speech or graphic violence, spam, or a copyright or legal issue. We review every report and may keep, hide or remove the photo, and we may reply to you in the app. A photo that several travellers report is hidden while we review it."),
+
+    _Section("8. Sharing Spots"),
+    _P("Once you have completed a spot, you can share a link to it. Anyone with the link can open a public web page on goyonders.com showing the spot's name, description and main photo, with a way to open it in GoYo. The page does not say who shared it. Only spots that are public in GoYo can be shared, and a link stops showing a spot once it is no longer public."),
+
+    _Section("9. GoYo Coins, XP, and Virtual Items"),
     _Bullets([
       "GoYo Coins, XP and levels are virtual, in-app items that you earn through activity in the Service. They have no monetary value.",
       "Virtual items are not your property, cannot be bought, sold, transferred, cashed out or exchanged for money or anything of value, and are personal to your account.",
@@ -429,34 +479,40 @@ const _LegalContent _termsContent = _LegalContent(
       "Attempting to manipulate or forge balances is a breach of these Terms and may result in loss of virtual items and account termination.",
     ]),
 
-    _Section("8. Location-Based Features and Check-Ins"),
-    _P("Some features rely on your device location, including checking in to places within a set distance. Location data can be inaccurate, and the availability of a feature does not guarantee it will work everywhere. Always follow local laws and use good judgement — never use the app in a way that is unsafe or distracts you while driving or travelling. You are responsible for your own safety and for complying with local rules at the places you visit."),
+    _Section("10. Location-Based Features and Check-Ins"),
+    _P("Some features rely on your device location. To complete a spot you must be within 150 metres of it, or within 200 metres of wide-area spots such as beaches, waterfalls and caves. Location data can be inaccurate, and the availability of a feature does not guarantee it will work everywhere. Always follow local laws and use good judgement — never use the app in a way that is unsafe or distracts you while driving or travelling. You are responsible for your own safety and for complying with local rules at the places you visit."),
+    _P("Outdoor spots — including trails, caves, waterfalls, beaches and mountains — carry real risks. Trailheads, hiking routes, distances and elevation shown in GoYo are guides only and may be incomplete or out of date. Check conditions, weather, tides and access before you go, stay within your experience and fitness, and never enter a cave or other hazardous place without the right equipment and knowledge."),
 
-    _Section("9. Third-Party Services and Map Data"),
-    _P("The Service integrates third-party services, including map data from OpenStreetMap (Map data © OpenStreetMap contributors), routing, sign-in from Google and Apple, and external navigation apps. Your use of those services may be subject to their own terms and policies. We are not responsible for third-party services or content, and their inclusion does not imply endorsement."),
+    _Section("11. Third-Party Services and Map Data"),
+    _P("The Service integrates third-party services, including map data and map images from OpenStreetMap (Map data © OpenStreetMap contributors), place-name lookup from Nominatim, routing from OSRM, weather forecasts and elevation from Open-Meteo, sign-in from Google and Apple, and external navigation apps. Your use of those services may be subject to their own terms and policies. We are not responsible for third-party services or content, and their inclusion does not imply endorsement."),
 
-    _Section("10. Intellectual Property"),
-    _P("The Service, including the GoYo name, logo, software, design and content we provide (excluding User Content), is owned by GoYo or its licensors and is protected by intellectual-property laws. We grant you a limited, personal, non-exclusive, non-transferable, revocable licence to use the Service for its intended purpose. You may not copy, modify, distribute, sell or create derivative works from the Service except as expressly permitted."),
+    _Section("12. Photo and Data Credits"),
+    _P("Some of the photos and data in the Service and on our website were made by others. The main photos of spots come from free-licence image libraries, and the photographs on our website come from Unsplash; each is used under its creator's licence. Map data is © OpenStreetMap contributors, available under the Open Database License, and weather and elevation data are by Open-Meteo.com, under CC BY 4.0."),
+    _P("Every creator is credited, with their licence, on our credits page, which we keep up to date as photos are added. If you made a photo shown in the Service and its credit is wrong or missing, or you want it removed, contact us at $_kContactEmail."),
+    _Link("Photo and data credits: goyonders.com/credits", "https://goyonders.com/credits"),
 
-    _Section("11. Disclaimers"),
-    _P("The Service is provided \"as is\" and \"as available\" without warranties of any kind, whether express or implied, including any implied warranties of merchantability, fitness for a particular purpose and non-infringement. We do not warrant that the Service will be uninterrupted, secure or error-free, or that place information, ratings, routes, distances or location features are accurate, complete or current. You use the Service, and travel, at your own risk."),
+    _Section("13. Intellectual Property"),
+    _P("The Service, including the GoYo name, logo, software, design and content we provide (excluding User Content and the third-party photos and data described in section 12), is owned by GoYo or its licensors and is protected by intellectual-property laws. We grant you a limited, personal, non-exclusive, non-transferable, revocable licence to use the Service for its intended purpose. You may not copy, modify, distribute, sell or create derivative works from the Service except as expressly permitted."),
 
-    _Section("12. Limitation of Liability"),
+    _Section("14. Disclaimers"),
+    _P("The Service is provided \"as is\" and \"as available\" without warranties of any kind, whether express or implied, including any implied warranties of merchantability, fitness for a particular purpose and non-infringement. We do not warrant that the Service will be uninterrupted, secure or error-free, or that place information, ratings, routes, distances or location features are accurate, complete or current. Opening hours, weather forecasts and travel times — public-transport times in particular, which are estimates — may be wrong or out of date. GoYo does not hold verified accessibility or dietary information for most places: where you ask for step-free access, short walks or a dietary need, we flag the places we cannot vouch for, and you should check with the place before relying on it. You use the Service, and travel, at your own risk."),
+
+    _Section("15. Limitation of Liability"),
     _P("To the maximum extent permitted by law, GoYo and its officers, employees and partners will not be liable for any indirect, incidental, special, consequential or punitive damages, or any loss of data, profits, goodwill or other intangible losses, arising out of or relating to your use of (or inability to use) the Service. To the extent liability cannot be excluded, our total liability to you for all claims relating to the Service is limited to the greater of the amount you paid us (if any) in the 12 months before the claim, or USD 50. Some jurisdictions do not allow certain limitations, so some of these may not apply to you."),
 
-    _Section("13. Indemnification"),
+    _Section("16. Indemnification"),
     _P("You agree to indemnify and hold harmless GoYo from and against any claims, damages, losses and expenses (including reasonable legal fees) arising out of or connected with your User Content, your use of the Service, your violation of these Terms, or your violation of any law or the rights of another person."),
 
-    _Section("14. Suspension and Termination"),
+    _Section("17. Suspension and Termination"),
     _P("You may stop using the Service and delete your account at any time from Account Settings. We may suspend or terminate your access, remove content, or limit features if you breach these Terms, if we are required to by law, or to protect the Service or other users. Provisions that by their nature should survive termination — such as ownership, disclaimers, limitation of liability and indemnification — will continue to apply."),
 
-    _Section("15. Changes to the Service and These Terms"),
+    _Section("18. Changes to the Service and These Terms"),
     _P("We are continually improving the Service and may add, change or remove features at any time. We may also update these Terms from time to time. When we make material changes, we will update the \"Last updated\" date and, where appropriate, notify you in the app or by email. Your continued use of the Service after an update means you accept the revised Terms."),
 
-    _Section("16. Governing Law and Dispute Resolution"),
+    _Section("19. Governing Law and Dispute Resolution"),
     _P("These Terms are governed by the laws of England and Wales, without regard to conflict-of-laws principles, and you agree to the exclusive jurisdiction of the courts of England and Wales for any dispute, except where mandatory local law gives you the right to bring proceedings in your own country. We encourage you to contact us first at $_kContactEmail so we can try to resolve any concern informally."),
 
-    _Section("17. Contact Us"),
+    _Section("20. Contact Us"),
     _P("If you have any questions about these Terms, contact us at $_kContactEmail."),
   ],
 );

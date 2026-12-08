@@ -10,6 +10,12 @@ function Block({ block, id }) {
       return <h2 id={id}>{block.text}</h2>
     case 'sub':
       return <h3>{block.text}</h3>
+    case 'link':
+      return (
+        <p>
+          <a href={block.href}>{block.text}</a>
+        </p>
+      )
     case 'bullets':
       return (
         <ul>
@@ -24,7 +30,7 @@ function Block({ block, id }) {
   }
 }
 
-function Contents({ sections }) {
+export function Contents({ sections }) {
   return (
     <ol className="toc-list">
       {sections.map(({ id, text }) => (
