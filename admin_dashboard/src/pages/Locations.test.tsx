@@ -7,6 +7,7 @@ import type { Place, PlaceHourEntry } from '../api';
 const mocks = vi.hoisted(() => ({
   getPlaces: vi.fn(),
   getCategories: vi.fn(),
+  deleteCategory: vi.fn(),
   getPlaceHours: vi.fn(),
   savePlaceHours: vi.fn(),
   updatePlace: vi.fn(),
@@ -505,5 +506,50 @@ describe('filtering by category', () => {
     await waitFor(() => expect(
       [...categoryPicker().querySelectorAll('option')].map(o => o.textContent),
     ).toContain('All categories (list unavailable)'));
+  });
+});
+
+describe('deleting the category being filtered by', () => {
+  const BEACHES = { id: 10, name: 'Beaches', icon_name: 'waves' };
+  const FORTS = { id: 11, name: 'Forts', icon_name: 'castle' };
+  const CHERAI = { ...place(1, 'Cherai Beach'), categories: [BEACHES] };
+  const BEKAL = { ...place(2, 'Bekal Fort'), categories: [FORTS] };
+
+  it('falls back to all categories instead of emptying the list', async () => {
+    // The category manager lives on this same page, so the filter can name a
+    // category that no longer exists. Holding the dead id would show "No
+    // locations in this category." over a full database, with the picker
+    // showing nothing selected because it has no matching option.
+    const press = userEvent.setup();
+    mocks.getPlaces.mockResolvedValue([CHERAI, BEKAL]);
+    mocks.getCategories.mockResolvedValue([BEACHES, FORTS]);
+    mocks.deleteCategory.mockResolvedValue({ unlinked_places: 1 });
+    render(<Locations />);
+    await screen.findByText('Cherai Beach');
+
+    const picker = screen.getByLabelText(/filter by category/i);
+    fireEvent.change(picker, { target: { value: String(BEACHES.id) } });
+    expect(screen.queryByText('Bekal Fort')).not.toBeInTheDocument();
+
+    // Beaches goes, and both lists come back without it.
+    mocks.getCategories.mockResolvedValue([FORTS]);
+    mocks.getPlaces.mockResolvedValue([{ ...CHERAI, categories: [] }, BEKAL]);
+    await press.click(screen.getByRole('button', { name: /manage categories/i }));
+    // Two categories means two delete buttons: take the one in the
+    // Beaches row, found by its name field.
+    const nameField = await screen.findByDisplayValue('Beaches');
+    let row: HTMLElement | null = nameField as HTMLElement;
+    while (row && !row.querySelector('[title="Delete category"]')) {
+      row = row.parentElement;
+    }
+    await press.click(row!.querySelector<HTMLElement>('[title="Delete category"]')!);
+    await press.click(await screen.findByRole('button', { name: /^delete$/i }));
+
+    await waitFor(() => expect(mocks.deleteCategory).toHaveBeenCalledWith(BEACHES.id));
+    // Everything is listed again, and the picker says so.
+    await waitFor(() =>
+      expect(screen.getByText('Bekal Fort')).toBeInTheDocument());
+    expect(screen.getByText('Cherai Beach')).toBeInTheDocument();
+    expect((screen.getByLabelText(/filter by category/i) as HTMLSelectElement).value).toBe('');
   });
 });

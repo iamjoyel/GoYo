@@ -193,14 +193,27 @@ export function Locations() {
     return counts;
   }, [searched]);
 
+  /**
+   * The filter actually in force.
+   *
+   * The category manager on this very page can delete a category. Derived
+   * rather than stored so a filter naming one that has gone simply stops
+   * applying: holding the dead id would empty the list while the picker,
+   * having no matching option, read as though nothing were filtered.
+   */
+  const activeCategory =
+    categoryFilter === 'none' || categories.some(c => String(c.id) === categoryFilter)
+      ? categoryFilter
+      : '';
+
   const visible = useMemo(() => {
-    if (!categoryFilter) return searched;
-    if (categoryFilter === 'none') {
+    if (!activeCategory) return searched;
+    if (activeCategory === 'none') {
       return searched.filter(p => (p.categories || []).length === 0);
     }
-    const id = Number(categoryFilter);
+    const id = Number(activeCategory);
     return searched.filter(p => (p.categories || []).some(c => c.id === id));
-  }, [searched, categoryFilter]);
+  }, [searched, activeCategory]);
 
   const savedPlace = placeForm.id ? places.find(p => p.id === placeForm.id) : undefined;
 
@@ -559,7 +572,7 @@ export function Locations() {
               className="input"
               style={{ width: 200 }}
               aria-label="Filter by category"
-              value={categoryFilter}
+              value={activeCategory}
               onChange={e => { setCategoryFilter(e.target.value); setPage(1); }}
             >
               {/* Says so when the category list itself failed, rather than
@@ -591,7 +604,7 @@ export function Locations() {
             <MapPin size={32} />
             <p>{places.length === 0
               ? 'No locations yet. Add one to place it on the explorer map.'
-              : categoryFilter && !query.trim()
+              : activeCategory && !query.trim()
                 ? 'No locations in this category.'
                 : 'No locations match your search.'}</p>
           </div>
