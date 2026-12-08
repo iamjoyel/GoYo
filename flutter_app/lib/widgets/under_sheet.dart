@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../app_theme.dart';
@@ -31,6 +32,35 @@ class UnderSheet extends StatelessWidget {
         // of what is behind it.
         child: RepaintBoundary(child: child),
       );
+}
+
+/// How much of the page a [DraggableScrollableSheet] covers from the bottom,
+/// 0 to 1, as it is dragged and as it slides in: for what sits at the very
+/// bottom of the page above it, which is this share of the page's height up.
+/// It is the clip [UnderSheet] makes, as a share rather than in pixels, so it
+/// holds for whatever height the page has at layout, keyboard up or not.
+class SheetCover implements ValueListenable<double> {
+  SheetCover(this.sheet, this.slide)
+      : _moves = Listenable.merge([sheet, slide]);
+
+  final DraggableScrollableController sheet;
+
+  /// The sheet's entrance: 0 is wholly below the screen, 1 is in place.
+  final Animation<double> slide;
+  final Listenable _moves;
+
+  @override
+  double get value {
+    if (!sheet.isAttached) return 0;
+    return (sheet.size + slide.value - 1).clamp(0.0, 1.0);
+  }
+
+  @override
+  void addListener(VoidCallback listener) => _moves.addListener(listener);
+
+  @override
+  void removeListener(VoidCallback listener) =>
+      _moves.removeListener(listener);
 }
 
 class _AboveSheet extends CustomClipper<Rect> {
