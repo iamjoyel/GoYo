@@ -91,7 +91,7 @@ class _ItineraryWizardPageState extends State<ItineraryWizardPage> {
 
   /// Environments widen the interest set the engine prioritises.
   static const _environmentInterests = {
-    'outdoors': ['Mountain', 'Waterfall', 'Campsite'],
+    'outdoors': ['Mountain', 'Waterfall', 'Campsite', 'Cave'],
     'city': ['Restaurant', 'Cafe', 'Bar'],
     'beach': ['Beach'],
     'historical': ['Palace'],
