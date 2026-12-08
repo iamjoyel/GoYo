@@ -57,11 +57,6 @@ _DIET_TAGS = {
     "gluten-free": "gluten_free",
 }
 
-# Mobility needs this module can say something about. Anything else
-# ("traveling with kids", or a value a later app build adds) is reported as
-# not checked rather than silently ignored.
-_KNOWN_MOBILITY = (WHEELCHAIR, NO_LONG_WALKS)
-
 _CONFIRMS = {"yes", "only", "designated"}
 _REFUSES = {"no"}
 

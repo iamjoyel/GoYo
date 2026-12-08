@@ -170,10 +170,3 @@ export function answer(text) {
   if (!best || bestScore < 1) return { ...FALLBACK }
   return { reply: best.reply, gesture: best.gesture, mail: false }
 }
-
-export const QUICK_QUESTIONS = [
-  'What is GoYo?',
-  'How do itineraries work?',
-  'What’s Connect?',
-  'Is it free?',
-]
