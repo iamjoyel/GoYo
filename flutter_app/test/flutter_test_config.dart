@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_app/services/photo_safety.dart';
 import 'package:flutter_app/services/session_token_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -23,6 +24,12 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   setUp(() {
     SessionTokenStore.instance.resetForTest();
     keystore.clear();
+    // The photo safety check answers "safe" unless a test says otherwise.
+    // The real model needs TensorFlow Lite's native library, which a test
+    // host does not have, and a background isolate, which a fake-async test
+    // never lets answer.
+    PhotoSafety.resetForTest();
+    PhotoSafety.classifierOverride = (_) async => [0, 0, 1, 0, 0];
     // Only where the file set up the test binding itself: initialising it
     // here would change a plain-Dart file (its real HTTP would answer 400).
     // Without a binding there is no channel to hang on.

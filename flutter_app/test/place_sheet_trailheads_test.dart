@@ -115,6 +115,19 @@ void main() {
     expectTaskUnchanged();
   });
 
+  testWidgets('a cave asks for the wide-area 200 m ring', (tester) async {
+    final cave = PlaceModel(
+      id: 8,
+      latitude: 55.9445,
+      longitude: -3.1619,
+      placeName: 'Smoo Cave',
+      trailheadsEnabled: false,
+      categories: [CategoryModel(id: 25, name: 'Cave', iconName: 'cave')],
+    );
+    await open(tester, cave, deps((_) async => []));
+    expect(find.text('Get within 200 m of this spot to complete it'), findsOneWidget);
+  });
+
   testWidgets('trailheads on: asked once, and the recommended one is shown first', (tester) async {
     final calls = <int>[];
     // Even listed second, the recommended trailhead is the one the card opens on.

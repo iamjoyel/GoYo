@@ -1,0 +1,37 @@
+nsfw_mobilenet_v2_140_224_fp16.tflite
+
+The photo safety model used by lib/services/photo_safety.dart: the
+MobileNetV2 (1.4, 224 px) NSFW classifier from
+https://github.com/GantMan/nsfw_model, release 1.2.0
+(mobilenet_v2_140_224.1.zip, its SavedModel converted to TensorFlow Lite with
+float16 weights; the server runs the same weights from frozen_graph.pb).
+SHA-256 c05c6bd6671c9c820599f093e9aeb20d2822691c2b4f5bf4dbb42b09494ecbdc
+Classes, in output order: drawings, hentai, neutral, porn, sexy.
+
+Its MobileNetV2 base comes from TensorFlow Hub (Apache License 2.0).
+The project licence follows.
+
+This project contains third-party copyrighted material under different licenses.
+Except where otherwise explicitly stated, this project is licensed as follows:
+
+MIT License
+
+Copyright (c) 2020 The nsfw_model Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

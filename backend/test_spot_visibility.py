@@ -291,19 +291,19 @@ def test_a_rejection_during_an_upload_drops_the_stored_file(r2, monkeypatch):
     ann = _account(_addr("mid"))
     place = _spot("approved")
     _visited(ann, place)
-    real_save = main.save_upload_image
+    real_save = main._store_upload      # what the route stores through
 
     def save_then_reject(*args, **kwargs):
-        url = real_save(*args, **kwargs)
+        stored = real_save(*args, **kwargs)
         db = main.SessionLocal()
         try:
             db.get(main.Place, place).status = "rejected"
             db.commit()
         finally:
             db.close()
-        return url
+        return stored
 
-    monkeypatch.setattr(main, "save_upload_image", save_then_reject)
+    monkeypatch.setattr(main, "_store_upload", save_then_reject)
     r = _upload(ann, place)
     assert r.status_code == 404, r.text
     assert _photo_rows(place) == {}

@@ -383,6 +383,34 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets("an answer to a photo report can be read to its end", (
+      tester,
+    ) async {
+      final reply = '${'We checked the photo you reported. ' * 8}Thank you.';
+      final notice = jsonEncode({
+        'notifications': [
+          for (final (id, kind) in [(9, 'photo_report_reply'), (8, null)])
+            {
+              'id': id,
+              'type': 'admin',
+              'payload': {'title': 'Notice $id', 'body': reply, 'kind': kind},
+              'created_at': '2026-12-03 09:00:00',
+              'seen': false,
+              'pinned': true,
+            },
+        ],
+      });
+      seed(notifs: notice);
+      serve(notifs: ok(notice), updates: ok(noUpdates), home: ok(lastFeed));
+      await pumpHome(tester);
+      await openSheet(tester, 'Notifications, 2 new');
+
+      final shown = tester.widgetList<Text>(find.text(reply)).toList();
+      expect(shown, hasLength(2));
+      expect(shown[0].maxLines, isNull, reason: 'the answer, whole');
+      expect(shown[1].maxLines, 2, reason: 'other notices are as they were');
+    });
+
     testWidgets('app updates do not wait for notifications', (tester) async {
       seed();
       serve(updates: ok(oneUpdate), home: ok(lastFeed)); // notifs hang

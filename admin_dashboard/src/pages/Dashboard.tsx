@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import type { StatsResponse } from '../api';
+import { pollWhileVisible } from '../lib/poll';
 import { Sparkline } from '../components/Charts';
 
 export function Dashboard() {
@@ -15,10 +16,9 @@ export function Dashboard() {
       api.getStats()
         .then(d => { if (active) { setData(d); setError(''); } })
         .catch(() => { if (active) setError('Could not load dashboard data. Is the backend running?'); });
-    load();
     // Poll so the dashboard stays live (online count, users, etc.).
-    const timer = setInterval(load, 15000);
-    return () => { active = false; clearInterval(timer); };
+    const stop = pollWhileVisible(load, 15000);
+    return () => { active = false; stop(); };
   }, []);
 
   if (error) return <div className="panel"><div className="empty-state">{error}</div></div>;

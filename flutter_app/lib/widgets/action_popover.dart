@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -156,8 +157,9 @@ class _PopoverLayer extends StatelessWidget {
         : origin.dy - estimatedHeight - 16;
     final fitsBelow = below + estimatedHeight < screen.height - 24;
     final placeAbove = !fitsBelow;
+    final highest = media.padding.top + 12;
     final top = (placeAbove ? above : below)
-        .clamp(media.padding.top + 12,
+        .clamp(highest,
             (screen.height - estimatedHeight - 24)
                 .clamp(media.padding.top + 12, double.infinity));
 
@@ -229,6 +231,14 @@ class _PopoverLayer extends StatelessWidget {
               ),
               child: _Card(
                 width: cardWidth,
+                // A card that cannot move any higher and still does not fit (a
+                // long list, a phone held sideways) scrolls instead of running
+                // off where nothing can reach it. One with room to spare above
+                // it is only kept on the screen: opened low down, a short menu
+                // must not be squeezed into the strip below its anchor.
+                maxHeight: top <= highest
+                    ? screen.height - top - media.padding.bottom - 12
+                    : math.max(screen.height - top, estimatedHeight + 60),
                 actions: actions,
                 header: header,
                 onChoose: onChoose,
@@ -243,12 +253,14 @@ class _PopoverLayer extends StatelessWidget {
 
 class _Card extends StatelessWidget {
   final double width;
+  final double maxHeight;
   final List<PopoverAction> actions;
   final Widget? header;
   final ValueChanged<VoidCallback> onChoose;
 
   const _Card({
     required this.width,
+    required this.maxHeight,
     required this.actions,
     required this.onChoose,
     this.header,
@@ -283,7 +295,9 @@ class _Card extends StatelessWidget {
                     .withValues(alpha: 0.08),
               ),
             ),
-            child: Column(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: SingleChildScrollView(
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (header != null) ...[
@@ -298,6 +312,7 @@ class _Card extends StatelessWidget {
                   _Row(action: actions[i], onChoose: onChoose),
                 ],
               ],
+              ),
             ),
           ),
         ),
