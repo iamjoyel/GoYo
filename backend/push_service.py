@@ -19,7 +19,9 @@ the payload is never read for text, and the only thing taken from it is a
 match id that has to look like an id. The tap opens the app, where the real
 content is behind the session. Team notices and "place not approved" keep
 their own wording, because that wording is either ours or the traveller's own
-place name, and the notification is useless without it.
+place name, and the notification is useless without it. A message from GoYo
+Chat Support (kind "support") is titled with the name it was sent under, ours,
+and says only that a message arrived: it may be about a report.
 
 Pure module: no FastAPI, no SQLAlchemy, no Pydantic, and never `main`. The
 network arrives as an injected `post(url, json) -> (status, body)`, so every
@@ -31,6 +33,7 @@ credentials and the thread the sends run on.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Callable
 
 log = logging.getLogger("goyo.push")
@@ -65,6 +68,15 @@ PLACE_NAME_MAX = 100
 PLACE_FALLBACK = "Your place"
 
 _ELLIPSIS = "\u2026"
+
+# GoYo Chat Support (case-support, 2026-12-06). The title is the sender name
+# an admin chose (SupportIdentity), the body never says what the message is
+# (owner's decision, 2026-12-06), and the tap opens the conversation by its
+# ref: "general", or the random ref of a case conversation, never an id.
+SUPPORT_TITLE_MAX = 60
+SUPPORT_TITLE_FALLBACK = "GoYo Chat Support"
+SUPPORT_BODY = "Sent you a message."
+_SUPPORT_REF = re.compile(r"general|[A-Za-z0-9_-]{16,40}")
 
 # (title, body) for the Connect kinds. Literals, and nothing from the payload
 # is ever formatted into them -- see the module docstring. Adding a name here
@@ -109,6 +121,9 @@ def notification_copy(kind: str, payload: dict | None) -> tuple[str, str, str] |
         subject = f'"{place}"' if place else PLACE_FALLBACK
         return ("Place not approved", f"{subject} wasn't added to the map.",
                 CHANNEL_UPDATES)
+    if kind == "support":
+        title = _clip(_text(payload.get("title")), SUPPORT_TITLE_MAX)
+        return title or SUPPORT_TITLE_FALLBACK, SUPPORT_BODY, CHANNEL_UPDATES
     return None
 
 
@@ -137,6 +152,12 @@ def build_message(token: str, kind: str, payload: dict | None) -> dict | None:
         data["match_id"] = match_id
 
     android_notification = {"channel_id": channel}
+    ref = _support_ref(payload) if kind == "support" else None
+    if ref is not None:
+        # The ref routes the tap, and the tag keeps one line in the shade per
+        # conversation, as a chat does.
+        data["ref"] = ref
+        android_notification["tag"] = f"support-{ref}"
     if kind == "message" and match_id is not None:
         # Android replaces a notification that shares a tag, so a burst of
         # messages in one chat is one line in the shade that updates, not a
@@ -270,6 +291,16 @@ def _match_id(payload: dict) -> str | None:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, str) and value.isascii() and value.isdigit():
+        return value
+    return None
+
+
+def _support_ref(payload: dict) -> str | None:
+    """A conversation ref as FCM data text, or None. Only "general" or a
+    random ref's shape passes, for the reason _match_id gives: it lands in
+    the data block and the tag."""
+    value = payload.get("ref")
+    if isinstance(value, str) and value.isascii() and _SUPPORT_REF.fullmatch(value):
         return value
     return None
 

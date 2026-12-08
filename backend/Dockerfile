@@ -43,6 +43,9 @@ COPY --chown=goyo:goyo knowledge/ ./knowledge/
 # main.py imports trails/ at startup (the hiking-route summary and the OSM
 # import), so it is the same outage again without this line.
 COPY --chown=goyo:goyo trails/ ./trails/
+# The photo safety model image_safety.py loads (not a package, but the same
+# lesson: left out, every upload would be held as "check unavailable").
+COPY --chown=goyo:goyo models/ ./models/
 
 USER goyo
 

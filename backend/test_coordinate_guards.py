@@ -325,3 +325,34 @@ def test_connect_home_refuses_a_longitude_that_is_not_on_earth(bad):
     res = _card(lon=bad)
     assert res.status_code == 422, res.text
     assert _profile_count() == 0
+
+
+# ── The check-in ring (completion_radius_m) ─────────────────────────────────
+
+def _in(*large_area_flags, name="Nowhere in particular"):
+    """A stand-in place whose categories carry what the ring reads.
+
+    The flag is what decides, as of 2026-12-08; the name matters only for a
+    category the server never decided about (flag None). It used to be the
+    name alone, which is how the rule broke -- see test_large_area_ring.py."""
+    from types import SimpleNamespace
+    return SimpleNamespace(categories=[SimpleNamespace(large_area=f, name=name)
+                                       for f in large_area_flags])
+
+
+def test_the_wide_area_ring_follows_the_flag():
+    """Caves joined the wide categories on 2026-12-06 and "Mountain peak" /
+    "Lake" on 2026-12-08, both the owner's call. The app's copy of this is
+    OfflineVisitQueue.completionRadiusM."""
+    assert main.completion_radius_m(_in(True)) == main.LARGE_COMPLETION_RADIUS_M
+    assert main.completion_radius_m(_in(False, True)) == 200.0
+    assert main.completion_radius_m(_in(False)) == main.BASE_COMPLETION_RADIUS_M
+    assert main.completion_radius_m(_in()) == 150.0
+    # Never decided: the seed names stand in, so a row the boot seed has not
+    # reached keeps the ring it would have had rather than silently narrowing.
+    assert main.completion_radius_m(_in(None)) == 150.0
+    assert main.completion_radius_m(_in(None, name="Beach")) == 200.0
+    # ...and an explicit False still beats the names.
+    assert main.completion_radius_m(_in(False, name="Beach")) == 150.0
+    for name in ("Cave", "Mountain peak", "Lake"):
+        assert name in main._LARGE_AREA_SEED_NAMES

@@ -434,9 +434,12 @@ def test_waiting_and_counts_are_whole_table_not_whole_page():
 
 
 def test_waiting_is_conversations_with_a_question_waiting_on_a_reply():
+    # Per conversation since case conversations (case-support): a traveller
+    # waiting in their general thread and in a case is two.
     db = main.SessionLocal()
     try:
-        expected = (db.query(main.SupportMessage.user_email)
+        expected = (db.query(main.SupportMessage.user_email,
+                             main.SupportMessage.conversation_id)
                     .filter(main.SupportMessage.sender == "user",
                             main.SupportMessage.read == False)  # noqa: E712
                     .distinct().count())

@@ -11,9 +11,11 @@ import 'services/app_sync.dart';
 import 'services/avatar_cache.dart';
 import 'services/load_state.dart';
 import 'services/photo_crop.dart';
+import 'services/photo_safety.dart';
 import 'services/plurals.dart';
 import 'services/profile_cache.dart';
 import 'services/saved_spots_store.dart';
+import 'services/tab_refresh.dart';
 import 'account_settings_page.dart';
 import 'travel_preferences_page.dart';
 import 'refer_friend_page.dart';
@@ -93,6 +95,23 @@ class _ProfilePageState extends State<ProfilePage> {
     // the saved-spots count tracks bookmark changes — no manual refresh.
     ProgressSync.instance.addListener(_onProgressSync);
     SavedSpotsStore.instance.addListener(_onSavedSpots);
+    TabRefresh.request.addListener(_onTabRefresh);
+  }
+
+  /// The page's pull-to-refresh, so a hold on the tab can show the same
+  /// spinner.
+  final _pullKey = GlobalKey<RefreshIndicatorState>();
+
+  /// A hold on Profile's nav-bar tab (TabRefresh): exactly what a pull does,
+  /// spinner and all.
+  void _onTabRefresh() {
+    if (!mounted || !TabRefresh.isFor(TabRefresh.profile)) return;
+    final pull = _pullKey.currentState;
+    if (pull != null) {
+      pull.show();
+    } else {
+      unawaited(_loadUserData());
+    }
   }
 
   void _onProgressSync() {
@@ -168,6 +187,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   @override
   void dispose() {
+    TabRefresh.request.removeListener(_onTabRefresh);
     ProgressSync.instance.removeListener(_onProgressSync);
     SavedSpotsStore.instance.removeListener(_onSavedSpots);
     super.dispose();
@@ -268,6 +288,13 @@ class _ProfilePageState extends State<ProfilePage> {
       return;
     }
     if (bytes != null) {
+      // Checked on the phone before it goes anywhere; the server checks too.
+      final refusal =
+          PhotoSafety.refusalForOwnPicture(await PhotoSafety.check(bytes));
+      if (refusal != null) {
+        _snack(refusal);
+        return;
+      }
       await _uploadImage(bytes);
     }
   }
@@ -358,6 +385,7 @@ class _ProfilePageState extends State<ProfilePage> {
       child: SafeArea(
         bottom: false,
         child: RefreshIndicator(
+          key: _pullKey,
           color: GoYo.accent,
           onRefresh: _loadUserData,
           child: ListView(

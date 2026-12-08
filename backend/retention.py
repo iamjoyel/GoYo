@@ -254,6 +254,19 @@ POLICIES: list[RetentionPolicy] = [
         cascade=lambda db, ids: _delete_report_evidence(db, ids),
     ),
     RetentionPolicy(
+        name="photo_reports",
+        table="photo_reports",
+        age_field="closed_at",
+        max_age_hours=CLOSED_REPORT_RETENTION_DAYS * 24,
+        why=("Travellers' reports about spot photos, kept as long as closed "
+             "safety reports: a copyright complaint has to be readable after "
+             "the photo is gone. One still open is never swept. Since cases, "
+             "solving one closes it, and its conversations, files, notes and "
+             "timeline go with it."),
+        eligible=lambda m: m.closed_at.isnot(None),
+        cascade=lambda db, ids: _delete_photo_report_children(db, ids),
+    ),
+    RetentionPolicy(
         name="address_events",
         table="address_events",
         age_field="at",
@@ -486,6 +499,15 @@ def _delete_report_evidence(db, ids: list[int]) -> None:
     db.query(main.SafetyEvidence).filter(
         main.SafetyEvidence.report_id.in_(ids)
     ).delete(synchronize_session=False)
+
+
+def _delete_photo_report_children(db, ids: list[int]) -> None:
+    """A case's conversations, messages, files, notes and timeline go with
+    it, and its files' objects are queued for deletion in the same commit."""
+    import main
+
+    urls = main._delete_case_children(db, ids)
+    main.enqueue_media_deletion(db, urls, reason="photo_report_expired")
 
 
 def _expire_epoch(db, model, policy: RetentionPolicy) -> int:

@@ -36,8 +36,19 @@ class OfflineVisitQueue {
   /// wide-area categories get 200 m, everything else 150 m.
   static const double baseRadiusM = 150;
   static const double largeAreaRadiusM = 200;
+
+  /// Only for a cached place list that predates `large_area` in the payload
+  /// (see [CategoryModel.largeArea]); a category that carries the flag is
+  /// decided by the flag alone.
+  ///
+  /// These are the names the server seeds the flag from, and they must stay
+  /// in step with `_seed_large_area_flags` in backend/main.py: an offline
+  /// check-in judged here is later verified against the server's ring, so a
+  /// name this side thinks is wide and the server does not is a claim that
+  /// gets accepted on the hill and refused on sync.
   static const _largeAreaCategories = {
-    'Mountain', 'Beach', 'Waterfall', 'Campsite',
+    'Beach', 'Waterfall', 'Cave', 'Campsite', 'Mountain',
+    'Mountain peak', 'Lake',
   };
 
   final List<Map<String, dynamic>> _queue = [];
@@ -72,11 +83,15 @@ class OfflineVisitQueue {
     _generation++;
   }
 
+  /// The ring for a place: the widest any of its categories asks for.
+  ///
+  /// Per category, the server's flag wins; where it said nothing, the name
+  /// fallback stands in. So a category an admin has marked narrow stays
+  /// narrow even if its name is on the list above.
   static double completionRadiusM(PlaceModel place) {
-    final names = (place.categories ?? []).map((c) => c.name).toSet();
-    return names.intersection(_largeAreaCategories).isNotEmpty
-        ? largeAreaRadiusM
-        : baseRadiusM;
+    final wide = (place.categories ?? []).any((c) =>
+        c.largeArea ?? _largeAreaCategories.contains(c.name));
+    return wide ? largeAreaRadiusM : baseRadiusM;
   }
 
   /// Start the background worker. Call once at app startup.

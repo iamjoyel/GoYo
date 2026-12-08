@@ -4,7 +4,6 @@ These three landed together because they are the same concern from different
 angles: who can reach whom, how often, and whether the app can tell a read
 profile from a reflex.
 """
-import asyncio
 import json
 import os
 import sys
@@ -444,9 +443,9 @@ def _chat_pair(db):
 def _send(db, match_id, **kw):
     payload = {"sender_email": "a@x.com", "text": "", "encrypted": False}
     payload.update(kw)
-    return asyncio.run(main.connect_chat_send(
+    return main.connect_chat_send(
         match_id, main.ChatSendSchema(**payload),
-        _AuthedRequest(payload["sender_email"]), db))
+        _AuthedRequest(payload["sender_email"]), db)
 
 
 def test_a_plain_text_message_sends():
@@ -519,11 +518,11 @@ def test_an_intro_still_sends():
     db.commit()
     _user(db, "a@x.com", "A")
     b = _user(db, "b@x.com", "B")
-    asyncio.run(main.connect_send_intro(
+    main.connect_send_intro(
         main.IntroSendSchema(sender_email="a@x.com",
                              target_id=main._public_id_for(db, b),
                              text="hello, fellow traveller"),
-        _AuthedRequest("a@x.com"), db))
+        _AuthedRequest("a@x.com"), db)
     assert db.query(main.IntroMessage).count() == 1
 
 

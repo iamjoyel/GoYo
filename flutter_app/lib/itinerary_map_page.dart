@@ -290,6 +290,7 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
         ApiConfig.placesUri(email),
         ttl: const Duration(minutes: 2),
         persist: true,
+        onExpired: _putPlaces,
       );
       if (body != null) _putPlaces(body);
       if (email.isNotEmpty) {
@@ -306,12 +307,16 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
     } catch (_) {}
   }
 
-  /// Puts a places body in [_placesById].
+  /// Puts a places body in [_placesById]. It is the whole list, so a spot
+  /// that is no longer in it goes.
   void _putPlaces(String body) {
-    for (final j in jsonDecode(body) as List) {
-      final p = PlaceModel.fromJson(j as Map<String, dynamic>);
-      _placesById[p.id] = p;
-    }
+    final list = [
+      for (final j in jsonDecode(body) as List)
+        PlaceModel.fromJson(j as Map<String, dynamic>)
+    ];
+    _placesById
+      ..clear()
+      ..addEntries(list.map((p) => MapEntry(p.id, p)));
   }
 
   void _snack(String m) {

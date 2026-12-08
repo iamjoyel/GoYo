@@ -30,4 +30,12 @@ void main() {
     final bare = RegExp(r'<uses-feature(?![^>]*android:required=)[^>]*/>').allMatches(manifest);
     expect(bare, isEmpty, reason: 'a <uses-feature> without android:required defaults to required');
   });
+
+  // TensorFlow Lite's manifest makes Android add these on its own; 1.0.4 (53)
+  // was first built asking for the phone-state permission.
+  test('permissions a library would add, and GoYo never uses, are removed', () {
+    for (final name in ['READ_PHONE_STATE', 'READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE']) {
+      expect(manifest, contains('"android.permission.$name" tools:node="remove"'));
+    }
+  });
 }

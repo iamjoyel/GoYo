@@ -213,10 +213,12 @@ def test_the_limit_is_checked_again_after_the_upload(monkeypatch):
     ids = _setup()
     for colour in ((1, 2, 3), (40, 50, 60)):
         assert _add(ids, colour).status_code == 200
-    real = main.save_upload_image
+    # The routes store through _store_upload (save_upload_image plus the
+    # photo safety gate), so that is where the other request cuts in.
+    real = main._store_upload
 
-    def racing_upload(file, personal=False):
-        url = real(file, personal=personal)
+    def racing_upload(file, personal=False, gate=None):
+        url, passed = real(file, personal=personal, gate=gate)
         side = main.SessionLocal()       # the other request commits meanwhile
         side.add(main.VisitPhoto(user_email=OWNER, place_id=ids["place"],
                                  image_url="/uploads/racer.jpg",
@@ -225,9 +227,9 @@ def test_the_limit_is_checked_again_after_the_upload(monkeypatch):
         side.commit()
         side.close()
         racing_upload.url = url
-        return url
+        return url, passed
 
-    monkeypatch.setattr(main, "save_upload_image", racing_upload)
+    monkeypatch.setattr(main, "_store_upload", racing_upload)
     r = _add(ids, (200, 10, 10))
     assert r.status_code == 400, r.text
     assert len(_photos(ids["place"])) == 3
@@ -307,18 +309,18 @@ def test_a_replace_is_stripped_of_metadata():
 def test_a_photo_deleted_during_the_upload_queues_the_new_file(monkeypatch):
     ids = _setup()
     photo = _three(ids)[0]
-    real = main.save_upload_image
+    real = main._store_upload
 
-    def deleting_upload(file, personal=False):
-        url = real(file, personal=personal)
+    def deleting_upload(file, personal=False, gate=None):
+        url, passed = real(file, personal=personal, gate=gate)
         side = main.SessionLocal()
         side.query(main.VisitPhoto).filter(main.VisitPhoto.id == photo["id"]).delete()
         side.commit()
         side.close()
         deleting_upload.url = url
-        return url
+        return url, passed
 
-    monkeypatch.setattr(main, "save_upload_image", deleting_upload)
+    monkeypatch.setattr(main, "_store_upload", deleting_upload)
     r = client.put(f"/api/app/places/{ids['place']}/photos/{photo['id']}",
                    files=_file((1, 1, 1)), headers=_owner(ids))
     assert r.status_code == 404

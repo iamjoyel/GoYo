@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Search, ShieldCheck, ShieldOff, Trash2, UserPlus, ChevronDown, CalendarDays } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import type { AdminUser } from '../api';
@@ -6,6 +6,7 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
+import { Pagination } from '../components/Pagination';
 import { auth } from '../auth';
 
 const PAGE_SIZE = 8;
@@ -16,7 +17,8 @@ export function Users() {
   const toast = useToast();
   const session = auth.get();
 
-  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [users, setUsers] = useState<AdminUser[]>([]);   // the page on screen
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -33,36 +35,41 @@ export function Users() {
   const [addForm, setAddForm] = useState({ user_name: '', email: '', password: '' });
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState('');
+  /** Only the newest request may write: a slow answer is for an older search. */
+  const requestSeq = useRef(0);
 
   const fetchUsers = useCallback(() => {
     // No setState before the request: this runs straight from an effect, and
     // a synchronous set there cascades renders (react-hooks/set-state-in-effect).
     // Both outcomes settle the flag in their own callback instead.
-    api.getUsers()
-      .then(list => { setUsers(list); setLoadError(''); })
+    const seq = ++requestSeq.current;
+    api.getUsers({
+      page, page_size: PAGE_SIZE, q: query.trim(),
+      status: statusFilter === 'All' ? '' : statusFilter,
+    })
+      .then(found => {
+        if (seq !== requestSeq.current) return;
+        setUsers(found.users);
+        setTotal(found.total);
+        setLoadError('');
+        // Deleting the last account on the last page leaves that page empty.
+        setPage(p => Math.max(1, Math.min(p, Math.ceil(found.total / PAGE_SIZE))));
+      })
       .catch(err => {
+        if (seq !== requestSeq.current) return;
         // Remembered, not just toasted: the toast fades and the page would
         // then claim there are no users when the list simply never arrived.
         setLoadError(errorMessage(err, 'Failed to load users'));
         toast.error(errorMessage(err, 'Failed to load users'));
       })
-      .finally(() => setLoading(false));
-  }, [toast]);
+      .finally(() => { if (seq === requestSeq.current) setLoading(false); });
+  }, [page, query, statusFilter, toast]);
 
-  useEffect(fetchUsers, [fetchUsers]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return users.filter(u => {
-      if (statusFilter !== 'All' && u.status !== statusFilter) return false;
-      if (q && !u.user_name.toLowerCase().includes(q) && !u.email.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [users, query, statusFilter]);
-
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const safePage = Math.min(page, pageCount);
-  const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  // Typing waits for a pause before asking, as the Feedback search does.
+  useEffect(() => {
+    const debounce = setTimeout(fetchUsers, query ? 300 : 0);
+    return () => clearTimeout(debounce);
+  }, [fetchUsers, query]);
 
   const toggleStatus = (user: AdminUser) => {
     const next = user.status === 'Suspended' ? 'Active' : 'Suspended';
@@ -185,7 +192,7 @@ export function Users() {
           <div className="spinner" />
         ) : loadError ? (
           <LoadError message={loadError} onRetry={() => { setLoading(true); fetchUsers(); }} />
-        ) : pageRows.length === 0 ? (
+        ) : users.length === 0 ? (
           <div className="empty-state">No users match your search.</div>
         ) : (
           <div className="table-wrap">
@@ -200,7 +207,7 @@ export function Users() {
                 </tr>
               </thead>
               <tbody>
-                {pageRows.map(user => {
+                {users.map(user => {
                   const isSelf = user.email === session?.email;
                   return (
                     <tr key={user.id}>
@@ -297,25 +304,9 @@ export function Users() {
         )}
 
         {/* Hidden on a failed load: the count is unknown, not zero. */}
-        {!loadError && <div className="pagination">
-          <span>
-            {/* "Showing 0–0 of 0 users" and "1–1 of 1 users" both read badly;
-                the range is only meaningful once there is more than one. */}
-            {filtered.length === 0
-              ? 'No users to show'
-              : filtered.length === 1
-                ? '1 user'
-                : `Showing ${(safePage - 1) * PAGE_SIZE + 1}–${Math.min(safePage * PAGE_SIZE, filtered.length)} of ${filtered.length} users`}
-          </span>
-          <div className="pages">
-            <button className="btn btn-ghost btn-sm" disabled={safePage <= 1} onClick={() => setPage(p => p - 1)}>
-              Previous
-            </button>
-            <button className="btn btn-ghost btn-sm" disabled={safePage >= pageCount} onClick={() => setPage(p => p + 1)}>
-              Next
-            </button>
-          </div>
-        </div>}
+        {!loadError && (
+          <Pagination page={page} pageSize={PAGE_SIZE} total={total} noun="user" onPage={setPage} />
+        )}
       </div>
 
       <Modal

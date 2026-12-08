@@ -7,6 +7,37 @@ import 'package:flutter_test/flutter_test.dart';
 /// that the safety properties hold: destructive actions are marked and last,
 /// the backdrop can dismiss it, and reduced motion is honoured.
 void main() {
+  // The card scrolls when a long list does not fit. A short one opened low on
+  // a phone with a navigation bar must keep its full height all the same.
+  testWidgets('a short menu near the bottom of the screen is not squeezed',
+      (tester) async {
+    tester.view.physicalSize = const Size(411, 891);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 48);
+    addTearDown(tester.view.reset);
+    late BuildContext host;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) {
+      host = c;
+      return const SizedBox.expand();
+    })));
+    for (final y in [700.0, 760.0, 790.0, 796.0, 860.0]) {
+      ActionPopover.show(
+        context: host,
+        anchorPoint: Offset(200, y),
+        actions: [
+          PopoverAction(
+              icon: Icons.flag_outlined, label: 'Only one', onSelected: () {}),
+        ],
+      );
+      await tester.pumpAndSettle();
+      final list = tester.state<ScrollableState>(find.ancestor(
+          of: find.text('Only one'), matching: find.byType(Scrollable)).first);
+      expect(list.position.maxScrollExtent, 0, reason: 'anchored at $y');
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+    }
+  });
+
   Future<void> open(
     WidgetTester tester,
     List<PopoverAction> actions, {
