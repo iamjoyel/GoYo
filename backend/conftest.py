@@ -32,6 +32,36 @@ def _fresh_rationing_state():
     _reset()
 
 
+_SAFE_SCORES = {"drawings": 0.0, "hentai": 0.0, "neutral": 1.0, "porn": 0.0,
+                "sexy": 0.0}
+
+
+@pytest.fixture(autouse=True)
+def _photo_check_says_safe(request):
+    """The photo safety check (image_safety) answers "safe" in every test that
+    does not ask for it. The suites upload flat single-colour JPEGs, and what
+    a real classifier makes of a flat colour is not what they test. A test of
+    the check itself takes `real_photo_check`, or scripts `image_safety.check`.
+
+    Its own MonkeyPatch, not the shared `monkeypatch` fixture: requesting that
+    here would set it up before every file's own fixtures and so undo it after
+    them, and a file that patches the database down (test_session_fail_closed)
+    would then run its clean-up against the patched-down database."""
+    mod = sys.modules.get("image_safety")
+    patch = pytest.MonkeyPatch()
+    if mod is not None and "real_photo_check" not in request.fixturenames:
+        patch.setattr(mod, "check",
+                      lambda img: (mod.SAFE, dict(_SAFE_SCORES)))
+    yield
+    patch.undo()
+
+
+@pytest.fixture
+def real_photo_check():
+    """The real model, unstubbed (see _photo_check_says_safe)."""
+    return sys.modules["image_safety"]
+
+
 @pytest.fixture
 def legacy_case_twins():
     """For a test that needs a LEGACY case pair: two users rows whose addresses

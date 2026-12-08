@@ -4,6 +4,7 @@ import { api, errorMessage } from '../api';
 import type { Analytics as AnalyticsData, AuditEntry, DayPoint } from '../api';
 import { DonutChart, BarList, AreaChart, Sparkline } from '../components/Charts';
 import { LoadError } from '../components/LoadError';
+import { pollWhileVisible } from '../lib/poll';
 
 type Series = 'sessions_by_day' | 'dau_by_day' | 'visits_by_day' | 'active_installs_by_day';
 const SERIES_LABEL: Record<Series, string> = {
@@ -68,9 +69,8 @@ export function Analytics() {
       api.getAnalytics().then(d => { if (active) { setData(d); setError(''); } })
         .catch(() => { if (active) setError('Could not load analytics. Is the backend running?'); });
     };
-    load();
-    const timer = setInterval(load, 20000); // keep the daily report live
-    return () => { active = false; clearInterval(timer); };
+    const stop = pollWhileVisible(load, 20000); // keep the daily report live
+    return () => { active = false; stop(); };
   }, []);
 
   // The dropdown is built from the actions actually present in the log, so a
@@ -107,7 +107,7 @@ export function Analytics() {
         );
     };
     const debounce = setTimeout(load, auditQuery ? 300 : 0);
-    const timer = setInterval(load, 20000);
+    const timer = setInterval(() => { if (!document.hidden) load(); }, 20000);
     return () => { active = false; clearTimeout(debounce); clearInterval(timer); };
   }, [auditQuery, auditAction, auditNonce]);
 

@@ -15,6 +15,7 @@ import 'package:flutter_app/profile_page.dart';
 import 'package:flutter_app/services/app_sync.dart';
 import 'package:flutter_app/services/avatar_cache.dart';
 import 'package:flutter_app/services/photo_crop.dart';
+import 'package:flutter_app/services/photo_safety.dart';
 import 'package:flutter_app/services/profile_cache.dart';
 import 'package:flutter_app/services/saved_spots_store.dart';
 
@@ -404,6 +405,31 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('profile_image_url'), '/uploads/new-avatar.jpg');
       expect(find.byType(SnackBar), findsNothing);
+    });
+
+    // The photo safety check (owner request, 2026-11-27): a profile picture
+    // has no "waiting for review", so rejected and unsure never go up.
+    for (final (name, scores, message) in [
+      ('rejected', [0.0, 0.1, 0.0, 0.85, 0.05], PhotoSafety.refusedMessage),
+      ('unsure', [0.0, 0.1, 0.5, 0.3, 0.1], PhotoSafety.unconfirmedMessage),
+    ]) {
+      testWidgets('a photo the check finds $name is never uploaded', (
+        tester,
+      ) async {
+        PhotoSafety.classifierOverride = (_) async => scores;
+        fakeSteps(croppedBytes: utf8.encode('cropped-$name'));
+        await chooseFromGallery(tester);
+        expect(uploads, isEmpty);
+        expect(snack(tester), message);
+      });
+    }
+
+    testWidgets('a photo the check cannot judge still goes up (the server '
+        'checks it)', (tester) async {
+      PhotoSafety.classifierOverride = (_) async => throw StateError('no model');
+      fakeSteps(croppedBytes: utf8.encode('cropped-unchecked'));
+      await chooseFromGallery(tester);
+      expect(uploads, hasLength(1));
     });
 
     testWidgets("a refused photo shows the server's reason", (tester) async {

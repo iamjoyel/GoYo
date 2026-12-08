@@ -21,7 +21,17 @@ api.goyonders.com {
 	#
 	# A Caddyfile change needs `docker compose restart caddy` -- `up -d` alone does
 	# not re-read it (DEPLOY.md).
-	request_body {
+	#
+	# The one exception: evidence images sent with a report or in a support chat
+	# may be 10 MB each (the app caps those two routes at 11 MiB,
+	# CASE_FILE_REQUEST_BODY_BYTES). The matchers must not overlap: two
+	# request_body limits on one request stack, and the smaller one wins.
+	@case_files path /api/app/support/files /api/admin/support/files
+	request_body @case_files {
+		max_size 12MB
+	}
+	@not_case_files not path /api/app/support/files /api/admin/support/files
+	request_body @not_case_files {
 		max_size 10MB
 	}
 

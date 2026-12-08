@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
@@ -25,10 +26,24 @@ import 'services/json_body.dart';
 import 'services/location_access.dart';
 import 'services/plurals.dart';
 import 'services/tile_cache.dart';
+import 'services/earth_tiles.dart' show kOsmTileUrl, kMapUserAgentPackage;
+import 'services/earth_projection.dart' show EarthCamera, showsSpaceAlong;
 import 'services/foreground_poller.dart';
+import 'services/tab_refresh.dart';
 import 'services/visit_photos.dart';
 import 'widgets/place_sheet.dart';
 import 'widgets/safe_map_camera.dart';
+import 'widgets/under_sheet.dart';
+import 'services/globe_assets.dart';
+import 'services/globe_handover.dart';
+import 'services/map_tile_watch.dart';
+import 'services/place_clusters.dart';
+import 'widgets/cluster_bubble.dart';
+import 'widgets/action_popover.dart';
+import 'widgets/globe_config.dart';
+import 'widgets/earth_pins.dart' show EarthPin;
+import 'widgets/globe_controller.dart';
+import 'widgets/globe_view.dart';
 import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
 
 /// Parsed payload of GET /api/app/places/search — the spots contained in the
@@ -183,6 +198,54 @@ int compareSearchOrder(PlaceModel a, PlaceModel b, SearchRanks? ranks) {
   return b.numRatings.compareTo(a.numRatings);
 }
 
+/// Whether the map has moved far enough from [drawn], the view its pins were
+/// last chosen for, to choose again. They reach a quarter of a screen past
+/// that view (see `_spotMarkers`), so half of that is still in hand.
+bool pinsNeedRefresh(LatLngBounds? drawn, LatLngBounds now) {
+  if (drawn == null) return true;
+  final lat = (drawn.north - drawn.south) * 0.125;
+  final lon = (drawn.east - drawn.west) * 0.125;
+  return now.north > drawn.north + lat ||
+      now.south < drawn.south - lat ||
+      now.east > drawn.east + lon ||
+      now.west < drawn.west - lon;
+}
+
+/// Where a tap on [node]'s bubble flies the map: its places framed in
+/// [camera]'s view inside [padding], as fit-all frames spots, but never
+/// short of [ClusterNode.splitZoom].
+///
+/// At least that zoom, because there the bubble is two or more markers, so
+/// a tap always reveals something. A fit that stopped short would land on
+/// the same bubble, and a second tap would fly nowhere. When the places
+/// are spread wider than the view at that zoom, it still centres them in
+/// the padded band, and some are a pan away: the rule supercluster maps
+/// use.
+///
+/// Anything the fit can't make finite flies to the bubble itself, at the
+/// zoom where it splits.
+({LatLng centre, double zoom}) clusterFlightTarget(
+    ClusterNode node, MapCamera camera, EdgeInsets padding) {
+  final split = node.splitZoom.clamp(kClusterFloor, kClusterTop).toDouble();
+  final fit = CameraFit.bounds(
+    bounds: LatLngBounds(
+        LatLng(node.south, node.west), LatLng(node.north, node.east)),
+    padding: padding,
+    // The fit's own clamp, so a zoom held at the split is still centred
+    // inside the padding, not on the whole screen under the sheet.
+    minZoom: split,
+    maxZoom: kClusterTop.toDouble(),
+  ).fit(camera);
+  final centre = fit.center;
+  // A NaN fails every comparison, so it is caught here, before any.
+  if (!fit.zoom.isFinite ||
+      !centre.latitude.isFinite ||
+      !centre.longitude.isFinite) {
+    return (centre: LatLng(node.lat, node.lon), zoom: split);
+  }
+  return (centre: centre, zoom: fit.zoom);
+}
+
 /// A spot card's photo. The card is this plus its title strip.
 const double kSpotCardPhotoHeight = 190;
 
@@ -218,6 +281,12 @@ double placesSheetRestSize({
   return (needed / screenHeight).clamp(0.4, 0.62);
 }
 
+/// Where a hold on Explore's nav-bar tab moves the places sheet: down to
+/// [rest] when it is pulled up past it, so the map shows above the list
+/// again. A sheet at rest, or tucked lower to show more map, stays put (null).
+double? exploreSheetTargetAfterHold(double current, double rest) =>
+    current > rest + 0.001 ? rest : null;
+
 /// [items] split into rows of [columns], the last row holding the remainder.
 /// Fewer than one column is treated as one.
 List<List<T>> spotRows<T>(List<T> items, int columns) {
@@ -241,13 +310,18 @@ class ExplorePage extends StatefulWidget {
 }
 
 class _ExplorePageState extends State<ExplorePage>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final MapController _mapController = MapController();
   final DraggableScrollableController _sheetController =
       DraggableScrollableController();
 
   late final AnimationController _slideController;
   late final Animation<double> _slideAnimation;
+
+  /// How much of the page the list covers, as it moves: the globe's credit
+  /// sits just above it.
+  late final SheetCover _sheetCover =
+      SheetCover(_sheetController, _slideAnimation);
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   /// The latest typo-tolerant answer for the search text, and the pause in
@@ -295,6 +369,70 @@ class _ExplorePageState extends State<ExplorePage>
   /// refreshing a page nobody was looking at, and re-resolving every pin image
   /// to do it, until the OS froze the process (QA A-09).
   late final ForegroundPoller _refresh;
+
+  /// The Earth surface past the map's floor (widgets/globe_view.dart). Its
+  /// tiles are loaded as the map nears the floor and freed once it is well
+  /// above.
+  final GlobeAssets _globeAssets = GlobeAssets();
+  late final GlobeController _globe;
+  final PinchPastFloor _pinch = PinchPastFloor();
+
+  /// Which of the map's tiles have landed, so the surface leaves a hand-back
+  /// only once the map under it shows the same picture.
+  final MapTileWatch _mapTiles = MapTileWatch();
+
+  /// This pinch on the map is driving the surface.
+  bool _pinchDrives = false;
+
+  /// This pinch went past the floor before the surface could draw it.
+  bool _pinchLate = false;
+
+  /// How far past the floor the fingers were when a late take-over came:
+  /// the surface starts at the map's own picture and follows the fingers
+  /// from there, rather than jump to catch up with them.
+  double _pinchLag = 0;
+
+  /// Explore is moving the map itself, under the surface: not code asking
+  /// to go somewhere.
+  bool _movingMapForGlobe = false;
+
+  /// Where code wanted the map while the surface was up: the surface flies
+  /// there and hands back, and the map goes on to this. [_flights] counts
+  /// them, so a cluster tap can tell whether its fit moved anything.
+  ({LatLng centre, double zoom})? _flightTarget;
+  int _flights = 0;
+
+  /// One number per hand-back, so the wait of one outlived by another stops;
+  /// and where the map goes on to once the surface has gone.
+  int _handBacks = 0;
+  ({LatLng centre, double zoom})? _afterHandBack;
+
+  /// The longest the surface waits over the map for the map's tiles (no
+  /// signal, a slow network): then the map shows as it is.
+  static const _handBackTimeout = Duration(milliseconds: 800);
+
+  /// The map's last stretch after a flight, from its floor to where code
+  /// wanted it, and a cluster tap's flight in.
+  late final AnimationController _mapTween;
+  ({LatLng from, LatLng to, double z0, double z1})? _mapGoing;
+
+  /// Mirrors of the globe's `covers` and `visible`, and whether it shows
+  /// space behind the status bar, so this page rebuilds when they flip, not
+  /// on every frame of a curl.
+  bool _globeCovers = false;
+  bool _globeVisible = false;
+  bool _globeLightBar = false;
+
+  /// The status bar's height, where the surface is looked at for space.
+  double _statusBarHeight = 0;
+
+  /// Light icons over space: the dark ones the map needs would vanish on it
+  /// (recurring bug 3).
+  static const _globeStatusBar = SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: Brightness.light,
+    statusBarBrightness: Brightness.dark,
+  );
 
   // "Near a location" search mode — results come pre-filtered (10-mile
   // radius) and pre-sorted (rating desc, distance tiebreak) from the server.
@@ -494,12 +632,76 @@ class _ExplorePageState extends State<ExplorePage>
         _fetchPlaces();
       },
     )..active = widget.active;
+    TabRefresh.request.addListener(_onTabRefresh);
+    _globe = GlobeController(vsync: this, onFloor: _onGlobeFloor)
+      ..addListener(_onGlobeChanged);
+    _mapTween = AnimationController(vsync: this, duration: GoYoMotion.settle)
+      ..addListener(_onMapTween);
+  }
+
+  /// The list's pull-to-refresh, so a hold on the tab can show the same
+  /// spinner.
+  final _pullKey = GlobalKey<RefreshIndicatorState>();
+
+  /// The places list's scroll position, handed over by the sheet's builder.
+  ScrollController? _listScroll;
+
+  /// A hold on Explore's nav-bar tab (TabRefresh): back to the start, then
+  /// what pulling the list down does, spinner and all. A list scrolled far
+  /// down goes back to its first place, and a sheet pulled up over the map
+  /// comes down to where Explore opens, so the map shows again. Both move
+  /// first, so the spinner lands at the top of the settled list.
+  Future<void> _onTabRefresh() async {
+    if (!mounted || !TabRefresh.isFor(TabRefresh.explore)) return;
+    final still = MediaQuery.of(context).disableAnimations;
+    // One after the other: the sheet's scroll position is shared with its
+    // size, and moving both at once left the list where it was.
+    try {
+      final list = _listScroll;
+      if (list != null && list.hasClients && list.offset > 0) {
+        if (still) {
+          list.jumpTo(0);
+        } else {
+          await list.animateTo(0,
+              duration: GoYoMotion.settle, curve: Curves.easeOut);
+        }
+      }
+      if (!mounted) return;
+      if (_sheetController.isAttached) {
+        final target =
+            exploreSheetTargetAfterHold(_sheetController.size, _sheetRestSize);
+        if (target != null) {
+          if (still) {
+            _sheetController.jumpTo(target);
+          } else {
+            await _sheetController.animateTo(target,
+                duration: GoYoMotion.settle, curve: Curves.easeOut);
+          }
+        }
+      }
+    } catch (_) {
+      // A move cut short by a finger still ends here; the refresh goes ahead.
+    }
+    if (!mounted) return;
+    final pull = _pullKey.currentState;
+    if (pull != null) {
+      pull.show();
+    } else {
+      unawaited(_fetchPlaces(force: true));
+    }
   }
 
   @override
   void didUpdateWidget(ExplorePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     _refresh.active = widget.active;
+    _globe.active = widget.active;
+    // Off screen mid hand-back: nobody is waiting to see the map's tiles.
+    if (!widget.active && _globe.phase == GlobePhase.leaving) {
+      _finishHandBack();
+    }
+    // Off screen with the globe away: its pictures are memory nobody sees.
+    if (!widget.active && !_globe.visible) _releaseGlobeAssets();
   }
 
   /// Re-syncs the mirror from the store and redraws the pins and cards. This
@@ -585,11 +787,21 @@ class _ExplorePageState extends State<ExplorePage>
 
   @override
   void dispose() {
+    TabRefresh.request.removeListener(_onTabRefresh);
+    _globe.removeListener(_onGlobeChanged);
+    _globe.dispose();
+    _mapTween.dispose();
+    _globeAssets.dispose();
     _refresh.dispose();
     ExploreFocus.instance.removeListener(_consumeExploreFocus);
     SavedSpotsStore.instance.removeListener(_onSavedSpotsChanged);
     WidgetsBinding.instance.removeObserver(this);
     _slideController.dispose();
+    _pinView.dispose();
+    // Before its notifier: a build still running elsewhere then lands
+    // nowhere rather than on a disposed one.
+    _clusters.dispose();
+    _clustersReady.dispose();
     _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -652,6 +864,14 @@ class _ExplorePageState extends State<ExplorePage>
     });
   }
 
+  void _showExpiredPlaces(String body) {
+    _applyPlaces(body);
+    // Open a spot Home asked for only if this copy has it: one it lacks waits
+    // for the new list rather than being looked for twice.
+    final id = ExploreFocus.instance.pendingPlaceId;
+    if (_places.any((p) => p.id == id)) _consumeExploreFocus();
+  }
+
   Future<void> _fetchPlaces({bool force = false}) async {
     try {
       // Sending the email brings back the user's own pending submissions,
@@ -670,6 +890,9 @@ class _ExplorePageState extends State<ExplorePage>
         persist: true,
         force: force,
         onRefresh: _applyPlaces,
+        // An expired list still shows while a new one is fetched; before, the
+        // map waited for the server with a list already on the phone.
+        onExpired: _places.isEmpty ? _showExpiredPlaces : null,
       );
       if (body != null && mounted) {
         _applyPlaces(body);
@@ -711,8 +934,54 @@ class _ExplorePageState extends State<ExplorePage>
   /// for; a second miss then drops the request (_consumeExploreFocus).
   bool _focusRefetched = false;
 
-  LatLngBounds? _cameraBounds;
-  double _cameraZoom = 6.0;
+  /// The view, and the cluster level, the markers on the map were last
+  /// chosen for.
+  ///
+  /// Only the markers listen: this was page state, so every frame of a pan
+  /// rebuilt the search bar, the chips and the whole list as well.
+  final ValueNotifier<({LatLngBounds? bounds, int level})> _pinView =
+      ValueNotifier((bounds: null, level: 6));
+
+  /// Every place, gathered per zoom level (services/place_clusters.dart).
+  /// 1,000+ UK places were one Marker each, culled to the screen and thinned
+  /// by `topmostPins`, and zoomed out they piled up. Now each level draws
+  /// the nodes of one precomputed level: numbered bubbles that never
+  /// overlap, single pins, and stacks at 18.
+  ///
+  /// `build()` hands it the lists' key each time, which costs one `==` when
+  /// nothing changed. A big list builds on another isolate, and
+  /// [_clustersReady] says when it lands. It and [_pinView] are all the
+  /// marker layer listens to, so a pan rebuilds the markers, never the page.
+  /// The globe's pins are read in the page's build, so while it is up a
+  /// landing builds the page too, or the globe would keep the old filters.
+  late final ClusterBuilder _clusters = ClusterBuilder(onReady: () {
+    _clustersReady.value++;
+    if (_globeVisible && mounted) setState(() {});
+  });
+
+  /// The pair the map draws, so a test can see that no index was built
+  /// again.
+  @visibleForTesting
+  ClusterPair? get clustersForTest => _clusters.current;
+  final ValueNotifier<int> _clustersReady = ValueNotifier(0);
+
+  /// [_places] by id, for the index's ids. Built again only when the list
+  /// itself is replaced.
+  Map<int, PlaceModel> get _placesById {
+    if (!identical(_placesByIdOf, _places)) {
+      _placesByIdOf = _places;
+      final byId = <int, PlaceModel>{};
+      // The first mappable row of an id, as [_splitForClusters] keeps it.
+      for (final p in _places) {
+        if (p.hasValidLocation) byId.putIfAbsent(p.id, () => p);
+      }
+      _placesByIdCache = byId;
+    }
+    return _placesByIdCache;
+  }
+
+  List<PlaceModel>? _placesByIdOf;
+  Map<int, PlaceModel> _placesByIdCache = const {};
 
   /// Below this, pins are drawn as plain markers with no photograph.
   ///
@@ -725,39 +994,678 @@ class _ExplorePageState extends State<ExplorePage>
 
   void _onCameraChanged(MapCamera camera) {
     final bounds = camera.visibleBounds;
-    final old = _cameraBounds;
-    final moved = old == null ||
-        (old.north - bounds.north).abs() > 0.01 ||
-        (old.south - bounds.south).abs() > 0.01 ||
-        (old.east - bounds.east).abs() > 0.01 ||
-        (old.west - bounds.west).abs() > 0.01;
-    final zoomed = (camera.zoom - _cameraZoom).abs() > 0.2;
-    if (!moved && !zoomed) return;
+    final drawn = _pinView.value;
+    // Markers change only at a whole level: within one, the same nodes just
+    // move with the map. At the floor the level is the index's lowest, 4,
+    // and the Earth surface draws that same level of the one index, so the
+    // two show the same markers when it takes over from the map.
+    final level = PlaceClusterIndex.levelFor(camera.zoom);
+    if (level == drawn.level && !pinsNeedRefresh(drawn.bounds, bounds)) {
+      return;
+    }
+    _pinView.value = (bounds: bounds, level: level);
+  }
+
+  /// Every camera change the map makes, by gesture or by code. Three jobs
+  /// for the Earth surface: load its tiles as the map nears its floor and
+  /// free them well above; fly it to wherever code moves the map while it is
+  /// up; and end a hand-back the moment the map moves. Search, area search, a
+  /// Home deep link, Share Place, my location, fit-all and a cluster tap all
+  /// move the map by code, so this one seam covers them without touching any
+  /// of them.
+  void _onMapEvent(MapEvent e) {
+    if (!GlobeConfig.enabled) return;
+    final zoom = e.camera.zoom;
+    if (zoom <= GlobeConfig.warmBelowZoom) {
+      // Asked again as the map moves, so the floor's own tiles are the ones
+      // waiting when the pinch gets there. Not while the globe is up: it
+      // asks for the tiles under it itself.
+      if (!_globe.visible) unawaited(_globeAssets.warm(_floorCamera()));
+    } else if (zoom > GlobeConfig.releaseAboveZoom && !_globe.visible) {
+      _releaseGlobeAssets();
+    }
+    // flutter_map 8 reports fitCamera as a mapController move too.
+    if (e is! MapEventWithMove || _movingMapForGlobe) return;
+    if (_globe.phase == GlobePhase.leaving) {
+      // The map is moving (a finger, or code): it is the map's turn now,
+      // rather than a still surface over a map that moves.
+      _dropHandBack();
+    } else if (_globe.phase == GlobePhase.shown &&
+        e.source == MapEventSource.mapController) {
+      _flyGlobeTo(e.camera.center, e.camera.zoom);
+    }
+  }
+
+  /// The map's view at its floor: the picture the Earth surface starts from.
+  EarthCamera _floorCamera() {
+    final c = _mapController.camera;
+    return EarthCamera(
+      lat: c.center.latitude,
+      lon: c.center.longitude,
+      zoom: GlobeConfig.floorZoom,
+      bearing: c.rotation,
+      size: c.nonRotatedSize,
+    );
+  }
+
+  void _releaseGlobeAssets() {
+    final state = _globeAssets.state;
+    if (state == GlobeAssetState.ready || state == GlobeAssetState.loading) {
+      _globeAssets.release();
+    }
+  }
+
+  void _onGlobeChanged() {
+    if (!mounted) return;
+    final covers = _globe.covers, visible = _globe.visible;
+    // Light icons only where the surface shows space behind the status bar:
+    // over its land and sea the map's dark ones read, as over the map.
+    final camera = _globe.camera;
+    final light = visible &&
+        _globe.alpha >= 0.5 &&
+        camera != null &&
+        showsSpaceAlong(camera, _statusBarHeight / 2);
+    if (covers == _globeCovers &&
+        visible == _globeVisible &&
+        light == _globeLightBar) {
+      return;
+    }
+    // Never mid-build: wait for the frame to finish, then look again.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => _onGlobeChanged());
+      return;
+    }
+    final gone = _globeVisible && !visible;
     setState(() {
-      _cameraBounds = bounds;
-      _cameraZoom = camera.zoom;
+      _globeCovers = covers;
+      _globeVisible = visible;
+      _globeLightBar = light;
+    });
+    if (!gone) return;
+    _mapTiles.stop();
+    // Gone in mid flight (its tiles failed): the map goes where code wanted
+    // it, as it would have without the surface.
+    final pending = _flightTarget;
+    _flightTarget = null;
+    if (pending != null) {
+      _mapController.moveSafe(pending.centre, pending.zoom,
+          context: 'globe-gone');
+    }
+    // Back on a map far below the floor (a search, a deep link) or off
+    // screen: the tiles go now rather than at the next map move.
+    if (!widget.active ||
+        _mapController.camera.zoom > GlobeConfig.releaseAboveZoom) {
+      _releaseGlobeAssets();
+    }
+  }
+
+  void _onMapPointerDown(PointerDownEvent e) {
+    _pinch.down(e.pointer, e.localPosition);
+    // A finger on the map takes it from the last stretch of a flight.
+    _stopMapGoOn();
+  }
+
+  /// A pinch that carries on closing once the map is at its floor: the Earth
+  /// surface takes over from the map's own picture and curls under the
+  /// fingers by the map's own law, and opening back past the floor is the
+  /// map's own pinch again (services/globe_handover.dart).
+  void _onMapPointerMove(PointerMoveEvent e) {
+    if (!GlobeConfig.enabled) return;
+    final camera = _mapController.camera;
+    _pinch.move(e.pointer, e.localPosition,
+        atFloor: camera.zoom <= GlobeConfig.floorZoom + 0.01,
+        time: e.timeStamp);
+    final fingers = _pinch.zoom, focal = _pinch.focal;
+    if (fingers == null || focal == null) return;
+    // The surface went from under the pinch (its tiles failed, a hand-back
+    // by +): the map is the pinch's again, where it is.
+    if (_pinchDrives && _globe.phase != GlobePhase.shown) _pinchDrives = false;
+    if (!_pinchDrives) {
+      // Not this pinch's to drive (the surface's own gesture, a settle), or
+      // the fingers are on the map's side of the floor.
+      if (_globe.phase == GlobePhase.shown ||
+          fingers - _pinchLag >= GlobeConfig.floorZoom) {
+        return;
+      }
+      if (!_globeAssets.readyFor(_floorCamera())) {
+        // Normally drawn long ago, as the map passed zoom 5 on its way
+        // down. If not, the map stays at its floor, as before the globe,
+        // until the surface can draw exactly its picture.
+        _pinchLate = true;
+        unawaited(_globeAssets.warm(_floorCamera()));
+        return;
+      }
+      if (_pinchLate) {
+        _pinchLate = false;
+        _pinchLag = fingers - GlobeConfig.floorZoom;
+      }
+      _globe.takeOver(
+        lat: camera.center.latitude,
+        lon: camera.center.longitude,
+        bearing: camera.rotation,
+      );
+      if (_globe.phase != GlobePhase.shown) return;
+      _pinchDrives = true;
+    }
+    final zoom = fingers - _pinchLag;
+    if (zoom > GlobeConfig.floorZoom) {
+      // Opened back past the floor: the map's own pinch from here on, from
+      // the surface's picture.
+      _pinchDrives = false;
+      _globe.pinchTo(GlobeConfig.floorZoom, focal);
+      final at = _globe.camera;
+      if (at != null) _onGlobeFloor(at, flight: false);
+      return;
+    }
+    _globe.pinchTo(zoom, focal);
+  }
+
+  void _onMapPointerUp(PointerUpEvent e) => _endPinch(_pinch.up(e.pointer));
+
+  void _onMapPointerCancel(PointerCancelEvent e) =>
+      _endPinch(_pinch.cancel(e.pointer));
+
+  /// The pinch lifted. If it was driving the surface, the surface settles
+  /// the way the fingers were going (decision 4): on to the whole Earth, or
+  /// back to the map. One the system took away goes back to the map, since
+  /// nobody chose to leave it.
+  void _endPinch(PinchEnd end) {
+    // A third finger lifting is not the pinch ending.
+    if (_pinch.focal != null) return;
+    final drove = _pinchDrives;
+    _pinchDrives = false;
+    _pinchLate = false;
+    _pinchLag = 0;
+    if (!drove || _globe.phase != GlobePhase.shown) return;
+    _globe.settle(zoomVelocity: end.cancelled ? 1 : end.zoomVelocity);
+  }
+
+  /// The − button at the map's floor: the whole Earth in one press
+  /// (decision 3), from the map's own picture once the surface can draw it.
+  /// Nothing happens if it can't, as before the globe existed.
+  Future<void> _enterGlobeByButton() async {
+    if (!await _globeAssets.readyToDraw(_floorCamera()) ||
+        !mounted ||
+        _globe.phase == GlobePhase.shown) {
+      return;
+    }
+    final camera = _mapController.camera;
+    // Moved while it waited (a pan, a search): not the picture drawn for.
+    if (camera.zoom > GlobeConfig.floorZoom + 0.01 ||
+        !_globeAssets.readyFor(_floorCamera())) {
+      return;
+    }
+    _globe.enterAnimated(
+      lat: camera.center.latitude,
+      lon: camera.center.longitude,
+      bearing: camera.rotation,
+    );
+  }
+
+  /// Explore moves the map itself, under the surface: never taken in
+  /// [_onMapEvent] for code asking to go somewhere.
+  void _moveMapForGlobe(LatLng centre, double zoom, double rotation) {
+    if (!zoom.isFinite || !rotation.isFinite) return;
+    _movingMapForGlobe = true;
+    try {
+      _mapController.moveAndRotate(centre, zoom, rotation);
+    } finally {
+      _movingMapForGlobe = false;
+    }
+  }
+
+  /// The surface came up to the map's floor (a pinch opened past it, a
+  /// release or + that settled there, the end of a flight): the map is put
+  /// exactly where the surface is, turned as it is, and handed back to. The
+  /// surface stays over it, untouchable, until the map's tiles there have
+  /// landed and faded in, so the hand-back is one picture throughout.
+  void _onGlobeFloor(EarthCamera camera, {required bool flight}) {
+    if (!mounted) return;
+    _afterHandBack = flight ? _flightTarget : null;
+    _flightTarget = null;
+    _mapTiles.start();
+    _moveMapForGlobe(LatLng(camera.lat, camera.lon), GlobeConfig.floorZoom,
+        camera.bearing);
+    _globe.handBack();
+    final handBack = ++_handBacks;
+    Duration? began;
+    void check(Duration now) {
+      if (!mounted || handBack != _handBacks) return;
+      // Taken back by a pinch or −: this hand-back is over.
+      if (_globe.phase == GlobePhase.shown) return;
+      began ??= now;
+      final waiting = _globe.phase == GlobePhase.leaving &&
+          !_mapTiles.readyFor(_mapController.camera) &&
+          now - began! < _handBackTimeout;
+      if (!waiting) {
+        _finishHandBack();
+        return;
+      }
+      SchedulerBinding.instance.addPostFrameCallback(check);
+      SchedulerBinding.instance.scheduleFrame();
+    }
+
+    SchedulerBinding.instance.addPostFrameCallback(check);
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
+  /// The map under the surface shows the same picture (or the wait is over,
+  /// or Explore left the screen): the surface goes, and after a flight the
+  /// map goes on to where code wanted it.
+  void _finishHandBack() {
+    _handBacks++;
+    _mapTiles.stop();
+    final then = _afterHandBack;
+    _afterHandBack = null;
+    _globe.hide();
+    if (then != null) _mapGoOn(then);
+  }
+
+  /// The map moved mid hand-back (a finger, a button, code): the surface
+  /// goes at once, and nothing goes on after it.
+  void _dropHandBack() {
+    _handBacks++;
+    _afterHandBack = null;
+    _mapTiles.stop();
+    _globe.hide();
+  }
+
+  /// Code wants the map somewhere while the surface is up (search, a link,
+  /// a cluster): the surface turns the short way round and climbs to the
+  /// floor there, and the map goes on to [zoom] once it has taken over.
+  void _flyGlobeTo(LatLng centre, double zoom) {
+    final flight = ++_flights;
+    _flightTarget = (centre: centre, zoom: zoom);
+    // Once the code that moved the map is done with the camera it asked
+    // for: under the surface the map then waits at the floor of where it is
+    // going, so its tiles there load during the flight.
+    scheduleMicrotask(() {
+      if (!mounted || flight != _flights || _globe.phase != GlobePhase.shown) {
+        return;
+      }
+      _moveMapForGlobe(
+          centre, GlobeConfig.floorZoom, _mapController.camera.rotation);
+      _globe.flyTo(lat: centre.latitude, lon: centre.longitude);
     });
   }
 
-  /// The spots worth building a marker for: on screen, and mappable.
-  ///
-  /// Every place used to get a Marker at every zoom, with no culling and no
-  /// clustering -- non-matching ones were only dimmed, so they still built and
-  /// still decoded their photograph.
-  List<PlaceModel> get _visiblePlaces {
-    final bounds = _cameraBounds;
-    final mappable = _places.where((p) => p.hasValidLocation);
-    if (bounds == null) return mappable.toList();
-    // A margin so a pin just off-screen is ready before it scrolls in.
-    final latPad = (bounds.north - bounds.south) * 0.25;
-    final lonPad = (bounds.east - bounds.west) * 0.25;
-    return mappable
-        .where((p) =>
-            p.latitude >= bounds.south - latPad &&
-            p.latitude <= bounds.north + latPad &&
-            p.longitude >= bounds.west - lonPad &&
-            p.longitude <= bounds.east + lonPad)
+  /// After a flight: the map from its floor on to where code wanted it, in
+  /// one short move, so the curl and this read as one. A cluster tap flies
+  /// in with the same move, from wherever the map is.
+  void _mapGoOn(({LatLng centre, double zoom}) to) {
+    final from = _mapController.camera;
+    _stopMapGoOn();
+    if (_globe.calm || !widget.active) {
+      _mapController.moveSafe(to.centre, to.zoom, context: 'globe-flight');
+      return;
+    }
+    _mapGoing = (from: from.center, to: to.centre, z0: from.zoom, z1: to.zoom);
+    _mapTween.forward(from: 0);
+  }
+
+  void _onMapTween() {
+    final g = _mapGoing;
+    if (g == null) return;
+    final t = Curves.easeInOut.transform(_mapTween.value);
+    // The short way round, across the antimeridian if that is shorter.
+    var dLon = (g.to.longitude - g.from.longitude) % 360;
+    if (dLon > 180) dLon -= 360;
+    var lon = g.from.longitude + dLon * t;
+    if (lon > 180) lon -= 360;
+    if (lon < -180) lon += 360;
+    _mapController.moveSafe(
+      LatLng(g.from.latitude + (g.to.latitude - g.from.latitude) * t, lon),
+      g.z0 + (g.z1 - g.z0) * t,
+      context: 'globe-flight',
+    );
+  }
+
+  void _stopMapGoOn() {
+    _mapGoing = null;
+    if (_mapTween.isAnimating) _mapTween.stop();
+  }
+
+  /// A cluster on the globe: fly in until its spots stand apart, framed as
+  /// fit-all frames them. The fit is a code move, so the surface flies there.
+  void _flyToCluster(List<int> ids) {
+    final wanted = ids.toSet();
+    final targets = _places
+        .where((p) => wanted.contains(p.id) && p.hasValidLocation)
         .toList();
+    if (targets.isEmpty) return;
+    final flights = _flights;
+    _fitPlaces(targets);
+    // A fit that lands exactly where the map already was moves nothing and
+    // says nothing: fly to where the map is.
+    if (_flights == flights && _globe.phase == GlobePhase.shown) {
+      final c = _mapController.camera;
+      _flyGlobeTo(c.center, c.zoom);
+    }
+  }
+
+  /// The spots for the globe: the map's own markers at the floor, where the
+  /// two swap, in the map's order (faded under bright). A spot is its pin,
+  /// a group the map's bubble, both at the node's point, so the swap never
+  /// shows. Nothing until the first index is built, as on the map.
+  List<EarthPin> _globePins() {
+    final pair = _clusters.current;
+    if (pair == null) return const [];
+    final byId = _placesById;
+    final pins = <EarthPin>[];
+    void add(PlaceClusterIndex? index, {required bool dimmed}) {
+      if (index == null) return;
+      for (final node in index.nodesAt(kClusterFloor)) {
+        if (node.isSingle) {
+          final place = byId[node.key];
+          if (place == null) continue;
+          pins.add(EarthPin(
+            id: place.id,
+            lat: node.lat,
+            lon: node.lon,
+            saved: _savedPlaceIds.contains(place.id),
+            pending: place.isPending,
+            dimmed: dimmed,
+          ));
+        } else {
+          // Both indexes number their groups from -1, so this id may repeat:
+          // the globe answers a bubble's tap with its members, never its id.
+          pins.add(EarthPin(
+            id: node.key,
+            lat: node.lat,
+            lon: node.lon,
+            saved: node.ids.any(_savedPlaceIds.contains),
+            dimmed: dimmed,
+            count: node.count,
+            members: node.ids,
+          ));
+        }
+      }
+    }
+
+    add(pair.rest, dimmed: true);
+    add(pair.match, dimmed: false);
+    return pins;
+  }
+
+  /// The places the map can draw, as the cluster index takes them: those
+  /// that pass the filters, and those a filter hides, which are drawn faded
+  /// underneath. One walk of the list. A repeated id keeps its first
+  /// row, as [_placesById] does, so a doubled row can't put one spot in both
+  /// indexes.
+  (List<ClusterPoint>, List<ClusterPoint>) _splitForClusters() {
+    final match = <ClusterPoint>[], rest = <ClusterPoint>[];
+    final seen = <int>{};
+    for (final p in _places) {
+      if (!p.hasValidLocation || !seen.add(p.id)) continue;
+      (_matchesFilters(p) ? match : rest)
+          .add(ClusterPoint(p.id, p.latitude, p.longitude));
+    }
+    return (match, rest);
+  }
+
+  /// What [_spotMarkers] last handed out, and what it was chosen from.
+  List<Marker> _markers = const [];
+  ClusterPair? _markersPair;
+  List<PlaceModel>? _markersPlaces;
+  ({LatLngBounds? bounds, int level})? _markersView;
+  (int, int, bool)? _markersLook;
+
+  /// The spot markers for [_pinView]: the nodes of its level inside the
+  /// view and a quarter screen past it, or the whole level before the map
+  /// has said where it is.
+  ///
+  /// The same list comes back until the clusters, the view, the place list
+  /// or a marker's look changes, so flutter_map only moves the markers it
+  /// has, and a kept marker keeps its element and its decoded photo. A new
+  /// place list chooses again even before its clusters land, so no pin
+  /// keeps a place the list has replaced. The look is the saved set, which
+  /// changes in place, and the theme, which the pins and bubbles read as
+  /// they build.
+  ///
+  /// Faded markers go first, so the ones that match are drawn over them.
+  List<Marker> _spotMarkers() {
+    final pair = _clusters.current;
+    final view = _pinView.value;
+    final look = (
+      Object.hashAllUnordered(_savedPlaceIds),
+      _savedPlaceIds.length,
+      GoYo.dark,
+    );
+    if (identical(pair, _markersPair) &&
+        identical(view, _markersView) &&
+        identical(_places, _markersPlaces) &&
+        look == _markersLook) {
+      return _markers;
+    }
+    _markersPair = pair;
+    _markersView = view;
+    _markersPlaces = _places;
+    _markersLook = look;
+    if (pair == null) return _markers = const [];
+
+    final bounds = view.bounds;
+    List<ClusterNode> nodesOf(PlaceClusterIndex index) {
+      if (bounds == null) return index.nodesAt(view.level);
+      // A margin so a marker just off-screen is ready before it scrolls in.
+      // And at least a node's reach: it is drawn at its seed, and its spots
+      // lie within twice the radius of it at its level (each level above
+      // adds half as much again), so a seed that far past the edge can
+      // still hold a spot on screen. Worked out in degrees of longitude; a
+      // pixel spans fewer of latitude, so it covers north and south too.
+      final reach = 2 * kClusterRadius * 360 / (256 * (1 << view.level));
+      var latPad = (bounds.north - bounds.south) * 0.25;
+      var lonPad = (bounds.east - bounds.west) * 0.25;
+      if (latPad < reach) latPad = reach;
+      if (lonPad < reach) lonPad = reach;
+      return index.query(
+        view.level,
+        south: bounds.south - latPad,
+        west: bounds.west - lonPad,
+        north: bounds.north + latPad,
+        east: bounds.east + lonPad,
+      );
+    }
+
+    final byId = _placesById;
+    final photos = view.level >= _photoPinMinZoom;
+    final markers = <Marker>[];
+    void add(PlaceClusterIndex index, {required bool dimmed}) {
+      for (final node in nodesOf(index)) {
+        if (node.isSingle) {
+          // A spot the new list dropped, while its clusters still build
+          // elsewhere: no pin, rather than one that opens a spot now gone.
+          final place = byId[node.key];
+          if (place == null) continue;
+          markers.add(
+              _pinMarker(place, node, dimmed: dimmed, photos: photos));
+        } else if (node.isStack && view.level >= kClusterTop) {
+          final stack =
+              _stackMarker(node, byId, dimmed: dimmed, photos: photos);
+          if (stack != null) markers.add(stack);
+        } else {
+          // A stack further out is a bubble too; its tap lists the spots.
+          markers.add(_bubbleMarker(node, dimmed: dimmed));
+        }
+      }
+    }
+
+    final rest = pair.rest;
+    if (rest != null) add(rest, dimmed: true);
+    add(pair.match, dimmed: false);
+    return _markers = markers;
+  }
+
+  /// One place's pin. Keyed by the place, so it keeps its element, and its
+  /// decoded photo, from level to level and as a filter fades it.
+  Marker _pinMarker(PlaceModel place, ClusterNode node,
+      {required bool dimmed, required bool photos}) {
+    final isSaved = _savedPlaceIds.contains(place.id);
+    final imageUrl = _pinPhoto(place, photos: photos);
+    return Marker(
+      key: ValueKey(place.id),
+      point: LatLng(node.lat, node.lon),
+      width: 46,
+      height: 54,
+      alignment: Alignment.topCenter,
+      child: GestureDetector(
+        onTap: () => _showPlaceSheet(place),
+        onLongPress: () => _showPlaceSheet(place),
+        child: _MapPin(
+          saved: isSaved,
+          dimmed: dimmed,
+          imageUrl: imageUrl,
+          pending: place.isPending,
+        ),
+      ),
+    );
+  }
+
+  /// The photo a pin shows for [place], if any. Pass the stored path
+  /// through untouched: the pin resolves it to the small variant itself
+  /// (see PlaceImage).
+  String? _pinPhoto(PlaceModel place, {required bool photos}) =>
+      photos && place.imageUrl != null && place.imageUrl!.isNotEmpty
+          ? place.imageUrl
+          : null;
+
+  /// Spots on one point, at the top zoom: one pin for them all, with how
+  /// many on its shoulder. The pin is the spot most worth seeing, saved
+  /// before waiting for review before the rest, so a saved spot never hides
+  /// under one that isn't; then the smallest id, so the choice holds still
+  /// from build to build. Keyed apart from bubbles and pins, and faded apart
+  /// from bright, as bubbles are. Null when every spot in it has left the
+  /// list, as a single's pin is.
+  Marker? _stackMarker(ClusterNode node, Map<int, PlaceModel> byId,
+      {required bool dimmed, required bool photos}) {
+    int rank(PlaceModel p) =>
+        _savedPlaceIds.contains(p.id) ? 0 : (p.isPending ? 1 : 2);
+    PlaceModel? lead;
+    for (final id in node.ids) {
+      final place = byId[id];
+      if (place == null) continue;
+      if (lead == null ||
+          rank(place) < rank(lead) ||
+          (rank(place) == rank(lead) && place.id < lead.id)) {
+        lead = place;
+      }
+    }
+    if (lead == null) return null;
+
+    Widget pin = Stack(
+      // The count sits on the head's shoulder, past the marker's edge.
+      clipBehavior: Clip.none,
+      fit: StackFit.expand,
+      children: [
+        _MapPin(
+          saved: _savedPlaceIds.contains(lead.id),
+          dimmed: false,
+          imageUrl: _pinPhoto(lead, photos: photos),
+          pending: lead.isPending,
+        ),
+        Positioned(top: -4, right: -6, child: _StackCount(count: node.count)),
+      ],
+    );
+    // Faded as one, as a dimmed pin is, so the head never shows through the
+    // count.
+    if (dimmed) pin = Opacity(opacity: kClusterDimmedOpacity, child: pin);
+
+    return Marker(
+      key: dimmed
+          ? ValueKey(('faded', 'stack${node.key}'))
+          : ValueKey('stack${node.key}'),
+      point: LatLng(node.lat, node.lon),
+      width: 46,
+      height: 54,
+      alignment: Alignment.topCenter,
+      child: Builder(
+        builder: (marker) => Semantics(
+          container: true,
+          button: true,
+          label: '${node.count} spots here',
+          excludeSemantics: true,
+          onTap: () => _showStackFrom(marker, node),
+          child: GestureDetector(
+            onTapUp: (d) => _showStack(node, d.globalPosition),
+            onLongPress: () => _showStackFrom(marker, node),
+            child: pin,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// A long press or a screen reader's double-tap has no lift point to
+  /// open from, so the list opens from the middle of the stack's marker.
+  void _showStackFrom(BuildContext marker, ClusterNode node) {
+    final box = marker.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    _showStack(node, box.localToGlobal(box.size.center(Offset.zero)));
+  }
+
+  /// A group's numbered bubble, centred on its seed. The faded index numbers
+  /// its groups from -1 as the bright one does, so a faded bubble's key is
+  /// marked apart: two markers with one key in the layer would throw.
+  Marker _bubbleMarker(ClusterNode node, {required bool dimmed}) => Marker(
+        key: dimmed ? ValueKey(('faded', node.key)) : ValueKey(node.key),
+        point: LatLng(node.lat, node.lon),
+        width: kClusterMarkerBox,
+        height: kClusterMarkerBox,
+        alignment: Alignment.center,
+        child: ClusterBubble(
+          count: node.count,
+          saved: node.ids.any(_savedPlaceIds.contains),
+          dimmed: dimmed,
+          // A stack's tap lists its spots rather than zooming in.
+          semanticLabel: node.isStack
+              ? '${node.count} spots here'
+              : '${node.count} spots, zoom in',
+          onTap: (at) => _onClusterTap(node, at),
+        ),
+      );
+
+  /// A bubble flies the map in until it comes apart (see
+  /// [clusterFlightTarget]). A tap while the map is still flying just sets
+  /// a new target: the finger has already stopped the move where it was.
+  /// A stack never comes apart, so it lists its spots instead.
+  void _onClusterTap(ClusterNode node, Offset at) {
+    if (node.isStack) {
+      _showStack(node, at);
+      return;
+    }
+    _mapGoOn(clusterFlightTarget(node, _mapController.camera, _fitPadding));
+  }
+
+  /// A stack never comes apart, so its spots are listed by name instead, and
+  /// each opens its own sheet. The card scrolls by itself when the list is
+  /// long. A spot the new list dropped is left out, as it has no pin either.
+  void _showStack(ClusterNode node, Offset at) {
+    final byId = _placesById;
+    final places = [
+      for (final id in node.ids) ?byId[id],
+    ]..sort((a, b) {
+        final byName =
+            a.placeName.toLowerCase().compareTo(b.placeName.toLowerCase());
+        return byName != 0 ? byName : a.id.compareTo(b.id);
+      });
+    if (places.isEmpty) return;
+    ActionPopover.show(
+      context: context,
+      anchorPoint: at,
+      header: Text('${places.length} spots here', style: GoYoType.strongSmall),
+      actions: [
+        for (final place in places)
+          PopoverAction(
+            icon: Icons.place_rounded,
+            label: place.placeName,
+            // It runs once the list has closed, by when the page may have
+            // gone too.
+            onSelected: () {
+              if (mounted) _showPlaceSheet(place);
+            },
+          ),
+      ],
+    );
   }
 
   @override
@@ -855,7 +1763,17 @@ class _ExplorePageState extends State<ExplorePage>
         // this whole box to.
         .where((p) => p.hasValidLocation)
         .toList();
-    final targets = usable;
+    _fitPlaces(usable);
+  }
+
+  /// Room a fit leaves for what floats over the map: the search bar and its
+  /// chips above, the places sheet below. Fit-all and a cluster tap frame
+  /// spots inside it.
+  static const _fitPadding = EdgeInsets.fromLTRB(60, 160, 60, 320);
+
+  /// Frames [targets] on the map: fit-all's framing, shared with a cluster
+  /// tap on the globe so the two cannot drift apart.
+  void _fitPlaces(List<PlaceModel> targets) {
     if (targets.isEmpty) {
       _mapController.move(const LatLng(54.5, -2.0), 6.0);
       return;
@@ -879,7 +1797,7 @@ class _ExplorePageState extends State<ExplorePage>
     _mapController.fitSafe(
       CameraFit.bounds(
         bounds: bounds,
-        padding: const EdgeInsets.fromLTRB(60, 160, 60, 320),
+        padding: _fitPadding,
         maxZoom: 16,
       ),
       // If the fit maths comes out non-finite, centring on the same bounds is
@@ -891,7 +1809,22 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   void _zoom(double delta) {
+    if (_globe.phase == GlobePhase.shown) {
+      // The surface's own sizes; + up to the floor hands back to the map.
+      _globe.zoomStep(delta > 0 ? 1 : -1);
+      return;
+    }
+    // Mid hand-back the map is already where the surface was: the press is
+    // the map's.
+    if (_globe.phase == GlobePhase.leaving) _dropHandBack();
+    _stopMapGoOn();
     final camera = _mapController.camera;
+    if (GlobeConfig.enabled &&
+        delta < 0 &&
+        camera.zoom <= GlobeConfig.floorZoom + 0.01) {
+      unawaited(_enterGlobeByButton());
+      return;
+    }
     _mapController.moveSafe(camera.center, camera.zoom + delta,
         context: 'zoom-button');
   }
@@ -900,6 +1833,10 @@ class _ExplorePageState extends State<ExplorePage>
     TapPosition tapPosition,
     LatLng point,
   ) async {
+    // Two fingers that close a little past the floor and hold still never
+    // win the map's pinch, so its long press fires under the Earth surface:
+    // not a press on anything the traveller can see.
+    if (_pinch.engaged || _globe.phase != GlobePhase.hidden) return;
     _showSnack('Fetching location details…');
 
     String placeName = "Unknown Location";
@@ -1589,6 +2526,8 @@ class _ExplorePageState extends State<ExplorePage>
         userLevel: () => _userLevel,
         fetchPhotos: _fetchPlacePhotos,
         uploadPhoto: _uploadVisitPhoto,
+        uploadPhotos: (c, placeId, slotsLeft) => addVisitPhotos(
+            c, placeId, slotsLeft, _currentUserEmail, _showSnack),
         ratePlace: _ratePlace,
         claimVisit: _claimVisit,
         toggleSave: _toggleSavePlace,
@@ -1608,8 +2547,25 @@ class _ExplorePageState extends State<ExplorePage>
     // pale map with place labels bleeding through them. Measured on the
     // handset and unreadable. itinerary_map_page already solved exactly this,
     // for exactly this reason -- Explore never got the same treatment.
+    _globe.calm = MediaQuery.disableAnimationsOf(context);
+    _statusBarHeight = MediaQuery.paddingOf(context).top;
+    // Everything that decides which places cluster, and which fade. Most
+    // builds change none of it, and then this costs one `==`.
+    _clusters.update(
+      (
+        _places,
+        _nearbyActive,
+        _searchQuery,
+        _searchRanks,
+        _selectedCategory?.id,
+        _minRating,
+        _costFilter,
+        _nearbyDistancesMi,
+      ),
+      _splitForClusters,
+    );
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: const SystemUiOverlayStyle(
+      value: _globeLightBar ? _globeStatusBar : const SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
         statusBarIconBrightness: Brightness.dark,
         statusBarBrightness: Brightness.light,
@@ -1617,13 +2573,29 @@ class _ExplorePageState extends State<ExplorePage>
       child: Scaffold(
       body: Stack(
         children: [
-          // 1. Map (classic style tiles)
-          FlutterMap(
+          // Everything the sheet can cover (see UnderSheet).
+          Positioned.fill(
+            child: UnderSheet(
+            sheet: _sheetController,
+            slide: _slideAnimation,
+            child: Stack(children: [
+          // 1. Map (classic style tiles). Not painted while the globe covers
+          // it; the Listener only watches the fingers for a pinch past the
+          // floor, outside the gesture arena, so the map's own is untouched.
+          Offstage(
+            offstage: _globeCovers,
+            child: Listener(
+            onPointerDown: _onMapPointerDown,
+            onPointerMove: _onMapPointerMove,
+            onPointerUp: _onMapPointerUp,
+            onPointerCancel: _onMapPointerCancel,
+            child: RepaintBoundary(
+            child: FlutterMap(
             mapController: _mapController,
             options: MapOptions(
               initialCenter: const LatLng(54.5, -2.0),
               initialZoom: 6.0,
-              minZoom: 4.0,
+              minZoom: GlobeConfig.floorZoom,
               maxZoom: 18.0,
               // Nothing stopped the camera leaving the world. Panning past the
               // poles or the antimeridian put the map into grey that no amount
@@ -1636,6 +2608,7 @@ class _ExplorePageState extends State<ExplorePage>
                 ),
               ),
               onLongPress: _handleMapLongPress,
+              onMapEvent: _onMapEvent,
               onPositionChanged: (position, hasGesture) {
                 _onCameraChanged(position);
                 if (hasGesture && _sheetController.isAttached) {
@@ -1656,8 +2629,10 @@ class _ExplorePageState extends State<ExplorePage>
               // ocean, green parks, tinted roads, like the classic
               // Google-map look. No dark-mode inversion filter.
               TileLayer(
-                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                userAgentPackageName: 'com.goyonders.goyo',
+                // The Earth surface below the floor takes the same tiles
+                // the same way (earth_tiles.dart), so the two match.
+                urlTemplate: kOsmTileUrl,
+                userAgentPackageName: kMapUserAgentPackage,
                 // Disk-cache tiles as they're viewed, so anywhere already
                 // looked at still paints with no signal.
                 tileProvider: DiskCacheTileProvider(),
@@ -1667,6 +2642,9 @@ class _ExplorePageState extends State<ExplorePage>
                 // tile leaves the viewport is what lets the next pan or zoom
                 // try again.
                 evictErrorTileStrategy: EvictErrorTileStrategy.notVisible,
+                // Which tiles have landed, so the Earth surface leaves a
+                // hand-back only once the map under it is the same picture.
+                tileBuilder: _mapTiles.build,
               ),
               RichAttributionWidget(
                 alignment: AttributionAlignment.bottomLeft,
@@ -1679,34 +2657,11 @@ class _ExplorePageState extends State<ExplorePage>
                   ),
                 ],
               ),
-              MarkerLayer(
-                markers: _visiblePlaces.map((place) {
-                  final isMatch = _matchesFilters(place);
-                  final isSaved = _savedPlaceIds.contains(place.id);
-                  // Pass the stored path through untouched: the pin resolves
-                  // it to the small variant itself (see PlaceImage).
-                  final imageUrl = _cameraZoom >= _photoPinMinZoom &&
-                          place.imageUrl != null &&
-                          place.imageUrl!.isNotEmpty
-                      ? place.imageUrl
-                      : null;
-                  return Marker(
-                    point: LatLng(place.latitude, place.longitude),
-                    width: 46,
-                    height: 54,
-                    alignment: Alignment.topCenter,
-                    child: GestureDetector(
-                      onTap: () => _showPlaceSheet(place),
-                      onLongPress: () => _showPlaceSheet(place),
-                      child: _MapPin(
-                        saved: isSaved,
-                        dimmed: !isMatch,
-                        imageUrl: imageUrl,
-                        pending: place.isPending,
-                      ),
-                    ),
-                  );
-                }).toList(),
+              // Chosen again only for a new view or new clusters; within a
+              // view a pan just moves the markers it has.
+              ListenableBuilder(
+                listenable: Listenable.merge([_pinView, _clustersReady]),
+                builder: (_, _) => MarkerLayer(markers: _spotMarkers()),
               ),
               // "You are here" — drawn last so it sits above every spot pin.
               if (_myLocation != null) ...[
@@ -1737,6 +2692,44 @@ class _ExplorePageState extends State<ExplorePage>
                 ),
               ],
             ],
+          ),
+          ),
+          ),
+          ),
+
+          // 1b. The globe past the map's floor: over the map, inside the
+          // sheet's clip, under the search bar and the buttons.
+          Positioned.fill(
+            child: GlobeView(
+              controller: _globe,
+              assets: _globeAssets,
+              pins: _globeVisible ? _globePins() : const [],
+              here: _myLocation,
+              // The map's own pin and puck, drawn once into pictures. At the
+              // floor no pin shows a photo (_photoPinMinZoom), so none here.
+              pinPicture: (look) => _MapPin(
+                saved: look.saved,
+                pending: look.pending,
+                dimmed: look.dimmed,
+              ),
+              puck: _myLocation == null
+                  ? null
+                  : _MyLocationPuck(imageUrl: _profileImageUrl),
+              puckImage: _profileImageUrl.isEmpty
+                  ? null
+                  : NetworkImage(_profileImageUrl),
+              onCreditTap: () => launchUrl(
+                Uri.parse('https://www.openstreetmap.org/copyright'),
+              ),
+              onMarkerTap: (id) {
+                final place = _places.where((p) => p.id == id).firstOrNull;
+                if (place != null) _showPlaceSheet(place);
+              },
+              onClusterTap: _flyToCluster,
+              listCover: _sheetCover,
+              restTop: _mapButtonsTop(context),
+              restBottom: MediaQuery.sizeOf(context).height * _sheetRestSize,
+            ),
           ),
 
           // 2. Search bar + category chips
@@ -1807,6 +2800,10 @@ class _ExplorePageState extends State<ExplorePage>
             ),
           ),
 
+            ]),
+            ),
+          ),
+
           // 4. Draggable places sheet
           AnimatedBuilder(
             animation: _slideAnimation,
@@ -1829,6 +2826,8 @@ class _ExplorePageState extends State<ExplorePage>
               snapSizes: _snapSizesFor(restSize),
               builder:
                   (BuildContext context, ScrollController scrollController) {
+                // For a hold on the tab, which scrolls the list back up.
+                _listScroll = scrollController;
                 // In nearby mode the server already filtered to the radius and
                 // sorted by rating (distance tiebreak) — keep its order.
                 // Otherwise the closest search match leads, then rating.
@@ -1849,6 +2848,7 @@ class _ExplorePageState extends State<ExplorePage>
                   handle: false,
                   padding: EdgeInsets.zero,
                   child: RefreshIndicator(
+                    key: _pullKey,
                     color: GoYo.accent,
                     onRefresh: () => _fetchPlaces(force: true),
                     child: ListView(
@@ -2408,27 +3408,26 @@ class _ExplorePageState extends State<ExplorePage>
         ring: s.focused ? GoYo.accent : null,
         ringWidth: 2,
         // The photo is clipped inside the surface, so its shadow survives.
+        // Only there: a second clip of its own, to the same corners, doubled
+        // the list's late frames while scrolling.
         clipChild: true,
         child: Stack(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(GoYoRadius.card),
-              child: place.imageUrl != null && place.imageUrl!.isNotEmpty
-                  ? PlaceImage(
-                      path: place.imageUrl,
-                      size: ImageVariant.medium,
-                      height: kSpotCardPhotoHeight,
-                      width: double.infinity,
-                    )
-                  : Container(
-                      height: kSpotCardPhotoHeight,
-                      width: double.infinity,
-                      color: GoYo.surfaceInset,
-                      child: Icon( // ignore: soft-depth -- placeholder art in a 190px photo slot
-                          Icons.landscape_rounded,
-                          size: 44, color: GoYo.textMuted),
-                    ),
-            ),
+            place.imageUrl != null && place.imageUrl!.isNotEmpty
+                ? PlaceImage(
+                    path: place.imageUrl,
+                    size: ImageVariant.medium,
+                    height: kSpotCardPhotoHeight,
+                    width: double.infinity,
+                  )
+                : Container(
+                    height: kSpotCardPhotoHeight,
+                    width: double.infinity,
+                    color: GoYo.surfaceInset,
+                    child: Icon( // ignore: soft-depth -- placeholder art in a 190px photo slot
+                        Icons.landscape_rounded,
+                        size: 44, color: GoYo.textMuted),
+                  ),
             Positioned.fill(
               child: DecoratedBox(
                 decoration: BoxDecoration(
@@ -2690,7 +3689,7 @@ class _MapPin extends StatelessWidget {
               ),
             ],
           ),
-          clipBehavior: Clip.antiAlias,
+          // No clip: a photo head brings its own, and an icon needs none.
           child: head,
         ),
         CustomPaint(
@@ -2704,6 +3703,45 @@ class _MapPin extends StatelessWidget {
       return Opacity(opacity: 0.3, child: pin);
     }
     return pin;
+  }
+}
+
+/// How many spots a stack's pin stands for: an accent disc in a white ring,
+/// as the bubble's saved dot is, which stretches sideways into a pill rather
+/// than let a long count spill out of it.
+class _StackCount extends StatelessWidget {
+  final int count;
+
+  const _StackCount({required this.count});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+      // Enough for a pill's digits to clear its round ends; two digits still
+      // sit in the disc.
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      alignment: Alignment.center,
+      decoration: ShapeDecoration(
+        color: GoYo.accent,
+        shape: const StadiumBorder(
+          side: BorderSide(color: Colors.white, width: 1.5),
+        ),
+      ),
+      child: Text(
+        clusterLabel(count),
+        // Clamped as the bubble's count is, past which it no longer fits.
+        textScaler: clusterLabelScaler(MediaQuery.textScalerOf(context)),
+        style: GoYoType.caption.copyWith(
+          color: Colors.white,
+          fontWeight: FontWeight.w700,
+          // No leading: at the largest text size the disc stays round.
+          height: 1,
+          // Tabular, as the bubble's, so a count never shifts sideways.
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
   }
 }
 

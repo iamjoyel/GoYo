@@ -43,6 +43,7 @@ class CategoryIllustration extends StatelessWidget {
     'bed_and_food': 1.94,
     'benches': 2.01,
     'castle': 0.93,
+    'cave': 1.51,
     'church': 0.85,
     'historical_landmark': 1.18,
     'lake': 1.39,
@@ -79,6 +80,7 @@ class CategoryIllustration extends StatelessWidget {
     'museums': 'museum',
     'churches': 'church',
     'castles': 'castle',
+    'caves': 'cave',
   };
 
   /// Glyphs for categories that have no drawing. Moved here from Home's chip

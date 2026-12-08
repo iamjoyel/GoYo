@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// art, or worse, a broken-image box.
 void main() {
   test('the live category names all resolve to a drawing', () {
-    // From /api/app/categories on 2026-09-14, name and icon_name as served.
+    // From /api/app/categories on 2026-12-06, name and icon_name as served.
     const live = {
       'Beach': 'beach',
       'Waterfall': 'waterfall',
@@ -25,6 +25,9 @@ void main() {
       'Movie spots': 'movie_spots',
       'River': 'river',
       'Lake': 'lake',
+      'Bench': 'bench',
+      'Activities': 'activities',
+      'Cave': 'cave',
     };
     live.forEach((name, iconName) {
       expect(CategoryIllustration.resolve(iconName: iconName, name: name),
