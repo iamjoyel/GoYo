@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ClipboardList, Search } from 'lucide-react';
-import { api, CASE_SOLVED, CASE_PAGE_SIZE, CASE_STATUSES, errorMessage } from '../api';
+import type { CSSProperties, ReactNode } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { ClipboardList, ImageOff, Search } from 'lucide-react';
+import { api, CASE_SOLVED, CASE_PAGE_SIZE, CASE_STATUSES, errorMessage, imageUrl } from '../api';
 import type {
-  CaseListResponse, CasePriority, CaseQuery, CaseRow, CaseStatus, FeedbackAssignee,
-  ReportCategory,
+  CaseBrief, CaseDetail, CaseFileMeta, CaseListResponse, CasePriority, CaseQuery, CaseRow,
+  CaseStatus, FeedbackAssignee, ReportCategory,
 } from '../api';
+import { AuthedImage } from '../components/AuthedImage';
+import { Lightbox } from '../components/Lightbox';
 import { LoadError } from '../components/LoadError';
 import { Pagination } from '../components/Pagination';
 import { useToast } from '../components/toast-context';
@@ -15,9 +18,14 @@ import { clampPage } from '../lib/pager';
  * The Moderation Centre: the reports travellers send about each other's spot
  * photos, gathered into cases an admin works through one at a time.
  *
- * This file is the list. A case opens at `/moderation/{id}`, which `App.tsx`
- * points back at this same component -- the detail view lands in the next
- * change, so for now a row only navigates there.
+ * This file is the list, and the case that opens beside it at
+ * `/moderation/{id}` -- which `App.tsx` points back at this same component so
+ * that opening a case never unmounts the queue it was opened from.
+ *
+ * The case view here is the overview an admin reads: the reported photo, the
+ * spot, the two travellers' records and the evidence that came with the
+ * report. The conversations, the notes and timeline, and every control that
+ * changes a case land in later changes.
  *
  * The filters mirror `admin_cases` in main.py exactly, because every one of
  * them is validated server-side and a value the route does not know is a 400,
@@ -87,11 +95,71 @@ const priorityBadge = (priority: CasePriority) =>
     : priority === 'High' ? 'badge badge-warning'
       : 'badge badge-neutral';
 
+/**
+ * What the reported photo's state means, said in the panel's own words.
+ *
+ * Takes a `string` rather than `CasePhoto['state']` on purpose. The server
+ * collapses `moderation_status` through a mapping whose default passes an
+ * unrecognised value straight through, so those three members describe
+ * today's column and are not a promise about tomorrow's -- and typing the
+ * parameter as the union would make the `default` branch unreachable, which
+ * is precisely the branch that has to exist. A value nobody mapped reads as
+ * one; a blank badge beside a photo somebody is about to decide on would be
+ * the worst possible way to say it.
+ */
+const photoState = (state: string) => {
+  switch (state) {
+    case 'visible': return { label: 'Visible in the app', badge: 'badge badge-success' };
+    case 'held': return { label: 'Held — not in the app', badge: 'badge badge-warning' };
+    case 'hidden': return { label: 'Hidden', badge: 'badge badge-danger' };
+    default: return { label: `Unknown state (${state})`, badge: 'badge badge-neutral' };
+  }
+};
+
+/** The muted voice the other pages use for a line about the thing above it. */
+const QUIET: CSSProperties = { fontSize: 12, color: 'var(--muted)' };
+
+/** AuthedImage's own tile, so a file whose bytes are gone leaves the grid
+ *  even rather than a hole where a thumbnail would have been. */
+const GONE_TILE: CSSProperties = {
+  width: 140, height: 140, display: 'flex', flexDirection: 'column',
+  alignItems: 'center', justifyContent: 'center', gap: 6, padding: 10,
+  textAlign: 'center', borderRadius: 'var(--radius-sm)', background: 'var(--surface-3)',
+  border: '1px solid var(--border)', fontSize: '0.76rem', lineHeight: 1.3,
+  color: 'var(--faint)',
+};
+
+/* Stripped back to the picture, as on AuthedImage: the button is here so a
+   keyboard can open the viewer, not to frame the image a second time. */
+const PICTURE_BUTTON: CSSProperties = {
+  padding: 0, border: 'none', background: 'none', cursor: 'pointer',
+  display: 'block', lineHeight: 0, marginTop: 6,
+};
+
+const THUMB: CSSProperties = {
+  width: 180, maxWidth: '100%', borderRadius: 'var(--radius-sm)', display: 'block',
+};
+
 const SOLVED: readonly CaseStatus[] = CASE_SOLVED;
+
+/**
+ * A loaded case, kept beside the id it was loaded for.
+ *
+ * There is no `loading` member: wanting a case with no result for it yet IS
+ * loading, and a phase only an effect could set would be a setState in an
+ * effect body and one more thing able to disagree with the address bar.
+ * Comparing the two in render also keeps the previous case off the screen
+ * while the next one is in flight -- the pairing of one case's header with
+ * another's panels is unreachable rather than raced away.
+ */
+type Opened =
+  | { id: number; phase: 'loaded'; detail: CaseDetail }
+  | { id: number; phase: 'failed'; message: string };
 
 export function Moderation() {
   const toast = useToast();
   const navigate = useNavigate();
+  const { id: routeId } = useParams();
   const [filters, setFilters] = useState<Filters>(EMPTY);
   const [page, setPage] = useState(1);
   /** What is in the search box, before the pause that turns it into a filter. */
@@ -105,6 +173,24 @@ export function Moderation() {
   const [loading, setLoading] = useState(false);
   /** Only the newest request may write: see `load`. */
   const requestSeq = useRef(0);
+  const [opened, setOpened] = useState<Opened | null>(null);
+  /**
+   * The detail column's own guard, deliberately not the list's.
+   *
+   * The two races are unrelated -- a filter change and a case being opened
+   * are different requests on different endpoints -- and one counter shared
+   * between them would let a list answer invalidate a case fetch that was
+   * still the current one, and the other way round.
+   */
+  const detailSeq = useRef(0);
+
+  // `/moderation/abc`, `/moderation/0` and `/moderation/1.5` are addresses no
+  // case can have. Resolved here rather than sent: `Number('abc')` is NaN, and
+  // a NaN in the path is a 422 from the route -- and, worse, a NaN never
+  // compares equal to itself, so a result keyed by it could never be matched
+  // to the address that asked for it and the column would spin for good.
+  const asked = routeId === undefined ? null : Number(routeId);
+  const caseId = asked !== null && Number.isInteger(asked) && asked > 0 ? asked : null;
 
   const query = useMemo<CaseQuery>(() => {
     // Built key by key rather than spread-and-blank, so a filter that is off
@@ -161,6 +247,33 @@ export function Moderation() {
 
   useEffect(() => { load(); }, [load]);
 
+  /**
+   * One case, which only the newest request is allowed to finish.
+   *
+   * An admin clicking down a queue leaves two detail requests in flight, and
+   * if the first answers last the column fills with the case they have
+   * already moved past. The `id` on the result is not enough by itself:
+   * opening case 7, then 8, then 7 again leaves two requests for the SAME
+   * case outstanding, and only the counter can tell the stale answer from
+   * the fresh one.
+   */
+  const loadDetail = useCallback((which: number) => {
+    const seq = ++detailSeq.current;
+    return api.caseDetail(which)
+      .then(found => {
+        if (seq !== detailSeq.current) return;
+        setOpened({ id: which, phase: 'loaded', detail: found });
+      })
+      .catch(err => {
+        if (seq !== detailSeq.current) return;
+        // Remembered rather than only toasted, as the list's failure is: a
+        // column left empty behind a faded toast says the case is empty.
+        setOpened({ id: which, phase: 'failed', message: errorMessage(err, 'Could not load this case') });
+      });
+  }, []);
+
+  useEffect(() => { if (caseId !== null) loadDetail(caseId); }, [caseId, loadDetail]);
+
   // The filter pickers, loaded once. Neither is remembered or toasted on
   // failure, as on Support: an empty picker offers nothing to filter by, which
   // is no claim about the cases either way.
@@ -216,7 +329,11 @@ export function Moderation() {
     ? CASE_STATUSES.reduce((n, s) => (SOLVED.includes(s) ? n : n + counts[s]), 0)
     : 0;
 
-  const open = (id: number) => navigate(`/moderation/${id}`);
+  // `which`, not `id`: `id` is the open case's address in this scope.
+  const open = (which: number) => navigate(`/moderation/${which}`);
+
+  /** A result, and only for the case the address names. */
+  const shown = opened?.id === caseId ? opened : null;
 
   return (
     <div>
@@ -227,94 +344,125 @@ export function Moderation() {
         </div>
       </div>
 
-      <div className="panel">
-        <div className="panel-head" style={{ justifyContent: 'flex-start' }}>
-          <div className="seg" role="group" aria-label="Filter by status">
-            <button className={filters.status === 'all' ? 'active' : ''}
-                    onClick={() => filterBy({ status: 'all' })}>
-              All ({allCount})
-            </button>
-            {/* "Open" is the route's own pseudo-status: every case that is not
-                Resolved, Rejected or Closed, in one filter. */}
-            <button className={filters.status === 'open' ? 'active' : ''}
-                    onClick={() => filterBy({ status: 'open' })}>
-              Open ({openCount})
-            </button>
-            {CASE_STATUSES.map(s => (
-              <button key={s} className={filters.status === s ? 'active' : ''}
-                      onClick={() => filterBy({ status: s })}>
-                {s} ({counts?.[s] ?? 0})
+      {/* The case opens *beside* the queue, never instead of it: an admin
+          works down a filtered list, and a detail view that replaced it would
+          make every case a round trip back through the filters. That is why
+          `App.tsx` points both routes at this one component.
+
+          The grid only appears once a case is open. Support's list is a 260px
+          column of summaries and lives in this grid permanently; this one is
+          an eight-column table, so with nothing selected it keeps the whole
+          width rather than being squeezed to make room for a panel whose only
+          content would be "pick a case". */}
+      <div className={routeId === undefined ? undefined : 'list-detail-cols'}>
+        <div className="panel">
+          <div className="panel-head" style={{ justifyContent: 'flex-start' }}>
+            <div className="seg" role="group" aria-label="Filter by status">
+              <button className={filters.status === 'all' ? 'active' : ''}
+                      onClick={() => filterBy({ status: 'all' })}>
+                All ({allCount})
               </button>
-            ))}
+              {/* "Open" is the route's own pseudo-status: every case that is not
+                  Resolved, Rejected or Closed, in one filter. */}
+              <button className={filters.status === 'open' ? 'active' : ''}
+                      onClick={() => filterBy({ status: 'open' })}>
+                Open ({openCount})
+              </button>
+              {CASE_STATUSES.map(s => (
+                <button key={s} className={filters.status === s ? 'active' : ''}
+                        onClick={() => filterBy({ status: s })}>
+                  {s} ({counts?.[s] ?? 0})
+                </button>
+              ))}
+            </div>
           </div>
+
+          <div className="panel-head" style={{ justifyContent: 'flex-start' }}>
+            <div className="seg" role="group" aria-label="Quick filters">
+              <button className={filters.high ? 'active' : ''} aria-pressed={filters.high}
+                      onClick={() => filterBy({ high: !filters.high })}>
+                High priority
+              </button>
+              <button className={filters.unassigned ? 'active' : ''} aria-pressed={filters.unassigned}
+                      onClick={toggleUnassigned}>
+                Unassigned
+              </button>
+              <button className={filters.mine ? 'active' : ''} aria-pressed={filters.mine}
+                      onClick={toggleMine}>
+                Mine
+              </button>
+            </div>
+            <div className="input-icon-wrap" style={{ flex: '1 1 200px', minWidth: 170, maxWidth: 300 }}>
+              <Search size={15} />
+              <input className="input" value={typed} onChange={e => setTyped(e.target.value)}
+                     aria-label="Search cases"
+                     placeholder="GY-ABC123, #12, account id, or a name…" />
+            </div>
+            {/* The option's value is the category key, which is what reports
+                store and what the route matches; the label is only ever shown. */}
+            <select className="input" style={{ width: 190 }} aria-label="Filter by category"
+                    value={filters.category} onChange={e => filterBy({ category: e.target.value })}>
+              <option value="">Any category</option>
+              {categories.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
+            </select>
+            <select className="input" style={{ width: 180 }} aria-label="Filter by assignee"
+                    value={filters.assignee} onChange={e => chooseAssignee(e.target.value)}>
+              <option value="">Any assignee</option>
+              {assignees.map(a => (
+                <option key={a.email} value={a.email}>{a.user_name} ({a.email})</option>
+              ))}
+            </select>
+            <input className="input" style={{ width: 150 }} type="date" aria-label="Cases from"
+                   value={filters.dateFrom} onChange={e => filterBy({ dateFrom: e.target.value })} />
+            <input className="input" style={{ width: 150 }} type="date" aria-label="Cases to"
+                   value={filters.dateTo} onChange={e => filterBy({ dateTo: e.target.value })} />
+          </div>
+
+          {error ? <LoadError message={error} onRetry={load} />
+            : !list ? <div className="spinner" />
+            : list.cases.length === 0 ? (
+              <div className="empty-state">
+                <ClipboardList size={32} />
+                <p>No cases match these filters.</p>
+              </div>
+            ) : (<>
+              <div className="table-wrap panel-scroll"
+                   style={loading ? { opacity: 0.5 } : undefined} aria-busy={loading}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Case</th><th>Spot</th><th>Category</th><th>Status</th>
+                      <th>Priority</th><th>Assignee</th><th>Updated</th><th>Activity</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.cases.map(c => <Row key={c.id} row={c} onOpen={open} />)}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination page={page} pageSize={CASE_PAGE_SIZE} total={list.total}
+                          noun="case" onPage={turnPage} />
+            </>)}
         </div>
 
-        <div className="panel-head" style={{ justifyContent: 'flex-start' }}>
-          <div className="seg" role="group" aria-label="Quick filters">
-            <button className={filters.high ? 'active' : ''} aria-pressed={filters.high}
-                    onClick={() => filterBy({ high: !filters.high })}>
-              High priority
-            </button>
-            <button className={filters.unassigned ? 'active' : ''} aria-pressed={filters.unassigned}
-                    onClick={toggleUnassigned}>
-              Unassigned
-            </button>
-            <button className={filters.mine ? 'active' : ''} aria-pressed={filters.mine}
-                    onClick={toggleMine}>
-              Mine
-            </button>
-          </div>
-          <div className="input-icon-wrap" style={{ flex: '1 1 200px', minWidth: 170, maxWidth: 300 }}>
-            <Search size={15} />
-            <input className="input" value={typed} onChange={e => setTyped(e.target.value)}
-                   aria-label="Search cases"
-                   placeholder="GY-ABC123, #12, account id, or a name…" />
-          </div>
-          {/* The option's value is the category key, which is what reports
-              store and what the route matches; the label is only ever shown. */}
-          <select className="input" style={{ width: 190 }} aria-label="Filter by category"
-                  value={filters.category} onChange={e => filterBy({ category: e.target.value })}>
-            <option value="">Any category</option>
-            {categories.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
-          </select>
-          <select className="input" style={{ width: 180 }} aria-label="Filter by assignee"
-                  value={filters.assignee} onChange={e => chooseAssignee(e.target.value)}>
-            <option value="">Any assignee</option>
-            {assignees.map(a => (
-              <option key={a.email} value={a.email}>{a.user_name} ({a.email})</option>
-            ))}
-          </select>
-          <input className="input" style={{ width: 150 }} type="date" aria-label="Cases from"
-                 value={filters.dateFrom} onChange={e => filterBy({ dateFrom: e.target.value })} />
-          <input className="input" style={{ width: 150 }} type="date" aria-label="Cases to"
-                 value={filters.dateTo} onChange={e => filterBy({ dateTo: e.target.value })} />
-        </div>
-
-        {error ? <LoadError message={error} onRetry={load} />
-          : !list ? <div className="spinner" />
-          : list.cases.length === 0 ? (
-            <div className="empty-state">
-              <ClipboardList size={32} />
-              <p>No cases match these filters.</p>
-            </div>
-          ) : (<>
-            <div className="table-wrap panel-scroll"
-                 style={loading ? { opacity: 0.5 } : undefined} aria-busy={loading}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Case</th><th>Spot</th><th>Category</th><th>Status</th>
-                    <th>Priority</th><th>Assignee</th><th>Updated</th><th>Activity</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {list.cases.map(c => <Row key={c.id} row={c} onOpen={open} />)}
-                </tbody>
-              </table>
-            </div>
-            <Pagination page={page} pageSize={CASE_PAGE_SIZE} total={list.total}
-                        noun="case" onPage={turnPage} />
-          </>)}
+        {routeId !== undefined && (
+          <section className="panel" aria-label="Open case">
+            {caseId === null ? (
+              <div className="empty-state">
+                <p>"{routeId}" is not a case number.</p>
+              </div>
+            ) : !shown ? (
+              <div className="spinner" />
+            ) : shown.phase === 'failed' ? (
+              /* Cleared first, so the retry shows the spinner rather than
+                 leaving the failure on screen until the answer lands. */
+              <LoadError message={shown.message}
+                         onRetry={() => { setOpened(null); loadDetail(caseId); }} />
+            ) : (
+              <CaseView detail={shown.detail} onOpen={open} />
+            )}
+          </section>
+        )}
       </div>
     </div>
   );
@@ -367,5 +515,295 @@ function Row({ row, onOpen }: { row: CaseRow; onOpen: (id: number) => void }) {
         </div>
       </td>
     </tr>
+  );
+}
+
+/** What the viewer is holding open, if anything. */
+type Viewing =
+  | { kind: 'photo'; src: string; alt: string }
+  | { kind: 'evidence'; file: CaseFileMeta };
+
+/**
+ * One case, read-only: the reported photo, where it was taken, the two
+ * travellers' records and what the reporter sent with the report.
+ *
+ * Nobody's address appears anywhere, and none is in the response to render.
+ * A case names the people in it by username and account id -- `CaseAction` is
+ * an `Omit<ModerationAction, 'subject_email'>` so that reaching for one is a
+ * build error rather than a blank column -- because an admin reading a photo
+ * report has no business learning either traveller's address. The assignee's
+ * address is an admin's own and is labelled as such.
+ */
+function CaseView({ detail, onOpen }: { detail: CaseDetail; onOpen: (which: number) => void }) {
+  const [viewing, setViewing] = useState<Viewing | null>(null);
+  const { case: record, photo, place, reporter, owner, evidence, duplicates, related } = detail;
+
+  // A public URL, so a plain <img> is the right thing -- and `imageUrl` is
+  // what makes it safe: an absolute URL pointing anywhere but one of our own
+  // origins comes back undefined rather than making the admin's browser fetch
+  // from a stranger (audit 2026-11-07, A10). AuthedImage is for the evidence
+  // below, whose bytes sit behind this admin's own credentials.
+  const photoSrc = photo ? imageUrl(photo.image_url) : undefined;
+  const photoAlt = `Reported photo at ${place ? place.name : 'a spot that is gone'}`;
+  // Read once: narrowing `record.duplicate_of` does not survive into the
+  // click handler below, and a `!` there would be a lie waiting to happen.
+  const duplicateOf = record.duplicate_of;
+
+  return (
+    <>
+      <div className="panel-head">
+        <div style={{ minWidth: 0 }}>
+          <h2>{record.case_ref ?? record.label}</h2>
+          <span style={QUIET}>{record.category_label}</span>
+        </div>
+        {/* The raw status, for the reason the table gives: `status_label` is
+            what the traveller is told and is lossy on purpose. */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span className={statusBadge(record.status)}>{record.status}</span>
+          <span className={priorityBadge(record.priority)}>{record.priority}</span>
+        </div>
+      </div>
+
+      <div className="panel-body">
+        <div style={{ ...QUIET, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+          <span title={record.created_at}>Opened {timeAgo(record.created_at)}</span>
+          <span title={record.updated_at}>Last change {timeAgo(record.updated_at)}</span>
+          {/* An ADMIN's address, and said so. It is the only address a case
+              carries; the picker that changes it lands with the other
+              controls. */}
+          <span>
+            {record.assignee_email ? `Assigned to ${record.assignee_email}` : 'Unassigned'}
+          </span>
+        </div>
+
+        {duplicateOf && (
+          <p style={QUIET}>
+            This case is a duplicate of{' '}
+            <button type="button" className="link-btn" onClick={() => onOpen(duplicateOf.id)}>
+              {duplicateOf.label}
+            </button>.
+          </p>
+        )}
+
+        <div className="pair-cols" style={{ marginTop: 14 }}>
+          <div>
+            <div className="metric-label">Reported photo</div>
+            {!photo ? (
+              /* The `visit_photos` row is gone -- removed by an earlier case,
+                 or with the spot. Said in words: an <img> with no src would
+                 leave a broken frame where the thing being judged should be,
+                 and an admin would read that as a panel at fault. */
+              <p style={QUIET}>
+                <ImageOff size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
+                This photo has been deleted, so there is nothing left to look at.
+              </p>
+            ) : !photoSrc ? (
+              /* `imageUrl` refused the stored path: not one of our origins. */
+              <p style={QUIET}>This photo is not stored anywhere this panel may load it from.</p>
+            ) : (
+              <button
+                type="button"
+                style={PICTURE_BUTTON}
+                onClick={() => setViewing({ kind: 'photo', src: photoSrc, alt: photoAlt })}
+              >
+                <img src={photoSrc} alt={photoAlt} style={THUMB} />
+              </button>
+            )}
+            {photo && (
+              <div style={{ marginTop: 8 }}>
+                <span className={photoState(photo.state).badge}>
+                  {photoState(photo.state).label}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div>
+            <div className="metric-label">Spot</div>
+            <p style={{ margin: '2px 0 12px' }}>
+              {place
+                ? `${place.name} · ${place.status}`
+                : 'The spot this photo was taken at is gone.'}
+            </p>
+            <div className="metric-label">What the reporter wrote</div>
+            <p style={{ margin: '2px 0 0', whiteSpace: 'pre-wrap' }}>
+              {record.description?.trim()
+                ? record.description
+                /* An app build that sent the category alone, not an empty
+                   complaint: the distinction decides whether an admin goes
+                   looking for words that were never written. */
+                : 'They filed the category and nothing else.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="pair-cols" style={{ marginTop: 16 }}>
+          {reporter ? (
+            /* Reports filed against reports upheld: a reporter with ten
+               filed and none upheld is a different proposition from one on
+               their first, and that is the whole reason this panel exists. */
+            <Party
+              title="Reporter" name={reporter.name} id={reporter.id} status={reporter.status}
+              figures={[['Reports filed', reporter.reports_made],
+                        ['Upheld', reporter.reports_upheld]]}
+            />
+          ) : (
+            <Gone title="Reporter" />
+          )}
+          {owner ? (
+            <Party
+              title="Photo's owner" name={owner.name} id={owner.id} status={owner.status}
+              figures={[['Photos', owner.photos], ['Other cases', owner.past_cases]]}
+            >
+              {owner.actions.length > 0 && (
+                <div style={{ marginTop: 8 }}>
+                  <div className="metric-label">Still in force</div>
+                  {owner.actions.map(action => (
+                    <div key={action.id} style={QUIET} title={action.created_at}>
+                      {action.kind} · {timeAgo(action.created_at)}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Party>
+          ) : (
+            <Gone title="Photo's owner" />
+          )}
+        </div>
+
+        <div style={{ marginTop: 16 }}>
+          <div className="metric-label">Evidence the reporter sent</div>
+          {evidence.length === 0 ? (
+            <p style={{ ...QUIET, marginTop: 4 }}>They sent no files.</p>
+          ) : (
+            /* Offers, not pictures, and never `eager`. Asking for a
+               traveller's file writes an `evidence_viewed` line onto this
+               case's timeline -- per admin, per file, per hour -- so a grid
+               that fetched on render would stamp a line for every file the
+               instant the case was opened, before anybody had looked at
+               anything, and "this admin viewed this evidence" would stop
+               meaning anything at all. AuthedImage enforces it; this only has
+               to leave it alone. */
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 6 }}>
+              {evidence.map(item => (item.deleted ? (
+                /* The row outlives the bytes so the timeline can still say a
+                   file was here. Asking for them is a 410, so there is
+                   nothing to offer -- a tile whose only possible answer is a
+                   failure is worse than saying what happened. */
+                <div key={item.ref} style={GONE_TILE}>
+                  <ImageOff size={18} />
+                  <span>Deleted a week after the case was solved</span>
+                </div>
+              ) : (
+                <AuthedImage
+                  key={item.ref}
+                  ref_={item.ref}
+                  alt={`Evidence file ${item.ref}`}
+                  sensitive={record.sensitive}
+                  onClick={() => setViewing({ kind: 'evidence', file: item })}
+                />
+              )))}
+            </div>
+          )}
+        </div>
+
+        {duplicates.length > 0 && (
+          <Briefs title="Closed as duplicates of this" items={duplicates} onOpen={onOpen} />
+        )}
+        {related.length > 0 && (
+          /* Other cases on the same photo that nobody has linked either way:
+             the one list here that is a question for the admin rather than a
+             record of an answer. */
+          <Briefs title="Other cases on this photo" items={related} onOpen={onOpen} />
+        )}
+      </div>
+
+      <Lightbox
+        isOpen={viewing !== null}
+        onClose={() => setViewing(null)}
+        title={viewing?.kind === 'evidence'
+          ? `Evidence on ${record.label}`
+          : `Reported photo on ${record.label}`}
+        caption={viewing?.kind === 'evidence' ? viewing.file.ref : place?.name}
+      >
+        {viewing?.kind === 'photo' ? (
+          <img src={viewing.src} alt={viewing.alt} />
+        ) : viewing?.kind === 'evidence' ? (
+          /* `eager` here, which the grid above must never be: this opens only
+             from a tile the admin has already activated, so the timeline line
+             is written and the server's per-hour dedup means re-reading the
+             bytes adds nothing to it. The alternative is lifting the blob out
+             of AuthedImage, and then two components own the lifecycle of one
+             object URL. */
+          <AuthedImage
+            ref_={viewing.file.ref}
+            alt={`Evidence file ${viewing.file.ref}`}
+            eager
+            sensitive={record.sensitive}
+          />
+        ) : null}
+      </Lightbox>
+    </>
+  );
+}
+
+/** One traveller as a case knows them: a username, an account id, and the
+ *  two figures worth weighing them by. Never an address. */
+function Party({ title, name, id, status, figures, children }: {
+  title: string;
+  name: string | null;
+  id: number;
+  status: string;
+  figures: [string, number][];
+  children?: ReactNode;
+}) {
+  return (
+    <div>
+      <div className="metric-label">{title}</div>
+      {/* An account named by an address has no username; the id is the only
+          other name it has here, and the id is what every other admin screen
+          will find it by. */}
+      <p style={{ margin: '2px 0 0' }}>{name ?? `Account ${id}`}</p>
+      <span style={QUIET}>Account {id} · {status}</span>
+      <div style={{ display: 'flex', gap: 18, marginTop: 8 }}>
+        {figures.map(([label, figure]) => (
+          <div key={label}>
+            <div className="metric-label">{label}</div>
+            <div>{figure}</div>
+          </div>
+        ))}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** The account is gone. Said plainly, because a panel of blanks and zeroes
+ *  would read as a traveller with no history rather than no traveller. */
+function Gone({ title }: { title: string }) {
+  return (
+    <div>
+      <div className="metric-label">{title}</div>
+      <p style={{ ...QUIET, margin: '2px 0 0' }}>That account no longer exists.</p>
+    </div>
+  );
+}
+
+/** A short list of other cases, each one a way into it. */
+function Briefs({ title, items, onOpen }: {
+  title: string; items: CaseBrief[]; onOpen: (which: number) => void;
+}) {
+  return (
+    <div style={{ marginTop: 16 }}>
+      <div className="metric-label">{title}</div>
+      {items.map(brief => (
+        <div key={brief.id} style={{ marginTop: 4 }}>
+          <button type="button" className="link-btn" onClick={() => onOpen(brief.id)}>
+            {brief.label}
+          </button>
+          <span style={QUIET}> · {brief.status} · {timeAgo(brief.created_at)}</span>
+        </div>
+      ))}
+    </div>
   );
 }
