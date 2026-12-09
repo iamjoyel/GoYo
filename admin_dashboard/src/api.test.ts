@@ -277,6 +277,58 @@ describe('trailhead endpoints', () => {
   });
 });
 
+/**
+ * The two case-file calls that are not one-liners.
+ *
+ * Everything else on the Moderation Centre's surface is a path, a verb and a
+ * body the page tests already cover through a stubbed `api`. These two are
+ * not: one has to build multipart with the field name the server's
+ * `UploadFile = File(...)` parameter is called, and the other has to ask for
+ * a Blob. A stubbed `api` would agree with either mistake.
+ */
+describe('case files', () => {
+  const ADMIN = `${API_ORIGIN}/api/admin`;
+  const last = () => sent[sent.length - 1];
+
+  it('uploads as multipart under the field name the server reads', async () => {
+    respond = async config => ({
+      ...reply(config, 200),
+      data: { file_token: 'cf_abc', width: 1200, height: 900, bytes: 40_000 },
+    });
+    const file = new File(['bytes'], 'evidence.png', { type: 'image/png' });
+
+    expect(await api.uploadSupportFile(file))
+      .toEqual({ file_token: 'cf_abc', width: 1200, height: 900, bytes: 40_000 });
+    expect(last().method).toBe('post');
+    expect(last().url).toBe(`${ADMIN}/support/files`);
+    // FormData, not JSON: a serialised object would reach FastAPI as a body
+    // it cannot read as a file at all, and the field has to be "file".
+    const body = last().data;
+    expect(body).toBeInstanceOf(FormData);
+    expect((body as FormData).get('file')).toBe(file);
+  });
+
+  it('asks for the bytes as a Blob, by ref', async () => {
+    const blob = new Blob(['bytes'], { type: 'image/png' });
+    respond = async config => ({ ...reply(config, 200), data: blob });
+
+    expect(await api.supportFileBlob('cf_abc')).toBe(blob);
+    expect(last().method).toBe('get');
+    expect(last().url).toBe(`${ADMIN}/support/files/cf_abc`);
+    // The bytes are private, no-store and behind case.view, so they are
+    // fetched with the session's Bearer header and handed to the page as a
+    // Blob -- there is no URL an <img> could load.
+    expect(last().responseType).toBe('blob');
+  });
+
+  it('encodes a ref so it stays one path segment', async () => {
+    const blob = new Blob(['bytes']);
+    respond = async config => ({ ...reply(config, 200), data: blob });
+    await api.supportFileBlob('cf/../a b');
+    expect(last().url).toBe(`${ADMIN}/support/files/cf%2F..%2Fa%20b`);
+  });
+});
+
 describe('a server from before pages', () => {
   it('still fills the users and coins pages', async () => {
     const page = { page: 1, page_size: 8, q: '' };

@@ -379,6 +379,528 @@ export interface IssueActionBody {
   report_ids?: number[];
 }
 
+// ── Cases: the Moderation Centre ─────────────────────────────────────────────
+// A case is a photo report an admin works (main.py, "Admin: the Moderation
+// Centre"). The split above still holds -- a report is an allegation, only a
+// ModerationAction restricts anyone -- and a case is the record of handling
+// one. Every route behind these types is an admin's: they carry account ids
+// and usernames, and never a traveller's address.
+//
+// Nothing here happens by itself. A field changes because an admin changed
+// it, every change is a line on the case's timeline, and anything a traveller
+// is told is a support message an admin sent.
+
+export const CASE_STATUSES = ['New', 'Under Review', 'Awaiting More Information',
+  'Action Required', 'Resolved', 'Rejected', 'Closed'] as const;
+export type CaseStatus = (typeof CASE_STATUSES)[number];
+/**
+ * The three statuses that end a case.
+ *
+ * A row's own `solved` is the server's answer to the same question, computed
+ * through the same list, so a row never needs checking against this one; it
+ * is here for the filters, which have to offer the open statuses apart from
+ * the closed ones.
+ */
+export const CASE_SOLVED = ['Resolved', 'Rejected', 'Closed'] as const satisfies readonly CaseStatus[];
+export const CASE_PRIORITIES = ['Low', 'Normal', 'High', 'Urgent'] as const;
+export type CasePriority = (typeof CASE_PRIORITIES)[number];
+/** Who a case's two conversations belong to. They never see each other's. */
+export type CaseParty = 'reporter' | 'owner';
+/** Fixed server-side: the list route takes a page number and no page size. */
+export const CASE_PAGE_SIZE = 25;
+
+/**
+ * What a photo action leaves the photo in, mirroring the server's own mapping
+ * rather than a list of action names, so a button can say what it will do
+ * before it is pressed. `remove` is the odd one: it deletes the photo for
+ * good, so "removed" is a value no row ever comes back holding.
+ */
+export const CASE_PHOTO_ACTIONS = {
+  keep: 'approved', hide: 'hidden', restore: 'approved', remove: 'removed',
+} as const;
+export type CasePhotoAction = keyof typeof CASE_PHOTO_ACTIONS;
+
+/**
+ * The four actions a case can take against the photo's owner.
+ *
+ * A subset of ActionKind, and checked as one: an action issued from a case is
+ * an ordinary ModerationAction and shows up on the Safety page beside the
+ * ones issued there. Nothing weaker than a warning belongs here, and nothing
+ * about Nearby does -- a photo case is no evidence about someone's conduct on
+ * a mesh.
+ */
+export const CASE_ACCOUNT_KINDS = ['warning', 'photos_restricted', 'connect_restricted',
+  'suspended'] as const satisfies readonly ActionKind[];
+export type CaseAccountKind = (typeof CASE_ACCOUNT_KINDS)[number];
+
+/**
+ * A moderation action as a case shows it: everything but the address.
+ *
+ * `subject_email` is popped from the response on purpose (main.py's
+ * `_case_action_item`). A case names the people in it by account id and
+ * username, because an admin reading a photo report has no business learning
+ * either traveller's address -- and the Safety page, where an address is the
+ * subject of the work, still carries it. Expressed as an Omit so a page that
+ * reaches for the field is a build error rather than a blank column: the
+ * privacy rule then lives in the type system and not only in this comment.
+ */
+export type CaseAction = Omit<ModerationAction, 'subject_email'>;
+
+/**
+ * One row of the case list.
+ *
+ * `label` is what the timeline, the audit log and every message about this
+ * case call it, so a row and its history read alike. `evidence` and `unread`
+ * are counts the list joins in, not the files or messages themselves: those
+ * arrive with `caseDetail()` for the case actually opened.
+ *
+ * `status` is the admin's word for where the case stands, straight off
+ * CASE_STATUSES. The list deliberately does not carry the traveller's
+ * wording -- see `CaseRecord.status_label`.
+ */
+export interface CaseRow {
+  id: number;
+  /** GY-XXXXXX, or null on a report filed before cases had references. */
+  case_ref: string | null;
+  /** The reference, or `#<id>` when there is none. */
+  label: string;
+  /** The category key the report was filed under; a key is never renamed. */
+  reason: string;
+  /** That category's label as admins have it now, or the key if it is gone. */
+  category_label: string;
+  status: CaseStatus;
+  solved: boolean;
+  priority: CasePriority;
+  /** An admin's address -- who is handling this -- or null while nobody is. */
+  assignee_email: string | null;
+  created_at: string;
+  updated_at: string;
+  /** Copied onto the report when it was filed, so it outlives the spot. */
+  place_name: string | null;
+  /** The reported photo; null once it was removed, or if the report predates
+   *  the photo going. The report itself is a record and survives either. */
+  image_url: string | null;
+  reporter_id: number;
+  /** Their username, or null for an account named by an address: older
+   *  accounts were, and no admin surface shows a traveller's address. */
+  reporter_name: string | null;
+  /** Whose photo it was, through the same COALESCE the filters use: the
+   *  admin-only column, falling back to the photo's uploader. */
+  owner_id: number | null;
+  owner_name: string | null;
+  /** Files the reporter sent with the report, nothing an admin attached. */
+  evidence: number;
+  /** Messages from either traveller that no admin has opened yet. */
+  unread: number;
+}
+
+export interface CaseListResponse {
+  cases: CaseRow[];
+  /** Cases matching the filters, not rows in `cases` -- that is one page. */
+  total: number;
+  page: number;
+  page_size: number;
+  /** Cases per status across the whole table, not this page, so the status
+   *  buttons keep their numbers while an admin pages through a filter. Every
+   *  status is present, zero included. */
+  counts: Record<CaseStatus, number>;
+}
+
+/** Every filter the case list understands; all of them optional. */
+export interface CaseQuery {
+  /** One of CASE_STATUSES, or "open" for every case that is not solved. */
+  status?: CaseStatus | 'open';
+  priority?: CasePriority;
+  /** A category key, never its label. */
+  category?: string;
+  /** An admin's address. */
+  assignee?: string;
+  /** Left `undefined` rather than `false` when off: `false` serialises to
+   *  "false", which the server does read as off, but sending a filter to say
+   *  it is not filtering is noise in the URL and in the logs. */
+  unassigned?: boolean;
+  /** Assigned to whoever is signed in -- resolved server-side from the token,
+   *  so the panel never has to put an address in the query string. */
+  mine?: boolean;
+  /** YYYY-MM-DD, inclusive at both ends; anything else is a 400. */
+  date_from?: string;
+  date_to?: string;
+  /** A case reference, `#<id>`, an account id, or words in the spot's name or
+   *  either traveller's username. */
+  q?: string;
+  /** No page size: the server's CASE_PAGE_SIZE is the only page there is. */
+  page?: number;
+}
+
+/**
+ * The case itself, as the detail response carries it.
+ *
+ * Everything the list row has, plus the reporter's own words, how it ended,
+ * and what it is a duplicate of.
+ */
+export interface CaseRecord {
+  id: number;
+  case_ref: string | null;
+  label: string;
+  reason: string;
+  category_label: string;
+  /** What the reporter wrote; null on a report from an app build that sent
+   *  the reason alone. */
+  description: string | null;
+  status: CaseStatus;
+  /**
+   * The traveller's wording for the same status, and theirs alone.
+   *
+   * It is lossy by design: "Action Required" and "Under Review" both read as
+   * "Under review" (an admin having to act is, to the reporter, still being
+   * looked at), and "Rejected" reads as "Reviewed - no action taken". The
+   * Centre shows `status`. Nothing admin-facing may show this instead, or two
+   * genuinely different queues would render as one.
+   */
+  status_label: string;
+  solved: boolean;
+  priority: CasePriority;
+  assignee_email: string | null;
+  created_at: string;
+  updated_at: string;
+  solved_at: string | null;
+  /** What became of the photo: "kept", "removed" or "replaced", once that was
+   *  decided. Null while it is still open. */
+  outcome: string | null;
+  place_name: string | null;
+  /** The reasons whose evidence the panel blurs until an admin clicks it.
+   *  An admin should choose to look at a photo reported as explicit. */
+  sensitive: boolean;
+  duplicate_of: CaseBrief | null;
+}
+
+/** The reported photo. Null on the case once the photo is gone. */
+export interface CasePhoto {
+  id: number;
+  image_url: string | null;
+  /**
+   * The raw `visit_photos` column: null, "approved", "pending" or "hidden".
+   * It is what the safety check and the photo actions write, and it is the
+   * wrong thing to render -- "pending" means two different stories (the
+   * model was unsure, or reports are holding it) and null means nothing at
+   * all was ever recorded.
+   */
+  moderation_status: string | null;
+  /** The column collapsed to what the panel actually shows. An unrecognised
+   *  column value passes straight through, so render a fallback rather than
+   *  assume these three are all a future server can send. */
+  state: 'visible' | 'held' | 'hidden';
+  created_at: string;
+}
+
+/** The spot the photo was taken at, if it still exists. */
+export interface CasePlace {
+  id: number;
+  name: string;
+  status: string;
+}
+
+/**
+ * Who reported, with the only history worth judging a report by: how many
+ * they have filed and how many were upheld. A reporter with ten reports and
+ * none upheld is a different proposition from one with their first.
+ */
+export interface CaseReporter {
+  id: number;
+  /** Their username, or null for an account named by an address. */
+  name: string | null;
+  status: string;
+  reports_made: number;
+  /** The photo went, or an admin resolved the case. A report from before
+   *  cases counts only if its photo went. */
+  reports_upheld: number;
+}
+
+/** Whose photo it is, and what has already been decided about them. */
+export interface CaseOwner {
+  id: number;
+  name: string | null;
+  status: string;
+  photos: number;
+  /** Cases about this owner's photos, this one excluded. */
+  past_cases: number;
+  /** The restrictions on them that are still in force. */
+  actions: CaseAction[];
+}
+
+/**
+ * A file as it is listed: metadata only.
+ *
+ * `ref` is the only name a file has outside the database, and the bytes come
+ * from `supportFileBlob(ref)` -- there is no URL that renders one. A file's
+ * bytes are deleted a week after its case is solved, and the row stays with
+ * `deleted` set so the timeline can still say a file was there; asking for
+ * those bytes is a 410, not a 404.
+ */
+export interface CaseFileMeta {
+  ref: string;
+  uploader: 'traveller' | 'admin';
+  content_type: string | null;
+  bytes: number;
+  width: number | null;
+  height: number | null;
+  created_at: string;
+  deleted: boolean;
+}
+
+/**
+ * One message in a case conversation, as an admin sees it.
+ *
+ * Richer than the app's `SupportMessage` in the two ways that matter to
+ * admins: `author_email` is which of us wrote it, which the app is never
+ * told, and `kind` tells an admin's words apart from a status line the
+ * server posted when the case moved on.
+ */
+export interface CaseMessage {
+  id: number;
+  sender: 'user' | 'support';
+  /** The sender name it went out under; null on a traveller's own message,
+   *  and on a support message from before sender names, which reads as the
+   *  default. */
+  identity: string | null;
+  /** That name resolved for display, falling back to "GoYo Chat Support". */
+  sender_name: string | null;
+  /** The admin who wrote it. Internal: the app is never sent this. */
+  author_email: string | null;
+  kind: 'text' | 'status';
+  text: string;
+  created_at: string;
+  /** Read by the other side. On a traveller's message, that an admin has
+   *  opened the conversation -- which is what the list's `unread` counts. */
+  read: boolean;
+  files: CaseFileMeta[];
+}
+
+/**
+ * One party's conversation about the case, with the last stretch of it.
+ *
+ * `status` and `assignee_email` are this conversation's own, not the case's:
+ * a case can be solved with the owner's conversation still open.
+ */
+export interface CaseConversation {
+  id: number;
+  /** The reference the traveller's app knows this conversation by. */
+  ref: string;
+  status: SupportStatus;
+  /** An admin's address, or null while nobody has taken it. */
+  assignee_email: string | null;
+  created_at: string;
+  resolved_at: string | null;
+  /** The most recent messages, oldest first, not the whole conversation. */
+  messages: CaseMessage[];
+}
+
+/** A private note between admins. Never in any app response, ever. */
+export interface CaseNote {
+  id: number;
+  author_email: string;
+  text: string;
+  created_at: string;
+}
+
+/**
+ * One line of the case's timeline, oldest first.
+ *
+ * The audit log answers "what did this admin do today"; this answers "how did
+ * this case get here", which is why it carries no id of its own -- a line is
+ * never addressed, only read in order.
+ */
+export interface CaseEventRow {
+  at: string;
+  /** An admin's address, or "reporter", "owner" or "system". */
+  actor: string;
+  /** created, status, priority, assigned, escalated, photo_hide,
+   *  evidence_viewed and the rest; a plain string, so a line written by a
+   *  newer server still renders. */
+  event: string;
+  from: string | null;
+  to: string | null;
+  /** The admin's internal note on this change. Never shown to a traveller. */
+  note: string | null;
+  detail: string | null;
+}
+
+/** Just enough of another case to link to it. */
+export interface CaseBrief {
+  id: number;
+  case_ref: string | null;
+  label: string;
+  status: CaseStatus;
+  created_at: string;
+}
+
+/**
+ * Everything the Centre shows about one case.
+ *
+ * `conversations` has an entry for every party whether or not one exists:
+ * the reporter's is made with the report, the owner's only when an admin
+ * first writes to them, and until then the value is null rather than the key
+ * being absent. A page can therefore read `conversations.owner` and get
+ * "there is nothing to show" instead of `undefined`.
+ */
+export interface CaseDetail {
+  case: CaseRecord;
+  photo: CasePhoto | null;
+  place: CasePlace | null;
+  reporter: CaseReporter | null;
+  owner: CaseOwner | null;
+  /** What the reporter sent with the report: their files that no message
+   *  claimed. An admin's attachments are on the messages. */
+  evidence: CaseFileMeta[];
+  conversations: Record<CaseParty, CaseConversation | null>;
+  events: CaseEventRow[];
+  notes: CaseNote[];
+  /** Restrictions issued from this case. */
+  actions: CaseAction[];
+  /** Cases closed as duplicates of this one. */
+  duplicates: CaseBrief[];
+  /** Other open cases about the same photo, not linked either way. */
+  related: CaseBrief[];
+}
+
+/**
+ * Status, priority and assignee: a field left out is left alone, and
+ * `assignee_email: null` clears it. `note` is the internal note recorded
+ * against the change, and goes on the first of them.
+ */
+export interface CaseFieldsPatch {
+  status?: CaseStatus;
+  priority?: CasePriority;
+  /** An active admin's address, which the server validates; null unassigns. */
+  assignee_email?: string | null;
+  note?: string;
+  /**
+   * Never, on this branch, and the `never` is load-bearing -- see `CasePatch`.
+   * Without it TypeScript accepts `{status, escalate}` against this member,
+   * because a union's excess-property check counts a key present in ANY
+   * member as known.
+   */
+  escalate?: never;
+}
+
+/** Urgent and Action Required in one step, and the one thing it does. */
+export interface CaseEscalatePatch {
+  escalate: true;
+  note?: string;
+  /** Never, for the reason given on `CaseFieldsPatch.escalate`. */
+  status?: never;
+  priority?: never;
+  assignee_email?: never;
+}
+
+/**
+ * What `updateCase` may send.
+ *
+ * A union, not one wide optional shape, because the server refuses
+ * `escalate` sent with a status or a priority ("Escalating sets the status
+ * and priority by itself") -- escalating is a shortcut for a particular pair
+ * of values, so sending either alongside it is a contradiction, not a
+ * refinement. This turns that 400 into a build error at the ordinary call
+ * shape, `api.updateCase(id, { ... })`.
+ *
+ * A plain union of the two shapes does NOT achieve that, which is worth
+ * knowing before anyone tidies the `never`s away: TypeScript's
+ * excess-property check against a union treats a key present in any member
+ * as known, so `{status: 'Closed', escalate: true}` is assignable to the
+ * fields branch -- every field there is optional -- and nothing is flagged.
+ * Each branch therefore declares the other's keys as `never`, so a mixed
+ * literal matches neither. This was measured, not assumed.
+ *
+ * The cost: a caller assembling a patch across several lines cannot start
+ * from `CasePatch` and assign fields into it, since the union is not
+ * narrowed yet. Such a caller names `CaseFieldsPatch` instead, which is
+ * exported for exactly that, and the escalate button sends its literal.
+ */
+export type CasePatch = CaseFieldsPatch | CaseEscalatePatch;
+
+export interface CasePhotoActionBody {
+  action: CasePhotoAction;
+  /** The internal note on the timeline line this writes. */
+  note?: string;
+  /** Sent to the photo's owner in their conversation about this case, which
+   *  is made if this is the first thing said to them. Left out, they are told
+   *  nothing -- which is right for `keep`, and a choice for the rest. */
+  owner_message?: string;
+}
+
+export interface CaseAccountActionBody {
+  kind: CaseAccountKind;
+  /** How long it lasts; omitted, it does not expire. */
+  days?: number | null;
+  /** Required: the reason the person is shown. It is the action's `reason`
+   *  and it is also posted to them in their conversation about this case, so
+   *  it is written to be read by the person it is about. */
+  message: string;
+  /** The internal note, which is not. */
+  note?: string;
+}
+
+export interface CaseMessageBody {
+  party: CaseParty;
+  /** A SupportIdentity key that is switched on; omitted, the default sender. */
+  identity?: string;
+  text?: string;
+  /** Tokens from `uploadSupportFile`. A message needs words or a file. */
+  file_tokens?: string[];
+}
+
+/** What an upload hands back: the token a message then claims. */
+export interface CaseFileUpload {
+  file_token: string;
+  width: number | null;
+  height: number | null;
+  bytes: number;
+}
+
+/**
+ * A reason a photo can be reported, as admins have it now.
+ *
+ * `key` is what app builds send and what every report stores, so it is made
+ * once from the first label and never changed after -- the six that shipped
+ * are seeded and `seeded` marks them. Relabelling is the supported edit;
+ * disabling is how a category stops being offered, since reports keep
+ * pointing at it. `hides_photo` means enough reports of this kind hold the
+ * photo until an admin looks, which is a hold on the photo and never a
+ * penalty on its owner.
+ */
+export interface ReportCategory {
+  key: string;
+  label: string;
+  enabled: boolean;
+  hides_photo: boolean;
+  default_priority: CasePriority;
+  sort_order: number;
+  /** One of the six that shipped. */
+  seeded: boolean;
+  created_at: string;
+  updated_at: string | null;
+}
+
+/**
+ * A name support messages can go out under.
+ *
+ * Also never deleted: every message keeps the key it was sent under, so a
+ * deleted sender would leave old messages unattributable. Switching one off
+ * retires it instead. Two senders never share a display name -- a traveller
+ * could not tell them apart -- and the default is the one that cannot be
+ * switched off until another takes its place.
+ */
+export interface SupportIdentity {
+  key: string;
+  display_name: string;
+  enabled: boolean;
+  is_default: boolean;
+  sort_order: number;
+  seeded: boolean;
+  created_at: string;
+  updated_at: string | null;
+}
+
 /** One recorded field change, newest last. */
 export interface FeedbackEvent {
   id: number;
@@ -1155,6 +1677,125 @@ export const api = {
     axios.patch<{ status: string; same_admin: boolean }>(`${ADMIN}/safety/appeals/${id}`, body)
       .then(res => res.data),
 
+
+  // The Moderation Centre. The list is one page of rows and carries no files
+  // or messages at all; a case's evidence, conversations, timeline and notes
+  // arrive from caseDetail() for the case actually opened. Every mutation
+  // below answers with the whole case again rather than the field it
+  // changed, because each one writes a timeline line and may post a message
+  // to a traveller -- so a page that patched a field and kept its old copy
+  // would be stale in two places at once.
+  cases: (query: CaseQuery = {}) =>
+    axios.get<CaseListResponse>(`${ADMIN}/cases${queryString(query)}`).then(res => res.data),
+  caseDetail: (id: number) =>
+    axios.get<CaseDetail>(`${ADMIN}/cases/${id}`).then(res => res.data),
+  // What the bell counts. `new` is a reserved word as an identifier but a
+  // perfectly ordinary property name, and it is the server's key, so it stays
+  // as it is: renaming it here would put a translation step between two
+  // shapes that are otherwise the same one.
+  caseAttention: () =>
+    axios.get<{ new: number; urgent: number }>(`${ADMIN}/cases/attention`).then(res => res.data),
+  // See CasePatch: escalating cannot be combined with a status or a priority.
+  updateCase: (id: number, patch: CasePatch) =>
+    axios.patch<CaseDetail>(`${ADMIN}/cases/${id}`, patch).then(res => res.data),
+  // An internal note adds a row and a timeline line, nothing else, so this is
+  // the one case call that answers with just what it made.
+  addCaseNote: (id: number, text: string) =>
+    axios.post<{ note: CaseNote }>(`${ADMIN}/cases/${id}/notes`, { text }).then(res => res.data.note),
+  // Keep, hide, restore or remove the reported photo. `remove` deletes it for
+  // good and needs photo.remove on top of photo.moderate, so a role without
+  // it gets a 403 from a button the page should not have offered.
+  casePhotoAction: (id: number, body: CasePhotoActionBody) =>
+    axios.post<CaseDetail>(`${ADMIN}/cases/${id}/photo`, body).then(res => res.data),
+  // A restriction on the photo's owner, issued from this case. `suspended`
+  // needs account.suspend as well.
+  caseAccountAction: (id: number, body: CaseAccountActionBody) =>
+    axios.post<CaseDetail>(`${ADMIN}/cases/${id}/account-action`, body).then(res => res.data),
+  // `of` names the other case the way an admin would read it out: GY-XXXXXX,
+  // "#<id>" or a bare id. Resolved server-side, so the panel never has to
+  // look a reference up before it can link two cases.
+  markCaseDuplicate: (id: number, of: string) =>
+    axios.post<CaseDetail>(`${ADMIN}/cases/${id}/duplicate`, { of }).then(res => res.data),
+  // Writes to one party only. The reply comes back as the message plus the
+  // conversation it landed in, which is how a page learns the id and ref of
+  // an owner conversation this message has just brought into existence.
+  sendCaseMessage: (id: number, body: CaseMessageBody) =>
+    axios.post<{ message: CaseMessage; conversation: { id: number; ref: string } }>(
+      `${ADMIN}/cases/${id}/messages`, body,
+    ).then(res => res.data),
+  /**
+   * An image an admin will attach to a message.
+   *
+   * Multipart, under the field name the route's own parameter is called:
+   * anything else reaches FastAPI as a body with no file in it. The upload is
+   * unclaimed and readable by no traveller until `sendCaseMessage` sends the
+   * token on; a token nothing claims is swept after a day.
+   */
+  uploadSupportFile: (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return axios.post<CaseFileUpload>(`${ADMIN}/support/files`, formData).then(res => res.data);
+  },
+  /**
+   * A case file's bytes, as a Blob.
+   *
+   * These bytes are `private, no-store` and sit behind case.view -- and
+   * behind evidence.view as well when a traveller sent them, with each
+   * admin's first look in an hour written onto the case's timeline. So there
+   * is no URL an `<img src>` could load: the browser would send no
+   * Authorization header and AccessGuard would answer 401. The caller fetches
+   * through axios, where the request interceptor attaches the session token,
+   * and renders the result through `URL.createObjectURL` -- revoking it when
+   * the view closes, or the tab holds every evidence photo an admin opened.
+   * A 410 means the file's bytes were deleted a week after its case was
+   * solved; the row, and the timeline line about it, remain.
+   */
+  supportFileBlob: (ref: string) =>
+    axios
+      .get(`${ADMIN}/support/files/${encodeURIComponent(ref)}`, { responseType: 'blob' })
+      .then(res => res.data as Blob),
+
+  // Report categories and sender names. Read by every admin, since the case
+  // and support pages render them; written by Super Admins alone. Nothing
+  // here is ever deleted -- reports keep a category's key and messages keep a
+  // sender's -- so there is no delete call to add later: `enabled: false`
+  // retires one, and the six seeded category keys are relabelled, never
+  // renamed.
+  reportCategories: () =>
+    axios.get<{ categories: ReportCategory[] }>(`${ADMIN}/report-categories`)
+      .then(res => res.data.categories),
+  // The key is derived server-side from this first label, and that is the
+  // only time it is ever set.
+  addReportCategory: (body: {
+    label: string; hides_photo?: boolean; default_priority?: CasePriority; enabled?: boolean;
+  }) =>
+    axios.post<{ category: ReportCategory }>(`${ADMIN}/report-categories`, body)
+      .then(res => res.data.category),
+  // Everything a category has except its key. Switching the last enabled one
+  // off is a 400: travellers would have no way left to report a photo.
+  updateReportCategory: (key: string, patch: {
+    label?: string; hides_photo?: boolean; default_priority?: CasePriority;
+    enabled?: boolean; sort_order?: number;
+  }) =>
+    axios.patch<{ category: ReportCategory }>(
+      `${ADMIN}/report-categories/${encodeURIComponent(key)}`, patch,
+    ).then(res => res.data.category),
+  supportIdentities: () =>
+    axios.get<{ identities: SupportIdentity[] }>(`${ADMIN}/support-identities`)
+      .then(res => res.data.identities),
+  // A new sender starts switched on and is not the default; the display name
+  // is all there is to give, and a name another sender already uses is a 409.
+  addSupportIdentity: (display_name: string) =>
+    axios.post<{ identity: SupportIdentity }>(`${ADMIN}/support-identities`, { display_name })
+      .then(res => res.data.identity),
+  // The default sender cannot be switched off or stop being the default:
+  // another one becomes it instead, and that one has to be switched on first.
+  updateSupportIdentity: (key: string, patch: {
+    display_name?: string; enabled?: boolean; is_default?: boolean; sort_order?: number;
+  }) =>
+    axios.patch<{ identity: SupportIdentity }>(
+      `${ADMIN}/support-identities/${encodeURIComponent(key)}`, patch,
+    ).then(res => res.data.identity),
   // Uploads
   uploadImage: (file: File) => {
     const formData = new FormData();
