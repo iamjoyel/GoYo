@@ -5,9 +5,14 @@ import { MemoryRouter } from 'react-router-dom';
 import { Moderation } from './Moderation';
 import { CASE_STATUSES } from '../api';
 import type {
-  CaseDetail, CaseFileMeta, CaseListResponse, CasePhoto, CaseQuery, CaseRecord, CaseRow,
-  CaseStatus, FeedbackAssignee, ReportCategory,
+  CaseConversation, CaseDetail, CaseFileMeta, CaseListResponse, CaseMessage, CasePhoto,
+  CaseQuery, CaseRecord, CaseRow, CaseStatus, FeedbackAssignee, ReportCategory,
+  SupportIdentity,
 } from '../api';
+import { PermsContext } from '../components/perms-context';
+import type { PermsApi } from '../components/perms-context';
+import { ToastContext } from '../components/toast-context';
+import type { AdminPermission } from '../lib/permissions';
 
 const mocks = vi.hoisted(() => ({
   cases: vi.fn(),
@@ -18,6 +23,11 @@ const mocks = vi.hoisted(() => ({
   // something this file can assert rather than something strictApi turns into
   // a rejection that looks like any other failure.
   supportFileBlob: vi.fn(),
+  // The conversations' three: the sender names the composer offers, an
+  // attachment's upload, and the send itself.
+  supportIdentities: vi.fn(),
+  uploadSupportFile: vi.fn(),
+  sendCaseMessage: vi.fn(),
   navigate: vi.fn(),
   params: vi.fn(),
 }));
@@ -146,6 +156,48 @@ const file = (ref: string, over: Partial<CaseFileMeta> = {}): CaseFileMeta => ({
   width: 800, height: 600, created_at: '2026-12-01T10:05:00', deleted: false, ...over,
 });
 
+const identity = (
+  key: string, display_name: string, over: Partial<SupportIdentity> = {},
+): SupportIdentity => ({
+  key, display_name, enabled: true, is_default: false, sort_order: 1, seeded: false,
+  created_at: '2026-01-01T00:00:00', updated_at: null, ...over,
+});
+
+/**
+ * Three sender names: the default, another switched on, and a retired one.
+ *
+ * The retired one is the point of the third. `_usable_identity` answers 400
+ * for a sender that is switched off, so offering it would be offering a
+ * message that cannot be sent.
+ */
+const IDENTITIES = [
+  identity('goyo_support', 'GoYo Chat Support', { is_default: true, seeded: true }),
+  identity('safety_team', 'GoYo Safety Team'),
+  identity('retired_desk', 'Retired Desk', { enabled: false }),
+];
+
+/** A support message by default: `sender: 'user'` makes it the traveller's. */
+const message = (over: Partial<CaseMessage> & { id: number }): CaseMessage => ({
+  sender: 'support',
+  identity: 'goyo_support',
+  sender_name: 'GoYo Chat Support',
+  author_email: 'dana@goyo.com',
+  kind: 'text',
+  text: 'We are looking at this now.',
+  created_at: '2026-12-02T09:00:00',
+  read: true,
+  files: [],
+  ...over,
+});
+
+const conversation = (over: Partial<CaseConversation> & { id: number }): CaseConversation => ({
+  ref: `SUP-${over.id}`, status: 'Open', assignee_email: null,
+  created_at: '2026-12-01T10:00:00', resolved_at: null, messages: [], ...over,
+});
+
+/** An image to attach, which jsdom is happy to hold as a File. */
+const png = (name: string) => new File(['not really a png'], name, { type: 'image/png' });
+
 /** Every figure distinct, so a panel's number cannot be read off the other. */
 const detail = (over: Partial<CaseDetail> = {}): CaseDetail => ({
   case: record({ id: OPEN_ID }),
@@ -171,12 +223,36 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-const renderPage = () => render(<MemoryRouter><Moderation /></MemoryRouter>);
+/**
+ * What this page needs to be allowed to do, which the existing tests all get.
+ *
+ * The page gates the composer on `case.message`, so without a provider every
+ * test below would be testing a Read-only admin's view of a case by accident
+ * -- the default context grants nothing on purpose. The toast provider is
+ * here for the same reason: a send's failure is reported through it, and the
+ * default swallows the words the server chose.
+ */
+const CASEWORK: AdminPermission[] = ['case.view', 'case.message'];
+
+const renderPage = (permissions: AdminPermission[] = CASEWORK) => {
+  const toasts = { success: vi.fn(), error: vi.fn() };
+  const perms: PermsApi = {
+    me: null, permissions, can: perm => permissions.includes(perm), role: null,
+  };
+  const view = render(
+    <PermsContext.Provider value={perms}>
+      <ToastContext.Provider value={toasts}>
+        <MemoryRouter><Moderation /></MemoryRouter>
+      </ToastContext.Provider>
+    </PermsContext.Provider>,
+  );
+  return { ...view, toasts };
+};
 
 /** The page at `/moderation/{id}`: the list, with one case open beside it. */
-const renderCase = (id: string = String(OPEN_ID)) => {
+const renderCase = (id: string = String(OPEN_ID), permissions?: AdminPermission[]) => {
   mocks.params.mockReturnValue({ id });
-  return renderPage();
+  return renderPage(permissions);
 };
 
 /** The detail column alone, so a case's own fields are never read off a row. */
@@ -210,6 +286,15 @@ beforeEach(() => {
   mocks.reportCategories.mockResolvedValue(CATEGORIES);
   mocks.feedbackAssignees.mockResolvedValue(ASSIGNEES);
   mocks.supportFileBlob.mockResolvedValue(new Blob(['not really a jpeg'], { type: 'image/jpeg' }));
+  mocks.supportIdentities.mockResolvedValue(IDENTITIES);
+  // A token per file name, so the tokens a message claims can be traced back
+  // to the pictures that were attached and in which order.
+  mocks.uploadSupportFile.mockImplementation((picked: File) =>
+    Promise.resolve({ file_token: `tok-${picked.name}`, width: 90, height: 60, bytes: 16 }));
+  mocks.sendCaseMessage.mockResolvedValue({
+    message: message({ id: 100, text: 'Sent.' }),
+    conversation: { id: 1, ref: 'SUP-1' },
+  });
   // No `:id` unless a test asks for one: every list test below renders the
   // page exactly as `/moderation` mounts it.
   mocks.params.mockReturnValue({});
@@ -712,5 +797,316 @@ describe('the case detail', () => {
     expect(await screen.findByText(/not a case number/i)).toBeInTheDocument();
     expect(mocks.caseDetail).not.toHaveBeenCalled();
     expect(screen.getByRole('table')).toBeInTheDocument();
+  });
+});
+
+/**
+ * The two conversations: the reporter's and the photo owner's, each with its
+ * own transcript and its own composer.
+ *
+ * The two are separate on the server so that neither traveller ever sees a
+ * word of the other's, which is why the tests below assert the party a
+ * message was addressed to and not merely that one was sent. A reply meant
+ * for the reporter landing in the owner's conversation would hand one
+ * traveller the other's words -- a privacy failure, not a cosmetic bug.
+ */
+describe('the case conversations', () => {
+  const REPORTER_SAID = 'He is in the background of that shot.';
+  const OWNER_WAS_TOLD = 'We have held your photo while we look at it.';
+
+  /** Both sides with a message each; pass `null` for an owner nobody has
+   *  written to, which is how every case starts. */
+  const bothSides = (owner: CaseConversation | null = conversation({
+    id: 2, messages: [message({ id: 20, text: OWNER_WAS_TOLD })],
+  })) => detail({
+    conversations: {
+      reporter: conversation({
+        id: 1,
+        messages: [message({
+          id: 10, sender: 'user', identity: null, sender_name: null,
+          author_email: null, text: REPORTER_SAID,
+        })],
+      }),
+      owner,
+    },
+  });
+
+  const tabs = () => group('Conversation');
+  const composer = () => screen.getByLabelText(/^Message to the/);
+  const sendButton = () => caseView().getByRole('button', { name: 'Send' });
+  /** The composer is only usable once the sender names have landed. */
+  const ready = () => waitFor(() =>
+    expect(screen.getByRole('option', { name: 'GoYo Chat Support' })).toBeInTheDocument());
+
+  it('shows one party at a time, and switches between them', async () => {
+    const press = userEvent.setup();
+    mocks.caseDetail.mockResolvedValue(bothSides());
+    renderCase();
+    await screen.findByRole('region', { name: 'Open case' });
+
+    expect(caseView().getByText(REPORTER_SAID)).toBeInTheDocument();
+    expect(caseView().queryByText(OWNER_WAS_TOLD)).not.toBeInTheDocument();
+
+    await press.click(tabs().getByRole('button', { name: "Photo's owner" }));
+
+    expect(caseView().getByText(OWNER_WAS_TOLD)).toBeInTheDocument();
+    expect(caseView().queryByText(REPORTER_SAID)).not.toBeInTheDocument();
+  });
+
+  /**
+   * A `kind: 'status'` message is the line the server posts when the case
+   * moves on, not something an admin typed. Rendered as a reply bubble it
+   * would read as GoYo saying it to the traveller in those words.
+   */
+  it("renders the server's own status line as a system line, not a reply", async () => {
+    const SPOKEN = 'We are looking at the photo now.';
+    const AUTOMATIC = 'This case moved to Under Review.';
+    mocks.caseDetail.mockResolvedValue(detail({
+      conversations: {
+        reporter: conversation({
+          id: 1,
+          messages: [
+            message({ id: 10, text: SPOKEN }),
+            message({
+              id: 11, kind: 'status', identity: null, sender_name: null,
+              author_email: null, text: AUTOMATIC,
+            }),
+          ],
+        }),
+        owner: null,
+      },
+    }));
+    renderCase();
+
+    const spoken = (await screen.findByText(SPOKEN)).closest('[data-kind]')!;
+    const automatic = caseView().getByText(AUTOMATIC).closest('[data-kind]')!;
+    expect(spoken).toHaveAttribute('data-kind', 'text');
+    expect(automatic).toHaveAttribute('data-kind', 'status');
+    // An admin's message is attributed to the name it went out under; the
+    // server's line is nobody's words and is attributed to no one.
+    expect(within(spoken as HTMLElement).getByText(/GoYo Chat Support/)).toBeInTheDocument();
+    expect(within(automatic as HTMLElement).queryByText(/GoYo Chat Support/))
+      .not.toBeInTheDocument();
+  });
+
+  /**
+   * The most important test here, and the same rule the evidence grid above
+   * is held to.
+   *
+   * Asking for a traveller's file writes an `evidence_viewed` line onto this
+   * case's timeline, per admin, per file, per hour. A transcript that
+   * eagerly loaded ten of their photos would stamp ten lines the instant the
+   * case was opened. Our own attachments are audited nowhere and gated on
+   * nothing beyond case.view, so holding those back would only be a click in
+   * the way.
+   */
+  it("fetches our own attachment on render and only offers the traveller's", async () => {
+    const press = userEvent.setup();
+    mocks.caseDetail.mockResolvedValue(detail({
+      conversations: {
+        reporter: conversation({
+          id: 1,
+          messages: [
+            message({
+              id: 10, sender: 'user', identity: null, sender_name: null,
+              author_email: null, text: 'Here is a closer look.',
+              files: [file('from-them')],
+            }),
+            message({
+              id: 11, text: 'Thank you for that.',
+              files: [file('from-us', { uploader: 'admin' })],
+            }),
+          ],
+        }),
+        owner: null,
+      },
+    }));
+    renderCase();
+
+    await waitFor(() => expect(mocks.supportFileBlob).toHaveBeenCalledWith('from-us'));
+    expect(mocks.supportFileBlob).toHaveBeenCalledTimes(1);
+    expect(mocks.supportFileBlob).not.toHaveBeenCalledWith('from-them');
+
+    await press.click(caseView().getByRole('button', { name: /show photo/i }));
+
+    await waitFor(() => expect(mocks.supportFileBlob).toHaveBeenCalledWith('from-them'));
+    expect(mocks.supportFileBlob).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends to the party whose tab is open', async () => {
+    const press = userEvent.setup();
+    mocks.caseDetail.mockResolvedValue(bothSides());
+    renderCase();
+    await screen.findByRole('region', { name: 'Open case' });
+    await ready();
+
+    await press.type(composer(), 'Thanks for letting us know.');
+    await press.click(sendButton());
+
+    await waitFor(() => expect(mocks.sendCaseMessage).toHaveBeenCalledWith(OPEN_ID, {
+      party: 'reporter', identity: 'goyo_support', text: 'Thanks for letting us know.',
+    }));
+
+    await press.click(tabs().getByRole('button', { name: "Photo's owner" }));
+    await press.type(composer(), 'Your photo is held for now.');
+    await press.click(sendButton());
+
+    await waitFor(() => expect(mocks.sendCaseMessage).toHaveBeenLastCalledWith(OPEN_ID, {
+      party: 'owner', identity: 'goyo_support', text: 'Your photo is held for now.',
+    }));
+  });
+
+  /** The server answers a message with neither words nor files with 400
+   *  "Message is empty", and takes one with either. */
+  it('cannot send nothing, and can send words or a picture alone', async () => {
+    const press = userEvent.setup();
+    mocks.caseDetail.mockResolvedValue(bothSides());
+    renderCase();
+    await screen.findByRole('region', { name: 'Open case' });
+    await ready();
+
+    expect(sendButton()).toBeDisabled();
+
+    // Whitespace is not words: the route trims before it decides.
+    await press.type(composer(), '   ');
+    expect(sendButton()).toBeDisabled();
+
+    await press.type(composer(), 'Words.');
+    expect(sendButton()).toBeEnabled();
+
+    await press.clear(composer());
+    expect(sendButton()).toBeDisabled();
+
+    await press.upload(caseView().getByLabelText(/Attach a picture/), png('shot.png'));
+
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await press.click(sendButton());
+
+    await waitFor(() => expect(mocks.sendCaseMessage).toHaveBeenCalledWith(OPEN_ID, {
+      party: 'reporter', identity: 'goyo_support', file_tokens: ['tok-shot.png'],
+    }));
+  });
+
+  /** SUPPORT_FILES_PER_MESSAGE is 3 and the fourth is a 400, so the control
+   *  stops offering rather than uploading a picture that cannot be sent. */
+  it('attaches at most three pictures, and says so', async () => {
+    const press = userEvent.setup();
+    mocks.caseDetail.mockResolvedValue(bothSides());
+    const { toasts } = renderCase();
+    await screen.findByRole('region', { name: 'Open case' });
+    await ready();
+
+    await press.upload(
+      caseView().getByLabelText(/Attach a picture/),
+      ['a.png', 'b.png', 'c.png', 'd.png'].map(png),
+    );
+
+    await waitFor(() =>
+      expect(caseView().getByText(/the most a message can carry/i)).toBeInTheDocument());
+    expect(mocks.uploadSupportFile).toHaveBeenCalledTimes(3);
+    expect(toasts.error).toHaveBeenCalledWith(expect.stringMatching(/at most 3/));
+    // And nothing left to pick a fourth with.
+    expect(caseView().queryByLabelText(/Attach a picture/)).not.toBeInTheDocument();
+  });
+
+  /**
+   * The owner's conversation does not exist until an admin writes to them:
+   * the key is there and the value is null. An empty transcript would read
+   * as a conversation whose messages had gone missing.
+   */
+  it('says the first message starts the owner conversation, then sends it', async () => {
+    const press = userEvent.setup();
+    const TOLD = 'We have taken your photo down.';
+    mocks.caseDetail.mockResolvedValue(bothSides(null));
+    mocks.sendCaseMessage.mockResolvedValue({
+      message: message({ id: 30, text: TOLD }),
+      conversation: { id: 90, ref: 'SUP-OWNER90' },
+    });
+    renderCase();
+    await screen.findByRole('region', { name: 'Open case' });
+    await press.click(tabs().getByRole('button', { name: "Photo's owner" }));
+
+    expect(caseView().getByText(/first message starts one/i)).toBeInTheDocument();
+    expect(caseView().queryByText(/could not/i)).not.toBeInTheDocument();
+
+    await ready();
+    await press.type(composer(), TOLD);
+    await press.click(sendButton());
+
+    await waitFor(() => expect(mocks.sendCaseMessage).toHaveBeenCalledWith(OPEN_ID, {
+      party: 'owner', identity: 'goyo_support', text: TOLD,
+    }));
+    // The reply names the conversation it has just brought into existence,
+    // so the transcript fills in without the whole case being fetched again.
+    expect(await caseView().findByText(/SUP-OWNER90/)).toBeInTheDocument();
+    expect(caseView().getByText(TOLD)).toBeInTheDocument();
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(1);
+  });
+
+  /** A 409 is information -- the traveller's account is gone -- not a
+   *  failure to retry, and it must not cost an admin what they wrote. */
+  it("shows a 409 in the server's words and keeps what was typed", async () => {
+    const press = userEvent.setup();
+    const detailText = "This traveller's account no longer exists";
+    mocks.caseDetail.mockResolvedValue(bothSides());
+    mocks.sendCaseMessage.mockRejectedValue(Object.assign(
+      new Error('Request failed with status code 409'),
+      { isAxiosError: true, response: { status: 409, data: { detail: detailText } } }));
+    const { toasts } = renderCase();
+    await screen.findByRole('region', { name: 'Open case' });
+    await ready();
+
+    await press.type(composer(), 'Are you still there?');
+    await press.click(sendButton());
+
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith(detailText));
+    expect(composer()).toHaveValue('Are you still there?');
+  });
+
+  it('offers no composer to an admin who may not write to travellers', async () => {
+    mocks.caseDetail.mockResolvedValue(bothSides());
+    renderCase(String(OPEN_ID), ['case.view']);
+    await screen.findByRole('region', { name: 'Open case' });
+
+    // They may read the case, transcript and all...
+    expect(caseView().getByText(REPORTER_SAID)).toBeInTheDocument();
+    // ...and are not offered a control the route would only answer with 403.
+    expect(screen.queryByLabelText(/^Message to the/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Send as')).not.toBeInTheDocument();
+    expect(caseView().queryByRole('button', { name: 'Send' })).not.toBeInTheDocument();
+  });
+
+  /** Two clicks on Send are one message. The second would post the same
+   *  words twice into a traveller's conversation. */
+  it('does not send twice while one send is in flight', async () => {
+    const press = userEvent.setup();
+    const inFlight = deferred<{
+      message: CaseMessage; conversation: { id: number; ref: string };
+    }>();
+    mocks.caseDetail.mockResolvedValue(bothSides());
+    mocks.sendCaseMessage.mockReturnValue(inFlight.promise);
+    renderCase();
+    await screen.findByRole('region', { name: 'Open case' });
+    await ready();
+
+    await press.type(composer(), 'Noted, thank you.');
+    const send = sendButton();
+    await press.click(send);
+
+    expect(mocks.sendCaseMessage).toHaveBeenCalledTimes(1);
+    expect(send).toBeDisabled();
+
+    await press.click(send);
+    expect(mocks.sendCaseMessage).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      inFlight.resolve({
+        message: message({ id: 31, text: 'Noted, thank you.' }),
+        conversation: { id: 1, ref: 'SUP-1' },
+      });
+    });
+
+    expect(mocks.sendCaseMessage).toHaveBeenCalledTimes(1);
+    expect(caseView().getByText('Noted, thank you.')).toBeInTheDocument();
   });
 });

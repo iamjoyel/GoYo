@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { ChangeEvent, CSSProperties, ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ClipboardList, ImageOff, Search } from 'lucide-react';
+import { ClipboardList, ImageOff, Paperclip, Search, Send, X } from 'lucide-react';
 import { api, CASE_SOLVED, CASE_PAGE_SIZE, CASE_STATUSES, errorMessage, imageUrl } from '../api';
 import type {
-  CaseBrief, CaseDetail, CaseFileMeta, CaseListResponse, CasePriority, CaseQuery, CaseRow,
-  CaseStatus, FeedbackAssignee, ReportCategory,
+  CaseBrief, CaseConversation, CaseDetail, CaseFileMeta, CaseListResponse, CaseMessage,
+  CaseMessageBody, CaseParty, CasePriority, CaseQuery, CaseRow, CaseStatus, FeedbackAssignee,
+  ReportCategory, SupportIdentity,
 } from '../api';
 import { AuthedImage } from '../components/AuthedImage';
 import { Lightbox } from '../components/Lightbox';
 import { LoadError } from '../components/LoadError';
 import { Pagination } from '../components/Pagination';
+import { usePerms } from '../components/perms-context';
 import { useToast } from '../components/toast-context';
 import { clampPage } from '../lib/pager';
 
@@ -22,10 +24,11 @@ import { clampPage } from '../lib/pager';
  * `/moderation/{id}` -- which `App.tsx` points back at this same component so
  * that opening a case never unmounts the queue it was opened from.
  *
- * The case view here is the overview an admin reads: the reported photo, the
- * spot, the two travellers' records and the evidence that came with the
- * report. The conversations, the notes and timeline, and every control that
- * changes a case land in later changes.
+ * The case view here is the overview an admin reads -- the reported photo,
+ * the spot, the two travellers' records and the evidence that came with the
+ * report -- and the two conversations beneath it, one per party. The notes
+ * and timeline, and every control that changes a case, land in later
+ * changes.
  *
  * The filters mirror `admin_cases` in main.py exactly, because every one of
  * them is validated server-side and a value the route does not know is a 400,
@@ -143,6 +146,45 @@ const THUMB: CSSProperties = {
 const SOLVED: readonly CaseStatus[] = CASE_SOLVED;
 
 /**
+ * `SUPPORT_FILES_PER_MESSAGE`, mirrored from the server.
+ *
+ * The route refuses the fourth attachment with a 400, after the admin has
+ * already picked and uploaded it. Knowing the cap here lets the control stop
+ * offering instead, which is the difference between "you may attach three"
+ * and "that one was wasted".
+ */
+const FILES_PER_MESSAGE = 3;
+
+/** Both conversations, in the order an admin reads them. */
+const PARTIES: readonly CaseParty[] = ['reporter', 'owner'];
+
+/** The tabs, named as the panels above them are. */
+const PARTY_TAB: Record<CaseParty, string> = { reporter: 'Reporter', owner: "Photo's owner" };
+
+/** The same two inside a sentence: "write to the photo's owner". */
+const PARTY_WORD: Record<CaseParty, string> = { reporter: 'reporter', owner: "photo's owner" };
+
+/* The bubbles the Support inbox uses, for the contrast reasons written out
+   beside them there: --accent is a mid blue, so white on it is 3.68:1 and
+   under AA, and the outgoing bubble takes the near-black page colour
+   instead. Repeated as inline styles rather than lifted into a class,
+   because `index.css` has no rule for a chat transcript and inventing one
+   here would leave two places to keep in step with Support. */
+const BUBBLE: CSSProperties = {
+  maxWidth: '78%', padding: '9px 13px', borderRadius: 14, fontSize: 13,
+};
+const OUT_BUBBLE: CSSProperties = { ...BUBBLE, background: 'var(--accent)', color: 'var(--bg)' };
+const IN_BUBBLE: CSSProperties = { ...BUBBLE, background: 'var(--surface-3)', color: 'var(--text)' };
+
+/** Centred and quiet: the server's own line, which nobody said. */
+const SYSTEM_LINE: CSSProperties = {
+  textAlign: 'center', fontSize: 11, color: 'var(--faint)', margin: '8px 0',
+};
+
+/** Who wrote it and when, under the words. */
+const BUBBLE_FOOT: CSSProperties = { fontSize: 10, opacity: 0.7, marginTop: 4 };
+
+/**
  * A loaded case, kept beside the id it was loaded for.
  *
  * There is no `loading` member: wanting a case with no result for it yet IS
@@ -167,6 +209,9 @@ export function Moderation() {
   const [list, setList] = useState<CaseListResponse | null>(null);
   const [categories, setCategories] = useState<ReportCategory[]>([]);
   const [assignees, setAssignees] = useState<FeedbackAssignee[]>([]);
+  /** The sender names a reply may go out under, loaded once for the page
+   *  rather than per case: they are the panel's, not a case's. */
+  const [identities, setIdentities] = useState<SupportIdentity[]>([]);
   const [error, setError] = useState('');
   // Set by the controls that change the query, cleared by the answer: the rows
   // on screen are dimmed while they still belong to the previous filter.
@@ -274,9 +319,12 @@ export function Moderation() {
 
   useEffect(() => { if (caseId !== null) loadDetail(caseId); }, [caseId, loadDetail]);
 
-  // The filter pickers, loaded once. Neither is remembered or toasted on
-  // failure, as on Support: an empty picker offers nothing to filter by, which
-  // is no claim about the cases either way.
+  // The pickers, loaded once. None is remembered or toasted on failure, as on
+  // Support: an empty picker offers nothing to choose from, which is no claim
+  // about the cases either way. The sender names are here with the filters
+  // because they belong to the panel and not to any one case -- fetched inside
+  // the case view they would be re-fetched every time an admin opened the next
+  // case in a queue.
   useEffect(() => {
     let live = true;
     api.reportCategories()
@@ -284,6 +332,9 @@ export function Moderation() {
       .catch(() => {});
     api.feedbackAssignees()
       .then(found => { if (live) setAssignees(found); })
+      .catch(() => {});
+    api.supportIdentities()
+      .then(found => { if (live) setIdentities(found); })
       .catch(() => {});
     return () => { live = false; };
   }, []);
@@ -459,7 +510,14 @@ export function Moderation() {
               <LoadError message={shown.message}
                          onRetry={() => { setOpened(null); loadDetail(caseId); }} />
             ) : (
-              <CaseView detail={shown.detail} onOpen={open} />
+              /* Keyed by the case, so moving to the next one in a queue
+                 starts its conversations clean. Without it React keeps this
+                 component's state across the swap -- and a half-written
+                 message is addressed to the people in one particular case.
+                 Carrying it into another is one Send away from telling the
+                 wrong travellers something about themselves. */
+              <CaseView key={shown.detail.case.id} detail={shown.detail}
+                        identities={identities} onOpen={open} />
             )}
           </section>
         )}
@@ -534,9 +592,15 @@ type Viewing =
  * report has no business learning either traveller's address. The assignee's
  * address is an admin's own and is labelled as such.
  */
-function CaseView({ detail, onOpen }: { detail: CaseDetail; onOpen: (which: number) => void }) {
+function CaseView({ detail, identities, onOpen }: {
+  detail: CaseDetail;
+  identities: SupportIdentity[];
+  onOpen: (which: number) => void;
+}) {
   const [viewing, setViewing] = useState<Viewing | null>(null);
-  const { case: record, photo, place, reporter, owner, evidence, duplicates, related } = detail;
+  const {
+    case: record, photo, place, reporter, owner, evidence, conversations, duplicates, related,
+  } = detail;
 
   // A public URL, so a plain <img> is the right thing -- and `imageUrl` is
   // what makes it safe: an absolute URL pointing anywhere but one of our own
@@ -707,6 +771,22 @@ function CaseView({ detail, onOpen }: { detail: CaseDetail; onOpen: (which: numb
           )}
         </div>
 
+        <Conversations
+          caseId={record.id}
+          sensitive={record.sensitive}
+          conversations={conversations}
+          /* The travellers' own names, which a message does not carry: the
+             case knows them by username, and an account named by an address
+             has none -- and no address of theirs is printed here anyway. */
+          names={{ reporter: reporter?.name ?? null, owner: owner?.name ?? null }}
+          identities={identities}
+          /* The same viewer the evidence grid opens, and the same `evidence`
+             shape: a picture on a case message is evidence too, and a second
+             Lightbox would be a second place to get the object URL's
+             lifecycle right. */
+          onView={item => setViewing({ kind: 'evidence', file: item })}
+        />
+
         {duplicates.length > 0 && (
           <Briefs title="Closed as duplicates of this" items={duplicates} onOpen={onOpen} />
         )}
@@ -744,6 +824,334 @@ function CaseView({ detail, onOpen }: { detail: CaseDetail; onOpen: (which: numb
         ) : null}
       </Lightbox>
     </>
+  );
+}
+
+/** A picture uploaded and waiting for the message that will claim it. */
+interface Attached {
+  /** From `uploadSupportFile`; a token nothing claims is swept after a day. */
+  token: string;
+  name: string;
+}
+
+/** One party's composer. */
+interface Draft {
+  text: string;
+  files: Attached[];
+}
+
+/**
+ * What this page has sent into one party's conversation, and which
+ * conversation it landed in.
+ *
+ * Kept beside `CaseDetail.conversations` rather than folded into it. The
+ * send answers the message plus `{id, ref}` and nothing else -- not the
+ * conversation's status, when it was opened, or whether it is resolved -- so
+ * a `CaseConversation` assembled here would be three invented fields printed
+ * as fact. This holds exactly what the server said. It is also how the
+ * owner's side stops being null without re-fetching the case: the first
+ * message creates that conversation and the reply names it, and re-reading
+ * the whole case to learn a reference we have just been handed would also
+ * throw away the other party's transcript and the admin's other draft.
+ */
+interface Started {
+  conversation: { id: number; ref: string };
+  messages: CaseMessage[];
+}
+
+const EMPTY_DRAFTS: Record<CaseParty, Draft> = {
+  reporter: { text: '', files: [] },
+  owner: { text: '', files: [] },
+};
+
+/**
+ * The reporter's conversation and the photo owner's, one at a time.
+ *
+ * The two exist separately on the server so that neither traveller can ever
+ * see a word of the other's, and the drafts are kept per party here for the
+ * same reason: a shared box would leave words written for the reporter
+ * sitting in front of the owner's transcript, one Send away from handing one
+ * traveller what was said about the other.
+ */
+function Conversations({ caseId, sensitive, conversations, names, identities, onView }: {
+  caseId: number;
+  /** Reported as explicit or hateful: the tiles say so before they load. */
+  sensitive: boolean;
+  conversations: Record<CaseParty, CaseConversation | null>;
+  names: Record<CaseParty, string | null>;
+  identities: SupportIdentity[];
+  onView: (file: CaseFileMeta) => void;
+}) {
+  const toast = useToast();
+  const { can } = usePerms();
+  const [party, setParty] = useState<CaseParty>('reporter');
+  const [sent, setSent] = useState<Partial<Record<CaseParty, Started>>>({});
+  const [drafts, setDrafts] = useState<Record<CaseParty, Draft>>(EMPTY_DRAFTS);
+  /** The sender name an admin chose, or '' while they have chosen none. */
+  const [picked, setPicked] = useState('');
+  const [sending, setSending] = useState(false);
+  const [attaching, setAttaching] = useState(false);
+
+  const draft = drafts[party];
+  const edit = (patch: (was: Draft) => Draft) =>
+    setDrafts(all => ({ ...all, [party]: patch(all[party]) }));
+
+  // Only the names that are switched on: `_usable_identity` answers 400 for a
+  // retired one, so offering it would be offering a message that cannot send.
+  const usable = identities.filter(item => item.enabled);
+  // Resolved in render rather than written into state by an effect, which
+  // would be a setState in an effect body and a second thing able to disagree
+  // with the list. The default is the one the admins marked `is_default`,
+  // which is also what the server falls back to when a message names no
+  // sender; any enabled name if none is marked, so that the select always
+  // shows the name the message will actually go out under instead of a blank
+  // the server quietly decides for us.
+  const fallback = usable.find(item => item.is_default) ?? usable[0];
+  const identity = usable.some(item => item.key === picked) ? picked : (fallback?.key ?? '');
+
+  const conv = conversations[party];
+  const started = sent[party];
+  // The loaded stretch of the transcript, then what we have added to it.
+  const messages = [...(conv?.messages ?? []), ...(started?.messages ?? [])];
+  const ref = conv?.ref ?? started?.conversation.ref;
+  const exists = conv !== null || started !== undefined;
+  const full = draft.files.length >= FILES_PER_MESSAGE;
+  // Mirrors the route's own "Message is empty": neither words nor a picture is
+  // a 400, so the control says so before the round trip.
+  const sendable = !sending && !attaching
+    && (draft.text.trim().length > 0 || draft.files.length > 0);
+
+  const attach = (event: ChangeEvent<HTMLInputElement>) => {
+    const chosen = [...(event.target.files ?? [])];
+    // Cleared so that picking the same picture again still fires a change.
+    event.target.value = '';
+    const room = FILES_PER_MESSAGE - draft.files.length;
+    if (chosen.length > room) {
+      toast.error(`A message carries at most ${FILES_PER_MESSAGE} pictures.`);
+    }
+    const take = chosen.slice(0, room);
+    if (take.length === 0) return;
+    setAttaching(true);
+    // All or none: a part-failed batch would leave an admin guessing which of
+    // their pictures is attached. The tokens of any that did upload are swept
+    // after a day, unclaimed and readable by nobody.
+    Promise.all(take.map(picture =>
+      api.uploadSupportFile(picture).then(up => ({ token: up.file_token, name: picture.name }))))
+      .then(ups => {
+        setAttaching(false);
+        edit(was => ({ ...was, files: [...was.files, ...ups].slice(0, FILES_PER_MESSAGE) }));
+      })
+      .catch(err => {
+        setAttaching(false);
+        toast.error(errorMessage(err, 'Could not attach that picture'));
+      });
+  };
+
+  const send = () => {
+    // Built key by key: the route takes a message with words, with pictures,
+    // or with both, and an empty `text` or `file_tokens` says something the
+    // admin did not.
+    const body: CaseMessageBody = { party };
+    if (identity) body.identity = identity;
+    const words = draft.text.trim();
+    if (words) body.text = words;
+    if (draft.files.length > 0) body.file_tokens = draft.files.map(item => item.token);
+    const to = party;
+    setSending(true);
+    api.sendCaseMessage(caseId, body)
+      .then(answer => {
+        setSending(false);
+        setSent(all => ({
+          ...all,
+          [to]: {
+            conversation: answer.conversation,
+            messages: [...(all[to]?.messages ?? []), answer.message],
+          },
+        }));
+        setDrafts(all => ({ ...all, [to]: { text: '', files: [] } }));
+      })
+      .catch(err => {
+        setSending(false);
+        // The server's own words, and the draft left exactly as it was typed.
+        // A 409 here means the traveller's account is gone: that is something
+        // an admin acts on, not a failure to retry, and clearing the box
+        // would throw away the only copy of what they had written.
+        toast.error(errorMessage(err, 'Could not send this message'));
+      });
+  };
+
+  return (
+    <div style={{ marginTop: 18 }}>
+      <div className="seg" role="group" aria-label="Conversation">
+        {PARTIES.map(which => (
+          <button key={which} type="button" aria-pressed={party === which}
+                  className={party === which ? 'active' : ''}
+                  onClick={() => setParty(which)}>
+            {PARTY_TAB[which]}
+          </button>
+        ))}
+      </div>
+      {/* The reference the traveller's app quotes, which is the half of the
+          conversation's identity worth showing an admin. */}
+      {ref && <div style={{ ...QUIET, marginTop: 6 }}>Conversation {ref}</div>}
+
+      <div className="panel-scroll-sm" style={{ marginTop: 10 }}>
+        {!exists ? (
+          /* Not an error and not an empty transcript. The owner's
+             conversation is made by the first message, so until then the key
+             is there with a null value -- and a blank panel would read as a
+             conversation whose messages had gone missing. */
+          <p style={QUIET}>
+            There is no conversation with the {PARTY_WORD[party]} yet —
+            the first message starts one.
+          </p>
+        ) : messages.length === 0 ? (
+          <p style={QUIET}>Nothing has been said in this conversation yet.</p>
+        ) : messages.map(item => (
+          <Entry key={item.id} message={item} traveller={names[party]}
+                 sensitive={sensitive} onView={onView} />
+        ))}
+      </div>
+
+      {!can('case.message') ? (
+        /* A Read-only admin may read a case. Offering them a composer would
+           be offering a control the route can only answer with 403, so it
+           says why instead of leaving a gap. */
+        <p style={{ ...QUIET, marginTop: 10 }}>
+          Your admin role may read this conversation but not write to it.
+        </p>
+      ) : (
+        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <textarea
+            className="input"
+            rows={3}
+            maxLength={2000}
+            aria-label={`Message to the ${PARTY_WORD[party]}`}
+            placeholder={`Write to the ${PARTY_WORD[party]}…`}
+            value={draft.text}
+            onChange={e => edit(was => ({ ...was, text: e.target.value }))}
+          />
+          {draft.files.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {draft.files.map(item => (
+                <span key={item.token} className="chip">
+                  {item.name}
+                  <button type="button" aria-label={`Remove ${item.name}`}
+                          onClick={() => edit(was => ({
+                            ...was, files: was.files.filter(f => f.token !== item.token),
+                          }))}>
+                    <X size={13} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <select className="input" style={{ width: 190 }} aria-label="Send as"
+                    value={identity} onChange={e => setPicked(e.target.value)}>
+              {usable.map(item => (
+                <option key={item.key} value={item.key}>{item.display_name}</option>
+              ))}
+            </select>
+            {full ? (
+              <span style={QUIET}>
+                {FILES_PER_MESSAGE} pictures — the most a message can carry.
+              </span>
+            ) : (
+              /* Narrowed: `.file-drop` is a full-width drop zone, and this
+                 one sits in a row of controls. */
+              <label className="file-drop" style={{ padding: '8px 12px' }}>
+                <Paperclip size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
+                {attaching
+                  ? 'Attaching…'
+                  : `Attach a picture (${draft.files.length} of ${FILES_PER_MESSAGE})`}
+                <input type="file" accept="image/*" multiple
+                       disabled={attaching} onChange={attach} />
+              </label>
+            )}
+            <button type="button" className="btn btn-primary" disabled={!sendable} onClick={send}>
+              <Send size={15} style={{ verticalAlign: -2, marginRight: 6 }} />
+              {sending ? 'Sending…' : 'Send'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One line of a transcript: somebody's message, or the server's own. */
+function Entry({ message, traveller, sensitive, onView }: {
+  message: CaseMessage;
+  /** The traveller's username, when the case knows one. */
+  traveller: string | null;
+  sensitive: boolean;
+  onView: (file: CaseFileMeta) => void;
+}) {
+  if (message.kind === 'status') {
+    /* Not anybody's words: the line the server posts when the case moves on.
+       Centred and quiet, the treatment the Support inbox gives it, because
+       as a reply bubble it would read as GoYo having said this to the
+       traveller -- and attributing it to a sender name would say an admin
+       typed it. */
+    return (
+      <div data-kind="status" style={SYSTEM_LINE} title={message.created_at}>
+        {message.text}
+      </div>
+    );
+  }
+
+  const mine = message.sender === 'support';
+  // A traveller's message carries no name of its own; the case knows them by
+  // username, and an account named by an address has none -- so a neutral
+  // word rather than the address, which this panel never prints.
+  const from = mine
+    ? (message.sender_name ?? 'GoYo Chat Support')
+    : (traveller ?? 'The traveller');
+
+  return (
+    <div
+      data-kind="text"
+      style={{
+        display: 'flex', justifyContent: mine ? 'flex-end' : 'flex-start', marginBottom: 8,
+      }}
+    >
+      <div style={mine ? OUT_BUBBLE : IN_BUBBLE}>
+        {message.text && <div style={{ whiteSpace: 'pre-wrap' }}>{message.text}</div>}
+        {message.files.length > 0 && (
+          <div style={{
+            display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: message.text ? 8 : 0,
+          }}>
+            {message.files.map(item => (item.deleted ? (
+              <div key={item.ref} style={GONE_TILE}>
+                <ImageOff size={18} />
+                <span>Deleted a week after the case was solved</span>
+              </div>
+            ) : (
+              /* `eager` for our own attachment and never for theirs, which is
+                 AuthedImage's own rule. Ours needs no evidence.view and
+                 writes no timeline line, so holding it back would only be a
+                 click in the way; asking for a traveller's file writes an
+                 `evidence_viewed` line per admin, per file, per hour, so a
+                 transcript that eagerly loaded ten of their photos would
+                 stamp ten lines the instant the case was opened and "this
+                 admin viewed this evidence" would stop meaning anything. */
+              <AuthedImage
+                key={item.ref}
+                ref_={item.ref}
+                alt={`Attachment ${item.ref}`}
+                eager={item.uploader === 'admin'}
+                sensitive={sensitive}
+                onClick={() => onView(item)}
+              />
+            )))}
+          </div>
+        )}
+        <div style={BUBBLE_FOOT} title={message.created_at}>
+          {from} · {timeAgo(message.created_at)}
+        </div>
+      </div>
+    </div>
   );
 }
 
