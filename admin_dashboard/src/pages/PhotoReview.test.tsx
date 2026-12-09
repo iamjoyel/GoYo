@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import { PhotoReview } from './PhotoReview';
 import { reasonFor } from '../lib/photoReview';
 import { ToastProvider } from '../components/Toast';
@@ -45,7 +46,11 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-const renderPage = () => render(<ToastProvider><PhotoReview /></ToastProvider>);
+// The page links to the Moderation Centre, so it needs a router above it;
+// rendered bare, the Link throws.
+const renderPage = () => render(
+  <MemoryRouter><ToastProvider><PhotoReview /></ToastProvider></MemoryRouter>,
+);
 
 const card = async (id: number) => {
   const img = await screen.findByAltText(new RegExp(`Traveller photo #${id} `));
@@ -153,6 +158,14 @@ describe('PhotoReview', () => {
     await new Promise(r => setTimeout(r, 20));
     expect(screen.getByText('Nothing waiting for review.')).toBeInTheDocument();
     expect(screen.queryByAltText(/Traveller photo #20 /)).not.toBeInTheDocument();
+  });
+
+  it('sends an admin looking for reports to the Moderation Centre', async () => {
+    renderPage();
+    const link = await screen.findByRole('link', { name: 'Moderation Centre' });
+    expect(link).toHaveAttribute('href', '/moderation');
+    // The flat Reports tab is gone: nothing here offers it any more.
+    expect(screen.queryByRole('button', { name: 'Reports' })).not.toBeInTheDocument();
   });
 
   it('an empty queue says so', async () => {

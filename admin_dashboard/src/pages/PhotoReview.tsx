@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Check, Trash2 } from 'lucide-react';
 import { api, errorMessage, imageUrl } from '../api';
 import type { PhotoReviewItem } from '../api';
 import { mediumPath, reasonFor } from '../lib/photoReview';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LoadError } from '../components/LoadError';
-import { PhotoReportsPanel } from '../components/PhotoReportsPanel';
 import { useToast } from '../components/toast-context';
 
 const muted = { fontSize: '0.75rem', color: 'var(--muted)' } as const;
@@ -88,66 +88,72 @@ function PhotoQueue() {
   };
 
   return (
-    <div className="card">
-      <div className="card-header" style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
+    <div className="panel">
+      {/* `.panel-head` already lays its children out in a row with a gap, so
+          only the justification is set here: its default pushes the two ends
+          apart, which would strand the count against the far edge instead of
+          leaving it beside the heading it counts. */}
+      <div className="panel-head" style={{ justifyContent: 'flex-start' }}>
         <h3 style={{ margin: 0 }}>Waiting for review</h3>
         {items && !loadError && <span style={muted} data-testid="review-count">{items.length}</span>}
       </div>
-      <p style={{ ...muted, margin: '6px 0 14px' }}>
-        Traveller photos the automatic check was unsure about, could not check, or that travellers reported.
-        Held photos are hidden from everyone but their owner until you approve them.
-      </p>
-      {loadError ? (
-        <LoadError message={loadError} onRetry={() => { setLoadError(''); reload(); }} />
-      ) : items === null ? (
-        <div className="spinner" />
-      ) : items.length === 0 ? (
-        <div style={{ ...muted, padding: '10px 12px', background: 'var(--surface-3)', borderRadius: 'var(--radius-sm)' }}>
-          Nothing waiting for review.
-        </div>
-      ) : (
-        <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 14 }}>
-          {items.map(item => {
-            const full = imageUrl(item.image_url);
-            const working = busy.has(item.id);
-            const where = item.place_name ?? `place #${item.place_id}`;
-            return (
-              <li key={item.id} data-photo style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {full ? (
-                  <a href={full} target="_blank" rel="noreferrer"
-                    aria-label={`Open traveller photo #${item.id} at ${where} full size`}>
-                    <Photo key={item.image_url} item={item} />
-                  </a>
-                ) : <Photo key={item.image_url} item={item} />}
-                <strong style={{ fontSize: '0.85rem' }}>{reasonFor(item)}</strong>
-                <span style={muted}>
-                  {where} · #{item.id} · {item.user_id != null ? `account ${item.user_id}` : 'no account'}
-                  {item.created_at ? ` · ${item.created_at.slice(0, 10)}` : ''}
-                  {item.pending ? ' · hidden' : ' · visible'}
-                </span>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    aria-label={`Approve photo #${item.id}`}
-                    disabled={working}
-                    onClick={() => approve(item)}
-                  >
-                    <Check size={14} /> Approve
-                  </button>
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    aria-label={`Reject photo #${item.id}`}
-                    disabled={working}
-                    onClick={() => setTarget(item)}
-                  >
-                    <Trash2 size={14} /> Reject
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      <div className="panel-body">
+        <p style={{ ...muted, margin: '6px 0 14px' }}>
+          Traveller photos the automatic check was unsure about, could not check, or that travellers reported.
+          Held photos are hidden from everyone but their owner until you approve them.
+        </p>
+        {loadError ? (
+          <LoadError message={loadError} onRetry={() => { setLoadError(''); reload(); }} />
+        ) : items === null ? (
+          <div className="spinner" />
+        ) : items.length === 0 ? (
+          <div style={{ ...muted, padding: '10px 12px', background: 'var(--surface-3)', borderRadius: 'var(--radius-sm)' }}>
+            Nothing waiting for review.
+          </div>
+        ) : (
+          <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 14 }}>
+            {items.map(item => {
+              const full = imageUrl(item.image_url);
+              const working = busy.has(item.id);
+              const where = item.place_name ?? `place #${item.place_id}`;
+              return (
+                <li key={item.id} data-photo style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {full ? (
+                    <a href={full} target="_blank" rel="noreferrer"
+                      aria-label={`Open traveller photo #${item.id} at ${where} full size`}>
+                      <Photo key={item.image_url} item={item} />
+                    </a>
+                  ) : <Photo key={item.image_url} item={item} />}
+                  <strong style={{ fontSize: '0.85rem' }}>{reasonFor(item)}</strong>
+                  <span style={muted}>
+                    {where} · #{item.id} · {item.user_id != null ? `account ${item.user_id}` : 'no account'}
+                    {item.created_at ? ` · ${item.created_at.slice(0, 10)}` : ''}
+                    {item.pending ? ' · hidden' : ' · visible'}
+                  </span>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      aria-label={`Approve photo #${item.id}`}
+                      disabled={working}
+                      onClick={() => approve(item)}
+                    >
+                      <Check size={14} /> Approve
+                    </button>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      aria-label={`Reject photo #${item.id}`}
+                      disabled={working}
+                      onClick={() => setTarget(item)}
+                    >
+                      <Trash2 size={14} /> Reject
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
 
       <ConfirmDialog
         isOpen={target !== null}
@@ -161,22 +167,27 @@ function PhotoQueue() {
   );
 }
 
-/** The photos waiting for a decision, and what travellers reported. */
+/** The photos waiting for a decision. */
 export function PhotoReview() {
-  const [tab, setTab] = useState<'photos' | 'reports'>('photos');
   return (
     <div>
       <div className="page-header">
         <div>
           <h1>Photo review</h1>
-          <p>Traveller photos waiting for a decision, and the reports travellers sent about them.</p>
-        </div>
-        <div className="seg" role="group" aria-label="Section">
-          <button className={tab === 'photos' ? 'active' : ''} aria-pressed={tab === 'photos'} onClick={() => setTab('photos')}>Photos</button>
-          <button className={tab === 'reports' ? 'active' : ''} aria-pressed={tab === 'reports'} onClick={() => setTab('reports')}>Reports</button>
+          <p>Traveller photos waiting for a decision.</p>
+          {/* Reports used to be a flat list on this page, one row per report
+              with no way to see the reporter and the owner together. The
+              Centre gathers every report about a photo into one case, with
+              both sides' panels, the evidence, the conversations, a timeline
+              and the moderation actions, so the link points there rather
+              than leaving an admin to guess where the reports went. */}
+          <p style={muted}>
+            Reports on travellers' photos are worked as cases in the{' '}
+            <Link to="/moderation">Moderation Centre</Link>.
+          </p>
         </div>
       </div>
-      {tab === 'photos' ? <PhotoQueue /> : <PhotoReportsPanel />}
+      <PhotoQueue />
     </div>
   );
 }
