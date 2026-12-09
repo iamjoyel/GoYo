@@ -5,7 +5,7 @@ fastapi==0.165.0
 # tested against, whose TestClient wants a different HTTP client package.
 # A transitive dependency this load-bearing should not float.
 starlette==1.10.0
-uvicorn==0.54.0
+uvicorn==0.55.0
 # WebSocket protocol support for uvicorn (Connect live push at /ws/connect).
 # Without it the containerised uvicorn 404s WebSocket upgrades.
 websockets==17.4
