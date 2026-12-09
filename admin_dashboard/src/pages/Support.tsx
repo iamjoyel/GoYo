@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Megaphone, MessageSquare, RotateCcw, Send } from 'lucide-react';
 import { api, errorMessage, SUPPORT_STATUSES } from '../api';
 import type {
-  FeedbackAssignee, SupportQuery, SupportStatus, SupportThreadDetail, SupportThreadSummary,
+  FeedbackAssignee, SupportConversationDetail, SupportQuery, SupportStatus,
+  SupportThreadDetail, SupportThreadSummary,
 } from '../api';
 import { LoadError } from '../components/LoadError';
 import { useToast } from '../components/toast-context';
@@ -39,14 +40,90 @@ type ListQuery = {
   status: 'All' | SupportStatus;
   /** An Active Admin's address, or "" for anyone. */
   assignee: string;
+  /** Which kinds of conversation the list is scoped to; see `KIND_DEFAULT`. */
+  kind: 'all' | 'general' | 'case';
 };
+
+/**
+ * Both kinds, deliberately.
+ *
+ * The server's own default is `general`, and for good reason: the inbox from
+ * before cases keyed every row by the traveller's address and opened it by
+ * address, so a case conversation -- addressed by conversation id, and whose
+ * detail is not told an address at all -- was a row that page could not open.
+ * Defaulting to `general` kept that panel honest rather than showing it rows
+ * it would mis-open.
+ *
+ * This page now keys its rows by `rowKey` and opens each kind through its own
+ * endpoint, so it opts into `all` on purpose: one admin, one inbox, both
+ * kinds. Do not "fix" this back to the server's default -- half the queue
+ * would silently disappear, and `waiting` and `counts` would follow it down.
+ */
+const KIND_DEFAULT: ListQuery['kind'] = 'all';
+
+const KIND_OPTIONS: { value: ListQuery['kind']; label: string }[] = [
+  { value: 'all', label: 'All conversations' },
+  { value: 'general', label: 'General only' },
+  { value: 'case', label: 'Cases only' },
+];
 
 const asRequest = (query: ListQuery): SupportQuery => ({
   page: query.page,
   page_size: PAGE_SIZE,
   status: query.status === 'All' ? '' : query.status,
   assignee: query.assignee,
+  kind: query.kind,
 });
+
+/**
+ * What identifies a row, now that one traveller can be several.
+ *
+ * A traveller has a general thread *and* one conversation per case they are a
+ * party to, and every one of those rows carries the same `email`. Keyed by
+ * address, all of them highlighted together and all of them opened the
+ * general thread.
+ *
+ * Tagged rather than `conversation_id ?? email`: that fallback puts two
+ * different namespaces in one string, so it would be correct only until an
+ * address looked numeric -- and it reads as if an id and an address were
+ * interchangeable, which is the exact confusion this page had.
+ */
+const generalKey = (email: string) => `general:${email}`;
+const convKey = (id: number) => `conv:${id}`;
+const rowKey = (t: SupportThreadSummary) =>
+  (t.kind === 'case' && t.conversation_id != null
+    ? convKey(t.conversation_id) : generalKey(t.email));
+
+/**
+ * The open conversation, as one value that knows which kind it is.
+ *
+ * A discriminated union rather than two nullable states, because two could
+ * both be set: a case conversation landing while a general thread was still
+ * on screen would leave the pane choosing between them, which is the family
+ * of bug the guards in this file already exist to prevent. One slot means the
+ * question "what is open" has exactly one answer, and `kind` makes reading
+ * the wrong shape a build error rather than a blank pane.
+ */
+type OpenDetail =
+  | { kind: 'general'; detail: SupportThreadDetail }
+  | { kind: 'case'; detail: SupportConversationDetail };
+
+/** The row key a loaded detail belongs to, so the pane can refuse one that
+ *  arrived for a conversation the admin has already left. */
+const detailKey = (open: OpenDetail) =>
+  (open.kind === 'general'
+    ? generalKey(open.detail.thread.email) : convKey(open.detail.conversation.id));
+
+/** A case's reference for a chip. Null on a report filed before cases had
+ *  references, so it falls back to `#<id>` exactly as the server's own `label`
+ *  does -- and says so plainly when the case itself is gone, rather than
+ *  rendering a chip with nothing in it. */
+const caseRefLabel = (ref: string | null | undefined, id: number | null | undefined) =>
+  ref || (id != null ? `#${id}` : 'No case reference');
+
+/** Likewise for the category: a report whose reason was never recorded
+ *  resolves to no category at all. */
+const categoryLabel = (label: string | null | undefined) => label || 'No category';
 
 /**
  * Support inbox.
@@ -64,7 +141,9 @@ const asRequest = (query: ListQuery): SupportQuery => ({
  */
 export default function Support() {
   const toast = useToast();
-  const [query, setQuery] = useState<ListQuery>({ page: 1, status: 'All', assignee: '' });
+  const [query, setQuery] = useState<ListQuery>({
+    page: 1, status: 'All', assignee: '', kind: KIND_DEFAULT,
+  });
   const [threads, setThreads] = useState<SupportThreadSummary[]>([]);
   /** Whole-table, for the chips — never a count of what is on screen. */
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -79,10 +158,18 @@ export default function Support() {
   // for it, reused here rather than written a second time.
   const [assignees, setAssignees] = useState<FeedbackAssignee[]>([]);
 
-  // The open conversation: its address, its payload, and whichever of the two
-  // arrived first.
-  const [selected, setSelected] = useState<string | null>(null);
-  const [detail, setDetail] = useState<SupportThreadDetail | null>(null);
+  // The open conversation: the row it was opened from, its payload, and
+  // whichever of the two arrived first.
+  //
+  // The *row* is the state and the key is derived from it, rather than storing
+  // the key and hunting the row back out of `threads`: a key alone cannot say
+  // which endpoint to re-ask, and the poll replaces every row object every 30
+  // seconds, so a lookup would miss the moment a conversation dropped off the
+  // page. Only the row's identity is read from it; its status and assignee
+  // come from the detail, which is the fresher of the two.
+  const [openRow, setOpenRow] = useState<SupportThreadSummary | null>(null);
+  const selected = openRow ? rowKey(openRow) : null;
+  const [detail, setDetail] = useState<OpenDetail | null>(null);
   const [detailError, setDetailError] = useState('');
   const [reply, setReply] = useState('');
   const [sending, setSending] = useState(false);
@@ -93,10 +180,12 @@ export default function Support() {
   // after a fast answer for the next would leave threads on screen that the
   // chips above them say are filtered out.
   const requestSeq = useRef(0);
-  // The address the conversation pane is showing, readable from a response
+  // The row key the conversation pane is showing, readable from a response
   // asked for before the selection moved on — and the flag that keeps the poll
-  // from pulling the admin onto a different thread.
-  const openEmail = useRef<string | null>(null);
+  // from pulling the admin onto a different conversation. A key and not an
+  // address: three of a traveller's rows share one address, so an address
+  // could no longer tell "still open" from "moved to their other one".
+  const openKey = useRef<string | null>(null);
 
   // Broadcast notice — pinned in the app's notification centre until the
   // traveller clears it, so it is the channel for things people must not miss.
@@ -133,34 +222,43 @@ export default function Support() {
    * loads a transcript — and it loads exactly the one being read. Fetching
    * the conversations the list is merely *showing* would put back the load
    * this rebuild exists to remove.
+   *
+   * Which endpoint depends on the row: a general thread is addressed by the
+   * traveller's address, a case conversation by its id. Reading `kind` is the
+   * only honest way to choose, which is why the server sends it.
    */
-  const loadDetail = useCallback((email: string) => {
+  const loadDetail = useCallback((row: SupportThreadSummary) => {
+    const key = rowKey(row);
     setDetailError('');
-    api.supportThread(email)
-      .then(data => { if (openEmail.current === email) setDetail(data); })
+    const request: Promise<OpenDetail> = row.kind === 'case' && row.conversation_id != null
+      ? api.conversationDetail(row.conversation_id)
+        .then(data => ({ kind: 'case', detail: data }))
+      : api.supportThread(row.email).then(data => ({ kind: 'general', detail: data }));
+    request
+      .then(open => { if (openKey.current === key) setDetail(open); })
       .catch(err => {
         // Only for the conversation still open: a slow answer for one the
         // admin has already moved off would otherwise report its failure
         // over the one they are reading.
-        if (openEmail.current !== email) return;
+        if (openKey.current !== key) return;
         setDetailError(errorMessage(err, 'Could not load this conversation'));
       });
   }, []);
 
   /** Open a conversation — one selection, one request. */
-  const openThread = useCallback((email: string) => {
-    // The ONE place the open conversation moves. `openEmail` exists only
+  const openThread = useCallback((row: SupportThreadSummary) => {
+    // The ONE place the open conversation moves. `openKey` exists only
     // because an async callback cannot read current state, so it has to
     // mirror `selected` exactly -- and it used to be reassigned by
     // loadDetail as well, which is how a refresh for a conversation the
     // admin had already left could make itself "the open one" again.
-    openEmail.current = email;
-    setSelected(email);
+    openKey.current = rowKey(row);
+    setOpenRow(row);
     // Cleared rather than left in place, so the pane cannot show the previous
     // traveller's messages under the new one's name for a moment.
     setDetail(null);
     setReply('');
-    loadDetail(email);
+    loadDetail(row);
   }, [loadDetail]);
 
   // Promise chain rather than async/await, so the state updates land in a
@@ -182,7 +280,7 @@ export default function Support() {
         // Only while nothing is open: the page's main surface should not start
         // empty, but a poll must never pull the admin off the conversation
         // they are in the middle of reading.
-        if (!openEmail.current && data.threads.length > 0) openThread(data.threads[0].email);
+        if (!openKey.current && data.threads.length > 0) openThread(data.threads[0]);
         // Resolving the last thread of the last page under a status filter
         // leaves the browser asking for a page past the end of the match,
         // which the server answers honestly with no rows. Ask for the last
@@ -227,8 +325,15 @@ export default function Support() {
     // Captured, not read again after the await: this is who the reply was
     // written for, and it stays the recipient even if the admin moves on
     // while it is in flight.
-    const to = selected;
-    if (!text || !to || sending) return;
+    const row = openRow;
+    // General threads only. `supportReply` posts to an *address*, so with a
+    // case conversation open it would not fail -- it would quietly land in
+    // that traveller's general thread, under a case the reply answers. The
+    // composer is not rendered for a case row at all; this is the second line
+    // of that defence, where the request is actually made.
+    if (!text || !row || row.kind === 'case' || sending) return;
+    const to = row.email;
+    const key = rowKey(row);
     setSending(true);
     try {
       await api.supportReply(to, text);
@@ -238,9 +343,9 @@ export default function Support() {
       // to one traveller wiped a half-typed answer to another and pulled
       // their transcript out from under them -- leaving the pane showing one
       // conversation while the reply box was still addressed to the other.
-      if (openEmail.current === to) {
+      if (openKey.current === key) {
         setReply('');
-        loadDetail(to);
+        loadDetail(row);
       }
       // Always: a reply clears this thread's unread count and the `waiting`
       // figure in the header, whichever conversation is now open.
@@ -260,16 +365,25 @@ export default function Support() {
    * because `counts`, `total` and which threads still match the filter all
    * move with a status change, and the response is the only honest source for
    * the whole-table figures.
+   *
+   * General threads only, for the same reason `send` is: this route is keyed
+   * by address, and a case conversation resolves and assigns through
+   * `updateConversation(id, …)` instead. Those controls are the next task;
+   * until then a case row renders none of them, and this returns early rather
+   * than resolve the wrong record.
    */
   const patchThread = (
     patch: { status?: SupportStatus; assignee_email?: string | null },
     done: string,
   ) => {
-    if (!selected || saving) return;
+    const row = openRow;
+    if (!row || row.kind === 'case' || saving) return;
+    const key = rowKey(row);
     setSaving(true);
-    api.updateSupportThread(selected, patch)
+    api.updateSupportThread(row.email, patch)
       .then(thread => {
-        setDetail(prev => (prev && openEmail.current === selected ? { ...prev, thread } : prev));
+        setDetail(prev => (prev && prev.kind === 'general' && openKey.current === key
+          ? { kind: 'general', detail: { ...prev.detail, thread } } : prev));
         toast.success(done);
         load();
       })
@@ -317,9 +431,14 @@ export default function Support() {
   // "No one has asked anything yet" is a claim about the whole table, so it
   // comes from the whole-table counts; a zero `total` only means this filter
   // matched nothing.
-  const emptyMessage = allCount === 0
+  //
+  // With one exception, and it is the kind filter: the server counts `counts`
+  // over the same scope it filters by, so under "Cases only" a zero sum means
+  // there are no case conversations -- not that nobody has ever asked
+  // anything. Only "All conversations" is counted over the whole table.
+  const emptyMessage = allCount === 0 && query.kind === 'all'
     ? 'No one has asked anything yet.'
-    : query.assignee
+    : query.assignee || query.kind !== 'all'
       ? 'No conversations match these filters.'
       : query.status === 'All'
         ? 'No conversations match this filter.'
@@ -333,7 +452,9 @@ export default function Support() {
    * another -- the pairing the guards above make unlikely, this makes
    * impossible. A mismatch renders the spinner until the right one lands.
    */
-  const openDetail = detail && detail.thread.email === selected ? detail : null;
+  const open = detail && detailKey(detail) === selected ? detail : null;
+  const openDetail = open?.kind === 'general' ? open.detail : null;
+  const openCase = open?.kind === 'case' ? open.detail : null;
   const thread = openDetail?.thread ?? null;
   const resolved = thread?.status === 'Resolved';
 
@@ -428,7 +549,24 @@ export default function Support() {
               leaving every other matching conversation just as unreachable.
               The bar stays put through a loading or failed state, so the
               filter doing the narrowing is always the one on screen. */}
-          <div className="panel-head" style={{ padding: '12px 14px' }}>
+          <div className="panel-head" style={{ padding: '12px 14px', display: 'grid', gap: 8 }}>
+            {/* Which kinds of conversation the list is scoped to. It goes to
+                the server like every other filter: a page that kept all the
+                rows and hid some of them would be hiding this page's rows
+                while leaving every other matching conversation just as
+                unreachable, and `waiting` and `counts` would still be
+                counting both kinds. */}
+            <select
+              className="input"
+              style={{ width: '100%' }}
+              aria-label="Filter by kind"
+              value={query.kind}
+              onChange={e => filterBy({ kind: e.target.value as ListQuery['kind'] })}
+            >
+              {KIND_OPTIONS.map(o => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </select>
             <select
               className="input"
               style={{ width: '100%' }}
@@ -456,9 +594,9 @@ export default function Support() {
             <div className="panel-scroll">
               {threads.map(t => (
                 <button
-                  key={t.email}
+                  key={rowKey(t)}
                   type="button"
-                  onClick={() => openThread(t.email)}
+                  onClick={() => openThread(t)}
                   style={{
                     display: 'block', width: '100%', textAlign: 'left',
                     padding: '12px 14px', border: 'none', cursor: 'pointer',
@@ -470,9 +608,13 @@ export default function Support() {
                     // --panel-hover nor the teal exist as tokens here.
                     color: 'var(--text)',
                     font: 'inherit',
-                    borderLeft: t.email === selected
+                    // The row key, not the address: a traveller's general
+                    // thread and each of their case conversations all carry
+                    // the same address, so comparing it highlighted all
+                    // three at once and opened one of them for all three.
+                    borderLeft: rowKey(t) === selected
                       ? '3px solid var(--accent)' : '3px solid transparent',
-                    background: t.email === selected
+                    background: rowKey(t) === selected
                       ? 'var(--surface-3)' : 'transparent',
                   }}
                 >
@@ -486,6 +628,26 @@ export default function Support() {
                       </span>
                     )}
                   </div>
+                  {/* What kind of row this is, said in the two things that
+                      actually distinguish one case conversation from another:
+                      the reference an admin can search for, and what it was
+                      reported under. A general thread shows neither, so the
+                      presence of the chips is itself the distinction at a
+                      glance. Both values are nullable even on a case row --
+                      see caseRefLabel and categoryLabel for what they say
+                      then, which is never a chip with nothing in it. */}
+                  {t.kind === 'case' && (
+                    <div style={{
+                      display: 'flex', gap: 5, marginTop: 4, flexWrap: 'wrap',
+                    }}>
+                      <span className="badge badge-neutral" style={{ fontSize: 10 }}>
+                        {caseRefLabel(t.case_ref, t.case_id)}
+                      </span>
+                      <span className="badge badge-neutral" style={{ fontSize: 10 }}>
+                        {categoryLabel(t.category_label)}
+                      </span>
+                    </div>
+                  )}
                   {/* The newest message, one line of it. This is what the list
                       carries now instead of the conversation it came from. */}
                   {t.preview && (
@@ -557,7 +719,108 @@ export default function Support() {
               Pick a conversation.
             </div>
           ) : detailError ? (
-            <LoadError message={detailError} onRetry={() => loadDetail(selected)} />
+            <LoadError
+              message={detailError}
+              onRetry={() => { if (openRow) loadDetail(openRow); }}
+            />
+          ) : openCase ? (
+            /* A case conversation. Read-only for now: see the note under the
+               transcript for why it has no composer. */
+            <>
+              <div className="panel-head">
+                <div style={{ minWidth: 0 }}>
+                  <h2 style={ONE_LINE}>
+                    {/* Null for an account that was named by an address, and
+                        there is no address here to fall back to -- a case
+                        names a traveller by account id and username, and this
+                        payload is deliberately not sent one. */}
+                    {openCase.conversation.user_name || 'This traveller'}
+                  </h2>
+                  {/* What identifies the conversation in place of an address:
+                      the case it is about, what it was reported under, and
+                      which side of it is talking. The two parties have
+                      separate conversations so that neither can ever see the
+                      other's words, so which one this is matters. */}
+                  <div style={{
+                    display: 'flex', gap: 5, marginTop: 4, flexWrap: 'wrap',
+                  }}>
+                    <span className="badge badge-neutral">
+                      {caseRefLabel(openCase.case?.case_ref, openCase.case?.id)}
+                    </span>
+                    <span className="badge badge-neutral">
+                      {categoryLabel(openCase.case?.category_label)}
+                    </span>
+                    <span className="badge badge-neutral">
+                      {openCase.conversation.party === 'owner' ? 'Photo owner' : 'Reporter'}
+                    </span>
+                  </div>
+                </div>
+                <span className="badge badge-neutral">{openCase.conversation.status}</span>
+              </div>
+              <div className="panel-body panel-scroll-sm">
+                {openCase.messages.length === 0 ? (
+                  <div className="empty-state" style={{ padding: 16 }}>
+                    No messages in this conversation.
+                  </div>
+                ) : openCase.messages.map(m => (m.kind === 'status' ? (
+                  /* Not anybody's words: a line the server posted when the
+                     case moved on. Centred and quiet, so it cannot be read
+                     as something an admin said to the traveller. */
+                  <div
+                    key={m.id}
+                    style={{
+                      textAlign: 'center', fontSize: 11, color: 'var(--faint)',
+                      margin: '8px 0',
+                    }}
+                  >
+                    {m.text}
+                  </div>
+                ) : (
+                  <div
+                    key={m.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: m.sender === 'support' ? 'flex-end' : 'flex-start',
+                      marginBottom: 8,
+                    }}
+                  >
+                    {/* The same two treatments the general transcript uses,
+                        for the same contrast reasons spelled out there. */}
+                    <div
+                      style={{
+                        maxWidth: '78%', padding: '9px 13px', borderRadius: 14,
+                        fontSize: 13, whiteSpace: 'pre-wrap',
+                        background: m.sender === 'support'
+                          ? 'var(--accent)' : 'var(--surface-3)',
+                        color: m.sender === 'support' ? 'var(--bg)' : 'var(--text)',
+                      }}
+                    >
+                      {m.text}
+                      <div style={{ fontSize: 10, opacity: 0.7, marginTop: 4 }}>
+                        {[m.sender === 'support' ? m.sender_name : null, timeAgo(m.created_at)]
+                          .filter(Boolean).join(' · ')}
+                      </div>
+                    </div>
+                  </div>
+                )))}
+              </div>
+              {/* No composer and no status controls here on purpose. Every
+                  control on the general thread below is keyed by the
+                  traveller's ADDRESS -- supportReply and updateSupportThread
+                  -- and this conversation is keyed by its id. Rendering them
+                  would not fail: a reply would quietly land in the
+                  traveller's general thread, and Resolve would finish that
+                  thread instead of this conversation. The id-keyed pair
+                  (sendConversationMessage, updateConversation) is the next
+                  two tasks. */}
+              <div style={{
+                padding: 12, borderTop: '1px solid var(--border,#e5e7eb)',
+                fontSize: 12, color: 'var(--muted)',
+              }}>
+                Writing back from a case conversation is not wired up yet —
+                answer this one from the Moderation Centre.
+              </div>
+            </>
           ) : !openDetail || !thread ? (
             <div className="spinner" />
           ) : (

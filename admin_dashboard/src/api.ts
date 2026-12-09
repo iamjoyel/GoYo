@@ -130,16 +130,17 @@ export interface SupportThreadSummary {
    * because the narrowing a union would buy is only partial: `conversation_id`
    * and `party` are the two fields a case row is guaranteed to carry, so the
    * other three would stay nullable inside the case member and the union
-   * would have bought a cast at every call site for very little. The fields
-   * are optional on top of that because the pre-cases Support page and its
-   * fixtures were written before any of them existed; the server always sends
-   * all six, so read `kind ?? 'general'` and take an absent field as a server
-   * from before cases rather than as a case row.
+   * would have bought a cast at every call site for very little.
+   *
+   * This one is **required** while the five below are optional: it is the
+   * discriminant, so a row without it is a row no page can place. The other
+   * five are only ever meaningful on a case row, which `kind` is what says.
    */
-  kind?: 'general' | 'case';
+  kind: 'general' | 'case';
   /** How the case routes address this conversation. Null on a general
-   *  thread, which is addressed by `email` instead -- which is exactly why
-   *  the list defaults to general threads alone; see `SupportQuery.kind`. */
+   *  thread, which is addressed by `email` instead -- so a page showing
+   *  both kinds cannot key its rows by address alone; see
+   *  `SupportQuery.kind`. */
   conversation_id?: number | null;
   /** Which side of the case is talking: the reporter, or the photo's owner.
    *  Null on a general thread, never on a case row. */
@@ -191,13 +192,19 @@ export interface SupportQuery {
   /**
    * general, case or all; anything else is a 400.
    *
-   * The server's default is **general**, and the panel must not quietly
-   * widen it. The inbox from before cases keys its rows by the traveller's
-   * address and opens them by address, so a case row -- addressed by
-   * conversation id, and whose detail carries no address at all -- is a row
-   * that page could not open. `waiting` and `counts` are counted over the
-   * same scope on purpose, so the header's numbers and the list always agree
-   * about which conversations are being counted.
+   * The server's default is **general**, and it stays that way for older
+   * clients: the inbox from before cases keyed its rows by the traveller's
+   * address and opened them by address, so a case row -- addressed by
+   * conversation id, and whose detail carries no address at all -- was a row
+   * that page could not open.
+   *
+   * The Support page now asks for `all` deliberately, because it can key a
+   * row by conversation id and open either kind; see KIND_DEFAULT in
+   * pages/Support.tsx for the whole argument. `waiting` and `counts` are
+   * counted over whatever scope was asked for, on purpose, so the header's
+   * numbers and the list always agree about which conversations are being
+   * counted -- which also means a zero under a narrowed scope is not a
+   * claim that nobody has asked anything.
    */
   kind?: 'general' | 'case' | 'all';
   /** One case's reference; upper-cased server-side. It implies
