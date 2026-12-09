@@ -57,6 +57,7 @@ const KIND_LABEL: Record<ActionKind, string> = {
   nearby_restricted: 'Nearby restricted',
   connect_restricted: 'Connect restricted',
   suspended: 'Suspended',
+  photos_restricted: 'Photo uploads restricted',
 };
 
 /** What each kind does, in the words the form shows before it is issued. */
@@ -65,6 +66,7 @@ const KIND_EFFECT: Record<ActionKind, string> = {
   nearby_restricted: 'No new Nearby certificate and no linking from Nearby.',
   connect_restricted: 'No likes, intros or messages on Connect, and hidden from others. They can still read.',
   suspended: 'Signed out everywhere and unable to sign in.',
+  photos_restricted: 'No new or replaced spot photos. Evidence and support attachments still work, so they can answer the case this came from.',
 };
 
 const statusBadge = (s: SafetyStatus) =>

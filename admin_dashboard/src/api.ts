@@ -250,8 +250,14 @@ export type SafetyStatus = 'Open' | 'Under review' | 'Actioned' | 'Dismissed';
 export const SAFETY_STATUSES: SafetyStatus[] = ['Open', 'Under review', 'Actioned', 'Dismissed'];
 export const SAFETY_REASONS = ['harassment', 'spam', 'impersonation', 'suspicious', 'threats', 'other'] as const;
 export const SAFETY_SOURCES = ['nearby', 'nearby_legacy', 'connect'] as const;
-export type ActionKind = 'warning' | 'nearby_restricted' | 'connect_restricted' | 'suspended';
-export const ACTION_KINDS: ActionKind[] = ['warning', 'nearby_restricted', 'connect_restricted', 'suspended'];
+// Five, in the server's order (main.py's ACTION_KINDS). photos_restricted
+// arrived with the Moderation Centre and is issued from a case as well as
+// from here, so this list has to carry it or such an action renders as a
+// blank in every table that looks a kind up by name.
+export type ActionKind = 'warning' | 'nearby_restricted' | 'connect_restricted' | 'suspended'
+  | 'photos_restricted';
+export const ACTION_KINDS: ActionKind[] = ['warning', 'nearby_restricted', 'connect_restricted',
+  'suspended', 'photos_restricted'];
 
 /**
  * One row of the queue. `reporter` arrives masked (`a***@domain`): enough to
