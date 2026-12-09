@@ -3,6 +3,8 @@ import {
   MapPin, Settings, Coins, Inbox, ShieldAlert, Images,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { canEnter } from './lib/permissions';
+import type { NavArea } from './lib/permissions';
 
 /**
  * The one place the panel's navigation is described.
@@ -23,8 +25,13 @@ export interface NavItem {
   title?: string;
   icon: ReactNode;
   group: 'Overview' | 'Content' | 'System';
+  /** Which area of /api/admin this page needs. Defaults to 'panel'. */
+  area?: NavArea;
 }
 
+// An absent `area` means 'panel': the general panel, which a Moderator and a
+// Support Agent cannot enter at all. Only the three casework/moderation pages
+// below say otherwise, so a new page is gated the strictest way by default.
 export const NAV: NavItem[] = [
   { path: '/', name: 'Dashboard', icon: <LayoutDashboard size={18} />, group: 'Overview' },
   { path: '/analytics', name: 'Analytics', title: 'Analytics & Reports', icon: <BarChart3 size={18} />, group: 'Overview' },
@@ -33,14 +40,37 @@ export const NAV: NavItem[] = [
   { path: '/deletion-requests', name: 'Deletion Requests', icon: <UserX size={18} />, group: 'Overview' },
   { path: '/content', name: 'Content Manager', icon: <FileText size={18} />, group: 'Content' },
   { path: '/locations', name: 'Locations', title: 'Map Locations', icon: <MapPin size={18} />, group: 'Content' },
-  { path: '/support', name: 'Support', icon: <MessageSquare size={18} />, group: 'Content' },
+  { path: '/support', name: 'Support', icon: <MessageSquare size={18} />, group: 'Content', area: 'casework' },
+  // Panel, not casework, however much it looks like casework: _CASEWORK grants
+  // only GET /api/admin/feedback/assignees, not /api/admin/feedback, so the
+  // page itself would 403 for a Moderator.
   { path: '/feedback', name: 'Feedback', title: 'Tester feedback', icon: <Inbox size={18} />, group: 'Content' },
-  { path: '/safety', name: 'Safety', title: 'Safety & moderation', icon: <ShieldAlert size={18} />, group: 'Content' },
-  { path: '/photo-review', name: 'Photo review', title: 'Traveller photo review', icon: <Images size={18} />, group: 'Content' },
+  { path: '/safety', name: 'Safety', title: 'Safety & moderation', icon: <ShieldAlert size={18} />, group: 'Content', area: 'moderation' },
+  { path: '/photo-review', name: 'Photo review', title: 'Traveller photo review', icon: <Images size={18} />, group: 'Content', area: 'moderation' },
   { path: '/settings', name: 'Settings', icon: <Settings size={18} />, group: 'System' },
 ];
 
 export const NAV_GROUPS: NavItem['group'][] = ['Overview', 'Content', 'System'];
+
+/**
+ * The nav entries an admin acting with `role` can actually open.
+ *
+ * Note the asymmetry with `can`, which is deliberate and looks like a bug:
+ * `role` is null until /me answers, and `effectiveRole(null)` is
+ * 'super_admin', so before /me lands the FULL nav shows.
+ *
+ * For an action, unknown means no -- `can` is false until /me answers, so a
+ * gated button is never shown and then withdrawn. For navigation, unknown
+ * means everything, because every admin that existed before roles has a NULL
+ * `admin_role` and is a grandfathered Super Admin: the overwhelmingly common
+ * case must not watch its sidebar pop into existence. The cost is that a
+ * Moderator may, for one paint, see links that lead to a 403 -- which is
+ * exactly what they would get today, before roles reached the panel at all.
+ * Shown-then-hidden for the rare restricted role beats hidden-then-shown for
+ * everybody.
+ */
+export const navFor = (role: string | null | undefined): NavItem[] =>
+  NAV.filter(item => canEnter(role, item.area ?? 'panel'));
 
 /**
  * The topbar heading for a path. An unknown path gets "Not found" rather than

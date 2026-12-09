@@ -3,7 +3,8 @@ import { LogOut, X } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { api } from '../api';
 import { auth } from '../auth';
-import { NAV, NAV_GROUPS } from '../nav';
+import { NAV_GROUPS, navFor } from '../nav';
+import { usePerms } from './perms-context';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -13,6 +14,11 @@ interface SidebarProps {
 export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const session = auth.get();
   const initial = (session?.user_name || 'A').charAt(0).toUpperCase();
+  // See `navFor`: a null role (no answer from /me yet) deliberately shows the
+  // whole nav rather than nothing, because almost every admin is a
+  // grandfathered Super Admin.
+  const { role } = usePerms();
+  const visible = navFor(role);
 
   return (
     <aside className={`sidebar ${isOpen ? 'open' : ''}`}>
@@ -31,25 +37,33 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
         {/* A keyed Fragment, not a wrapper element: .sidebar-nav is a flex
             column with a 2px gap, and wrapping each group in a div would make
             the group the flex child and collapse the gap between its items. */}
-        {NAV_GROUPS.map(group => (
-          <Fragment key={group}>
-            <div className="nav-section">{group}</div>
-            {NAV.filter(item => item.group === group).map(item => (
-              <NavLink
-                key={item.path}
-                to={item.path}
-                onClick={onClose}
-                // `end` on the index route only, or "/" would stay highlighted
-                // on every page, since every path starts with it.
-                end={item.path === '/'}
-                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-              >
-                {item.icon}
-                <span>{item.name}</span>
-              </NavLink>
-            ))}
-          </Fragment>
-        ))}
+        {NAV_GROUPS.map(group => {
+          const items = visible.filter(item => item.group === group);
+          // Nothing left in the group, nothing printed. A heading on its own
+          // -- which is what Overview and System become for a Moderator --
+          // reads as a sidebar that failed to load rather than one that is
+          // deliberately short.
+          if (items.length === 0) return null;
+          return (
+            <Fragment key={group}>
+              <div className="nav-section">{group}</div>
+              {items.map(item => (
+                <NavLink
+                  key={item.path}
+                  to={item.path}
+                  onClick={onClose}
+                  // `end` on the index route only, or "/" would stay highlighted
+                  // on every page, since every path starts with it.
+                  end={item.path === '/'}
+                  className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+                >
+                  {item.icon}
+                  <span>{item.name}</span>
+                </NavLink>
+              ))}
+            </Fragment>
+          );
+        })}
       </nav>
 
       <div className="sidebar-footer">
