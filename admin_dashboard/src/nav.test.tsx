@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { Sidebar } from './components/Sidebar';
 import { PermsContext } from './components/perms-context';
 import type { PermsApi } from './components/perms-context';
-import { NAV, navFor } from './nav';
+import { NAV, navFor, titleFor } from './nav';
 
 /**
  * Sidebar's Log out button calls `api.signOut()`. Nothing here clicks it, but
@@ -53,16 +53,16 @@ const PANEL_ONLY = [
 
 describe('navFor', () => {
   it('lets a Moderator into casework and moderation, and nothing else', () => {
-    expect(paths('moderator')).toEqual(['/support', '/safety', '/photo-review']);
+    expect(paths('moderator')).toEqual(['/support', '/safety', '/photo-review', '/moderation']);
   });
 
   it('lets a Support Agent into casework only', () => {
-    expect(paths('support_agent')).toEqual(['/support']);
+    expect(paths('support_agent')).toEqual(['/support', '/moderation']);
   });
 
   it('lets a Super Admin into every page', () => {
     expect(navFor('super_admin')).toEqual(NAV);
-    expect(navFor('super_admin')).toHaveLength(12);
+    expect(navFor('super_admin')).toHaveLength(13);
   });
 
   /**
@@ -79,17 +79,64 @@ describe('navFor', () => {
 
   it('treats a role string this build does not know as read-only', () => {
     expect(navFor('incident_commander')).toEqual(navFor('read_only'));
-    expect(navFor('incident_commander')).toHaveLength(12);
+    expect(navFor('incident_commander')).toHaveLength(13);
+  });
+});
+
+describe('titleFor', () => {
+  it('gives an exact path the title it carries, where one is spelled out', () => {
+    expect(titleFor('/analytics')).toBe('Analytics & Reports');
+  });
+
+  it('falls back to the sidebar label where the two should match', () => {
+    expect(titleFor('/support')).toBe('Support');
+  });
+
+  it('heads the Moderation Centre, and one case under it, the same way', () => {
+    expect(titleFor('/moderation')).toBe('Moderation Centre');
+    expect(titleFor('/moderation/42')).toBe('Moderation Centre');
+  });
+
+  /**
+   * The test a naive `startsWith` fails. `/moderationx` is a different word,
+   * not a path inside the Moderation Centre, so it must stay unknown: a
+   * prefix only counts when the next character is a `/`.
+   */
+  it('does not take a longer word as a path under the entry', () => {
+    expect(titleFor('/moderationx')).toBe('Not found');
+  });
+
+  /**
+   * `prefix` is opt-in, and this is what that buys. `/users` does not set it,
+   * so `/users/42` is as unknown as a path nobody registered -- which is
+   * honest, because App.tsx registers no route there either.
+   */
+  it('answers "Not found" for an unknown path, and under an entry without prefix', () => {
+    expect(titleFor('/nope')).toBe('Not found');
+    expect(titleFor('/users/42')).toBe('Not found');
+  });
+
+  /**
+   * The Dashboard sits at '/', which is a prefix of literally every path. It
+   * has no `prefix` flag, so it must not head the whole panel -- and the
+   * `/`-bounded check must not quietly make it match either, which it would
+   * if the boundary were tested as `path + '/'` against a '/' path.
+   */
+  it('does not let the Dashboard at "/" swallow every other path', () => {
+    expect(titleFor('/')).toBe('Dashboard');
+    expect(titleFor('/nope')).toBe('Not found');
+    expect(titleFor('/users/42')).toBe('Not found');
   });
 });
 
 describe('the sidebar', () => {
-  it('shows a Moderator their three pages and no others', () => {
+  it('shows a Moderator their four pages and no others', () => {
     renderSidebar('moderator');
 
     expect(screen.getByRole('link', { name: 'Support' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Safety' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Photo review' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Moderation Centre' })).toBeInTheDocument();
 
     for (const name of PANEL_ONLY) {
       expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
@@ -108,19 +155,21 @@ describe('the sidebar', () => {
     expect(screen.getByText('Content')).toBeInTheDocument();
   });
 
-  it('shows a Support Agent Support alone, under Content alone', () => {
+  it('shows a Support Agent their casework pages, under Content alone', () => {
     renderSidebar('support_agent');
 
-    expect(screen.getAllByRole('link').map(a => a.textContent)).toEqual(['Support']);
+    expect(screen.getAllByRole('link').map(a => a.textContent)).toEqual([
+      'Support', 'Moderation Centre',
+    ]);
     expect(screen.queryByText('Overview')).not.toBeInTheDocument();
     expect(screen.queryByText('System')).not.toBeInTheDocument();
     expect(screen.getByText('Content')).toBeInTheDocument();
   });
 
-  it('shows a Super Admin all twelve entries and all three headings', () => {
+  it('shows a Super Admin all thirteen entries and all three headings', () => {
     renderSidebar('super_admin');
 
-    expect(screen.getAllByRole('link')).toHaveLength(12);
+    expect(screen.getAllByRole('link')).toHaveLength(13);
     expect(screen.getByText('Overview')).toBeInTheDocument();
     expect(screen.getByText('Content')).toBeInTheDocument();
     expect(screen.getByText('System')).toBeInTheDocument();

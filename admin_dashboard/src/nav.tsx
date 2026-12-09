@@ -1,6 +1,6 @@
 import {
   MessageSquare, LayoutDashboard, BarChart3, Users, UserX, FileText,
-  MapPin, Settings, Coins, Inbox, ShieldAlert, Images,
+  MapPin, Settings, Coins, Inbox, ShieldAlert, Images, ClipboardList,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { canEnter } from './lib/permissions';
@@ -27,6 +27,15 @@ export interface NavItem {
   group: 'Overview' | 'Content' | 'System';
   /** Which area of /api/admin this page needs. Defaults to 'panel'. */
   area?: NavArea;
+  /**
+   * Whether a path *under* this one also gets this title, e.g. the Moderation
+   * Centre's /moderation/42. Opt-in, because most pages have nothing beneath
+   * them and a path under one of those is genuinely unknown: /users/42 is a
+   * route App.tsx never registered, and heading it "User Management" would
+   * dress up a Not-found page as a working one. Only a page that really does
+   * own its subtree says so here.
+   */
+  prefix?: boolean;
 }
 
 // An absent `area` means 'panel': the general panel, which a Moderator and a
@@ -47,6 +56,10 @@ export const NAV: NavItem[] = [
   { path: '/feedback', name: 'Feedback', title: 'Tester feedback', icon: <Inbox size={18} />, group: 'Content' },
   { path: '/safety', name: 'Safety', title: 'Safety & moderation', icon: <ShieldAlert size={18} />, group: 'Content', area: 'moderation' },
   { path: '/photo-review', name: 'Photo review', title: 'Traveller photo review', icon: <Images size={18} />, group: 'Content', area: 'moderation' },
+  // Casework, not moderation: /api/admin/cases is under _CASEWORK, so a
+  // Support Agent -- who has no photo-review and no safety -- still works
+  // cases and must be able to reach them.
+  { path: '/moderation', name: 'Moderation Centre', icon: <ClipboardList size={18} />, group: 'Content', area: 'casework', prefix: true },
   { path: '/settings', name: 'Settings', icon: <Settings size={18} />, group: 'System' },
 ];
 
@@ -76,9 +89,28 @@ export const navFor = (role: string | null | undefined): NavItem[] =>
  * The topbar heading for a path. An unknown path gets "Not found" rather than
  * falling back to "Dashboard", which is what made the drift invisible: a page
  * with no entry looked like a working Dashboard instead of a missing title.
+ *
+ * An exact entry is tried first, so a `prefix` page can never steal a title
+ * from a path that has one of its own. Only then do the `prefix` entries get
+ * a look, and only at a `/`-bounded prefix: `/moderation/42` is a case inside
+ * the Moderation Centre, while `/moderationx` is a different word altogether
+ * and stays unknown. The longest match wins, so adding a `/moderation/settings`
+ * entry later heads that page itself rather than being shadowed by the parent.
  */
 export const titleFor = (pathname: string): string => {
-  const item = NAV.find(n => n.path === pathname);
-  if (!item) return 'Not found';
-  return item.title ?? item.name;
+  const exact = NAV.find(n => n.path === pathname);
+  if (exact) return exact.title ?? exact.name;
+
+  // The boundary is checked on what FOLLOWS the entry's path, not by appending
+  // a slash to it: '/' has no `prefix`, but were one ever added, appending
+  // would turn it into '//' and match nothing, hiding the mistake instead of
+  // making it work. Leaving the remainder to speak keeps the rule one rule.
+  let best: NavItem | undefined;
+  for (const item of NAV) {
+    if (!item.prefix || !pathname.startsWith(item.path)) continue;
+    if (!pathname.slice(item.path.length).startsWith('/')) continue;
+    if (!best || item.path.length > best.path.length) best = item;
+  }
+  if (!best) return 'Not found';
+  return best.title ?? best.name;
 };

@@ -16,6 +16,7 @@ import Support from './pages/Support';
 import { Feedback } from './pages/Feedback';
 import Safety from './pages/Safety';
 import { PhotoReview } from './pages/PhotoReview';
+import { Moderation } from './pages/Moderation';
 import { NotFound } from './pages/NotFound';
 import { auth } from './auth';
 
@@ -57,6 +58,12 @@ function App() {
               <Route path="feedback" element={<Feedback />} />
               <Route path="safety" element={<Safety />} />
               <Route path="photo-review" element={<PhotoReview />} />
+              {/* Both the list and one case, same component: it reads :id
+                  itself, so opening a case does not unmount the list around
+                  it. The catch-all below would otherwise answer /moderation/42
+                  with Not found. */}
+              <Route path="moderation" element={<Moderation />} />
+              <Route path="moderation/:id" element={<Moderation />} />
               <Route path="settings" element={<Settings />} />
               {/* Catch-all inside Layout, so an unknown path keeps the nav and
                   the admin can get back out. Without it the whole route branch
