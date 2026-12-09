@@ -5,6 +5,9 @@ import { Users } from './Users';
 import { auth } from '../auth';
 import type { AdminUser } from '../api';
 import { ToastContext } from '../components/toast-context';
+import { PermsContext } from '../components/perms-context';
+import type { PermsApi } from '../components/perms-context';
+import type { AdminPermission } from '../lib/permissions';
 
 const mocks = vi.hoisted(() => ({
   getUsers: vi.fn(),
@@ -13,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   deleteUser: vi.fn(),
   register: vi.fn(),
   correctUserDob: vi.fn(),
+  setAdminRole: vi.fn(),
 }));
 
 vi.mock('../api', async importOriginal => {
@@ -94,8 +98,13 @@ describe('changing a role', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('heading', { name: /give admin access/i }))
       .toBeInTheDocument();
-    expect(within(dialog).getByText(/read and change everything in this panel/i))
-      .toBeInTheDocument();
+    // What the promotion actually does: the backend sets a newly promoted
+    // admin to Read-only on purpose, so the old promise that they could
+    // "read and change everything in this panel" was describing a power the
+    // server does not hand over.
+    expect(within(dialog).getByText(/read-only admin/i)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/change everything in this panel/i))
+      .not.toBeInTheDocument();
     expect(mocks.updateUserRole).not.toHaveBeenCalled();
 
     await press.click(within(dialog).getByRole('button', { name: /give admin access/i }));
@@ -268,5 +277,118 @@ describe('adding a user', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(within(screen.getByRole('dialog')).getByDisplayValue('taken@example.com')).toBeInTheDocument();
     expect(auth.get()?.token).toBe('test-token');
+  });
+});
+
+/**
+ * The panel role (`admin_role`: Super Admin, Moderator, …) is a second and
+ * separate thing from the account role in the same cell (`role`: User, Host,
+ * Admin), and it means nothing except on an Admin.
+ *
+ * Every rule about it belongs to the server -- you cannot change your own,
+ * and the last Super Admin cannot be demoted -- because the server is the
+ * only place that can decide either without racing itself. What these tests
+ * check is the panel's half: that the control is offered to the people whose
+ * request would actually succeed, and that the server's answer, including a
+ * refusal, is what the admin ends up looking at.
+ */
+describe('the panel role picker', () => {
+  const PICKER = `Panel role for ${OTHER_ADMIN.email}`;
+
+  /**
+   * The context directly, not `PermissionsProvider`: that provider fetches
+   * /me, which would make every case here a test of that request as well.
+   * The picker reads one thing off the context, so one thing is supplied.
+   */
+  function renderAs(permissions: AdminPermission[]) {
+    const toasts = { success: vi.fn(), error: vi.fn() };
+    const perms: PermsApi = {
+      me: null,
+      permissions,
+      can: perm => permissions.includes(perm),
+      role: null,
+    };
+    render(
+      <PermsContext.Provider value={perms}>
+        <ToastContext.Provider value={toasts}><Users /></ToastContext.Provider>
+      </PermsContext.Provider>,
+    );
+    return toasts;
+  }
+
+  it('is absent for an admin who cannot manage roles', async () => {
+    renderAs([]);
+    await screen.findByText(OTHER_ADMIN.email);
+    // A Read-only or Support Agent admin is 403'd on this route, so a picker
+    // in front of them is a control that can only ever fail.
+    expect(screen.queryByLabelText(PICKER)).not.toBeInTheDocument();
+  });
+
+  it('appears on an Admin row only', async () => {
+    renderAs(['roles.manage']);
+    expect(await screen.findByLabelText(PICKER)).toBeInTheDocument();
+    // A traveller has no panel role to set; the server answers that attempt
+    // with "Make this account an Admin first".
+    expect(screen.queryByLabelText(`Panel role for ${TRAVELLER.email}`))
+      .not.toBeInTheDocument();
+  });
+
+  /**
+   * Your own row shows the role you are acting with, but cannot change it:
+   * the server refuses that outright, so an enabled select there is a control
+   * whose only possible outcome is a toast. Hiding it instead would leave a
+   * Super Admin unable to see which role they hold.
+   */
+  it('shows your own role but will not let you change it', async () => {
+    renderAs(['roles.manage']);
+    const mine = await screen.findByLabelText(`Panel role for ${ME.email}`);
+    expect(mine).toBeDisabled();
+    expect(mine).toHaveDisplayValue('Super Admin');
+    // Somebody else's row is still live -- it is self that is special, not
+    // the picker.
+    expect(screen.getByLabelText(PICKER)).toBeEnabled();
+  });
+
+  it('reads Super Admin for an admin from before roles existed', async () => {
+    renderAs(['roles.manage']);
+    // A null `admin_role` on an Admin is grandfathered, not unset: an empty
+    // select would read as "no role" for someone who holds the highest one.
+    expect(await screen.findByLabelText(PICKER)).toHaveDisplayValue('Super Admin');
+  });
+
+  it('sends the chosen role for that account and shows what came back', async () => {
+    mocks.setAdminRole.mockResolvedValue({ ...OTHER_ADMIN, admin_role: 'moderator' });
+    const press = userEvent.setup();
+    renderAs(['roles.manage']);
+
+    await press.selectOptions(await screen.findByLabelText(PICKER), 'moderator');
+
+    // The id and the value that becomes the `{ admin_role }` body. Which URL
+    // carries them is api.setAdminRole's business, and api.test.ts's.
+    await waitFor(() => expect(mocks.setAdminRole)
+      .toHaveBeenCalledWith(OTHER_ADMIN.id, 'moderator'));
+    expect(await screen.findByLabelText(PICKER)).toHaveDisplayValue('Moderator');
+  });
+
+  /**
+   * The one that matters. Demoting the last Super Admin would leave nobody
+   * able to hand the role back, so the server refuses with a 409 -- and the
+   * row has to go on showing the role the server still holds. Nothing is set
+   * optimistically, so there is nothing to undo: the select re-renders from
+   * the state the failed request never touched.
+   */
+  it('keeps the row as it was and says what the server said on a refusal', async () => {
+    const detail = 'Cannot remove the last Super Admin';
+    mocks.setAdminRole.mockRejectedValue(Object.assign(
+      new Error('Request failed with status code 409'),
+      { isAxiosError: true, response: { status: 409, data: { detail } } }));
+    const press = userEvent.setup();
+    const toasts = renderAs(['roles.manage']);
+
+    await press.selectOptions(await screen.findByLabelText(PICKER), 'read_only');
+
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith(detail));
+    expect(toasts.success).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(PICKER)).toHaveDisplayValue('Super Admin');
   });
 });
