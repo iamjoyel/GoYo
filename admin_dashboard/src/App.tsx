@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { ToastProvider } from './components/Toast';
+import { PermissionsProvider } from './components/PermissionsProvider';
 import { Dashboard } from './pages/Dashboard';
 import { Analytics } from './pages/Analytics';
 import { Users } from './pages/Users';
@@ -29,6 +30,10 @@ function App() {
 
   if (!session) {
     return (
+      // No PermissionsProvider here, deliberately: there is no session to ask
+      // /me about, the request would come back 401, and the response
+      // interceptor answers a 401 with auth.logout() -- a sign-out event
+      // raised against a sign-in screen.
       <ToastProvider>
         <Login onLogin={() => setSession(auth.get())} />
       </ToastProvider>
@@ -37,28 +42,30 @@ function App() {
 
   return (
     <ToastProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Layout />}>
-            <Route index element={<Dashboard />} />
-            <Route path="analytics" element={<Analytics />} />
-            <Route path="users" element={<Users />} />
-            <Route path="coins" element={<Coins />} />
-            <Route path="deletion-requests" element={<DeletionRequests />} />
-            <Route path="content" element={<ContentManager />} />
-            <Route path="locations" element={<Locations />} />
-            <Route path="support" element={<Support />} />
-            <Route path="feedback" element={<Feedback />} />
-            <Route path="safety" element={<Safety />} />
-            <Route path="photo-review" element={<PhotoReview />} />
-            <Route path="settings" element={<Settings />} />
-            {/* Catch-all inside Layout, so an unknown path keeps the nav and
-                the admin can get back out. Without it the whole route branch
-                failed to match and the screen rendered empty. */}
-            <Route path="*" element={<NotFound />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
+      <PermissionsProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<Layout />}>
+              <Route index element={<Dashboard />} />
+              <Route path="analytics" element={<Analytics />} />
+              <Route path="users" element={<Users />} />
+              <Route path="coins" element={<Coins />} />
+              <Route path="deletion-requests" element={<DeletionRequests />} />
+              <Route path="content" element={<ContentManager />} />
+              <Route path="locations" element={<Locations />} />
+              <Route path="support" element={<Support />} />
+              <Route path="feedback" element={<Feedback />} />
+              <Route path="safety" element={<Safety />} />
+              <Route path="photo-review" element={<PhotoReview />} />
+              <Route path="settings" element={<Settings />} />
+              {/* Catch-all inside Layout, so an unknown path keeps the nav and
+                  the admin can get back out. Without it the whole route branch
+                  failed to match and the screen rendered empty. */}
+              <Route path="*" element={<NotFound />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </PermissionsProvider>
     </ToastProvider>
   );
 }

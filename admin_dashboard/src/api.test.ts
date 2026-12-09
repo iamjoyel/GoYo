@@ -2,6 +2,7 @@ import axios, { AxiosError } from 'axios';
 import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { api, API_ORIGIN, imageUrl } from './api';
+import type { AdminMe } from './api';
 import { auth } from './auth';
 import type { AdminSession } from './auth';
 
@@ -285,5 +286,26 @@ describe('a server from before pages', () => {
     const coins = [{ coins: 5, verified: true }, { coins: 7, verified: false }];
     respond = async config => ({ ...reply(config, 200), data: { coins } });
     expect(await api.getCoins(page)).toMatchObject({ total: 2, in_wallets: 12, tampered: 1 });
+  });
+});
+
+/**
+ * `/api/admin/me` is how the panel learns what it may offer, and every page's
+ * own test stubs `api` -- so a wrong path or verb here would show up nowhere
+ * else until a real admin loaded the panel and lost every gated control.
+ */
+describe('adminMe', () => {
+  it('reads the resolved role and permission list from /api/admin/me', async () => {
+    const me: AdminMe = {
+      email: 'admin@goyo.com',
+      user_name: 'goyo_admin',
+      admin_role: 'super_admin',
+      role_label: 'Super Admin',
+      permissions: ['case.view', 'roles.manage'],
+    };
+    respond = async config => ({ ...reply(config, 200), data: me });
+    expect(await api.adminMe()).toEqual(me);
+    expect(sent[sent.length - 1].url).toBe(`${API_ORIGIN}/api/admin/me`);
+    expect(sent[sent.length - 1].method).toBe('get');
   });
 });

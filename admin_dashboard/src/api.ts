@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { auth } from './auth';
+import type { AdminPermission } from './lib/permissions';
 
 // Backend origin. The production build sets VITE_API_ORIGIN (e.g.
 // https://api.goyonders.com); falls back to the local dev backend when unset.
@@ -398,6 +399,35 @@ export interface FeedbackAssignee {
   user_name: string;
 }
 
+/**
+ * Who `/api/admin/me` says we are: the signed-in admin, their resolved role,
+ * and the list of things that role may do. The panel asks once on load and
+ * then hides the controls the server would refuse.
+ *
+ * `admin_role` is a plain `string`, and never null, for two separate reasons.
+ *
+ * Never null, because the server resolves it before sending: the route runs
+ * the stored column through `admin_roles.effective()`, so an admin from
+ * before roles existed -- `users.admin_role` still NULL in the table --
+ * arrives here as `"super_admin"`. The raw, nullable column is what the
+ * Users list carries on its own rows; it is not what /me carries.
+ *
+ * `string` rather than `AdminRole`, because a build that meets a newer server
+ * naming a role it has never heard of must not assert that string into
+ * `AdminRole` and then trust it. Callers pass it through `effectiveRole()`
+ * from `./lib/permissions`, which drops an unknown role to `read_only` -- the
+ * least a role can be -- instead of taking it at its word.
+ */
+export interface AdminMe {
+  email: string;
+  user_name: string;
+  /** The resolved role, never null -- see the comment above. */
+  admin_role: string;
+  /** How that role is written for an admin to read; mirrored in ROLE_LABELS. */
+  role_label: string;
+  permissions: AdminPermission[];
+}
+
 export interface AdminUser {
   id: number;
   user_name: string;
@@ -406,6 +436,21 @@ export interface AdminUser {
   status: string;
   /** Nullable in the backend's own table, so not every account has one. */
   joined: string | null;
+  /**
+   * The Admin's panel role (admin_roles), or null. Null on a non-Admin, and
+   * null on an Admin means Super Admin -- one from before roles existed, whom
+   * the server grandfathers rather than lock out.
+   *
+   * Optional, not a required `string | null`, because this type is shared by
+   * two unrelated response models. `AdminUserRow` (the Users list, and the
+   * PUT .../role and .../admin-role answers) always carries the field;
+   * `/api/auth/verify-code` answers with `UserSchema`, which has no such
+   * field at all -- the same reason `profile_image_url` and `token` above are
+   * optional. Marking it required would have the panel claim a null role for
+   * a response that simply never mentions roles. Read it through
+   * `effectiveRole()`, which treats absent and null alike.
+   */
+  admin_role?: string | null;
   /** Only present on the /api/auth/verify-code response. */
   profile_image_url?: string | null;
   /** Only present on the /api/auth/verify-code response. */
@@ -886,6 +931,12 @@ export const api = {
       ...data,
     })),
 
+  // Who we are, and what our role lets us do. Asked once on load so the
+  // panel can leave out the controls the server would answer with 403 --
+  // which it does on every request regardless. This is for the buttons, not
+  // for security.
+  adminMe: () => axios.get<AdminMe>(`${ADMIN}/me`).then(res => res.data),
+
   // Users
   getUsers: (params: PageQuery & { status: string }) =>
     axios.get<AdminUserPage | AdminUser[]>(`${ADMIN}/users`, { params })
@@ -895,6 +946,14 @@ export const api = {
     axios.put<AdminUser>(`${ADMIN}/users/${id}/status`, { status }).then(res => res.data),
   updateUserRole: (id: number, role: string) =>
     axios.put<AdminUser>(`${ADMIN}/users/${id}/role`, { role }).then(res => res.data),
+  // The Admin's panel role, which is a different thing from `role` above.
+  // The rules are the server's and only the server's: it refuses an unknown
+  // role, an account that is not an Admin, your own row, and any change that
+  // would leave no Super Admin -- that last one needs the rows locked while
+  // it counts, which no caller can do. The updated row comes back, so the
+  // list can show what was actually stored rather than what was asked for.
+  setAdminRole: (id: number, admin_role: string) =>
+    axios.put<AdminUser>(`${ADMIN}/users/${id}/admin-role`, { admin_role }).then(res => res.data),
   // Support's correction after a request in Help; the answer carries no date.
   correctUserDob: (id: number, dob: string) =>
     axios.put<AdminUser>(`${ADMIN}/users/${id}/dob`, { dob }).then(res => res.data),
