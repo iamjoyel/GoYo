@@ -361,3 +361,56 @@ describe('adminMe', () => {
     expect(sent[sent.length - 1].method).toBe('get');
   });
 });
+
+/**
+ * The two Support-inbox calls a stubbed `api` would agree with if they were
+ * wrong.
+ *
+ * The rest of the case-conversation surface is a path, a verb and a body the
+ * page tests cover through a stubbed `api`. These two are not: one builds a
+ * path out of a traveller's address, which has to survive a "+" and a "#"
+ * intact, and the other has to PATCH the conversation's own path rather than
+ * the by-address path the pre-cases inbox used, and hand back whatever
+ * envelope the server answers with.
+ */
+describe('support conversations', () => {
+  const ADMIN = `${API_ORIGIN}/api/admin`;
+  const last = () => sent[sent.length - 1];
+
+  it('keeps an address with a "+" and a "#" in one path segment', async () => {
+    respond = async config => ({
+      ...reply(config, 200),
+      data: { note: { id: 4, author_email: 'admin@goyo.com', text: 'called them', created_at: '2026-12-09T09:00:00' } },
+    });
+
+    const note = await api.addGeneralNote('ana+goyo#2@example.com', 'called them');
+    // Unencoded, the "#" would make the rest of the address a fragment the
+    // server never sees, and the route would be hit with a different (or no)
+    // address; the "+" would reach it as a space.
+    expect(last().method).toBe('post');
+    expect(last().url).toBe(`${ADMIN}/support/notes/ana%2Bgoyo%232%40example.com`);
+    expect(JSON.parse(last().data)).toEqual({ text: 'called them' });
+    // Unwrapped from `{note}`, the way addCaseNote unwraps the same note.
+    expect(note).toMatchObject({ id: 4, text: 'called them' });
+  });
+
+  it('patches a case conversation by id and answers with the whole view', async () => {
+    const view = {
+      conversation: {
+        id: 12, ref: 'GC-000012', status: 'Resolved' as const, assignee_email: 'admin@goyo.com',
+        created_at: '2026-12-01T09:00:00', resolved_at: '2026-12-09T09:00:00',
+        party: 'reporter' as const, user_id: 7, user_name: 'ana', user_status: 'active',
+      },
+      case: null, messages: [], notes: [],
+    };
+    respond = async config => ({ ...reply(config, 200), data: view });
+
+    expect(await api.updateConversation(12, { status: 'Resolved' })).toEqual(view);
+    expect(last().method).toBe('patch');
+    // The conversation's own path. The by-address path the pre-cases inbox
+    // patched would resolve a traveller's general thread instead, leaving
+    // the case conversation open while the page showed it resolved.
+    expect(last().url).toBe(`${ADMIN}/support/conversations/12`);
+    expect(JSON.parse(last().data)).toEqual({ status: 'Resolved' });
+  });
+});

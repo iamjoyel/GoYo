@@ -112,6 +112,49 @@ export interface SupportThreadSummary {
   preview: string;
   status: SupportStatus;
   assignee_email: string | null;
+  /**
+   * Which kind of conversation this row is, and the only honest way to read
+   * the five fields under it.
+   *
+   * A general thread and a case conversation are not the same record. The
+   * first is a traveller's messages with no conversation_id, keyed by their
+   * address and decorated by a lazy support_threads row; the second is a
+   * support_conversations row about one case. The server returns both from
+   * one query, so every field below is null on a general row -- and on a
+   * case row `case_id`, `case_ref` and `category_label` can be null too: a
+   * conversation's case_id is nullable, a report filed before cases had
+   * references carries no reference, and a report whose reason was never
+   * recorded resolves to no category.
+   *
+   * One shape with nullable fields, not a union discriminated on `kind`,
+   * because the narrowing a union would buy is only partial: `conversation_id`
+   * and `party` are the two fields a case row is guaranteed to carry, so the
+   * other three would stay nullable inside the case member and the union
+   * would have bought a cast at every call site for very little. The fields
+   * are optional on top of that because the pre-cases Support page and its
+   * fixtures were written before any of them existed; the server always sends
+   * all six, so read `kind ?? 'general'` and take an absent field as a server
+   * from before cases rather than as a case row.
+   */
+  kind?: 'general' | 'case';
+  /** How the case routes address this conversation. Null on a general
+   *  thread, which is addressed by `email` instead -- which is exactly why
+   *  the list defaults to general threads alone; see `SupportQuery.kind`. */
+  conversation_id?: number | null;
+  /** Which side of the case is talking: the reporter, or the photo's owner.
+   *  Null on a general thread, never on a case row. */
+  party?: CaseParty | null;
+  /** The case the conversation is about, for the link into the Moderation
+   *  Centre. Null on a general thread, and null on a case conversation whose
+   *  case is gone. */
+  case_id?: number | null;
+  /** That case's reference, GY-XXXXXX. Null on a general thread and on a
+   *  report filed before cases had references -- render `case_id` as
+   *  `#<id>` there, as the server's own `label` does. */
+  case_ref?: string | null;
+  /** The category the report was filed under, as admins have it now, falling
+   *  back to the key if the category is gone. Null on a general thread. */
+  category_label?: string | null;
 }
 
 /**
@@ -145,6 +188,26 @@ export interface SupportQuery {
   page_size?: number;
   status?: string;
   assignee?: string;
+  /**
+   * general, case or all; anything else is a 400.
+   *
+   * The server's default is **general**, and the panel must not quietly
+   * widen it. The inbox from before cases keys its rows by the traveller's
+   * address and opens them by address, so a case row -- addressed by
+   * conversation id, and whose detail carries no address at all -- is a row
+   * that page could not open. `waiting` and `counts` are counted over the
+   * same scope on purpose, so the header's numbers and the list always agree
+   * about which conversations are being counted.
+   */
+  kind?: 'general' | 'case' | 'all';
+  /** One case's reference; upper-cased server-side. It implies
+   *  `kind: 'all'`, because narrowing to one case's conversations and then
+   *  keeping only general threads is empty by construction -- so the server
+   *  widens the scope rather than answer with nothing. */
+  case_ref?: string;
+  /** Free text over the traveller's address and username, plus a case
+   *  reference as an exact match. */
+  q?: string;
 }
 
 export interface SupportListResponse {
@@ -157,6 +220,69 @@ export interface SupportListResponse {
   waiting: number;
   /** Threads per status, also whole-table, for the filter segment. */
   counts: Record<string, number>;
+}
+
+/**
+ * A case conversation's own record, as the Support inbox opens it.
+ *
+ * The first six fields are the row the Moderation Centre shows -- one server
+ * helper builds both -- which is why this is `CaseConversation` minus its
+ * messages (they arrive beside it, see below) rather than a second
+ * declaration of the same fields that could drift from it. The case types it
+ * leans on are declared further down this file.
+ *
+ * What the inbox adds is who the conversation is with, and there the server
+ * is careful: a case names a traveller by account id and username, so this
+ * carries `user_id` and `user_name` and **never their address** -- unlike the
+ * general thread sitting beside it in the same list, where the address is the
+ * key and replying to it is the point.
+ */
+export interface SupportConversationRecord extends Omit<CaseConversation, 'messages'> {
+  /** The reporter's conversation or the photo owner's. They are separate
+   *  rows so that neither traveller can ever see the other's words. */
+  party: CaseParty;
+  /** The account the conversation belongs to. Not nullable: the column is
+   *  NOT NULL and cascades, so a conversation without an account is a
+   *  conversation that no longer exists. */
+  user_id: number;
+  /** Their username, or null for an account named by an address (older ones
+   *  were, and no admin surface shows a traveller's address). */
+  user_name: string | null;
+  /** The account's status, or null when there is no account row left to ask.
+   *  Worth rendering: a traveller who has just been suspended cannot read
+   *  the reply an admin is typing to them. */
+  user_status: string | null;
+}
+
+/**
+ * The case a conversation is about, as this detail carries it.
+ *
+ * Nine fields of `CaseRecord`, and deliberately not `CaseRecord` itself: the
+ * inbox is sent no description, no traveller-facing status wording, no
+ * timestamps, no outcome, no sensitive flag and nothing about duplicates,
+ * because it renders a header that links into the Moderation Centre instead
+ * of being the Centre. Written as a Pick of that type so the two can never
+ * disagree about what a `status` or a `priority` may say, and so a page that
+ * reaches for a field this response was never sent is a build error rather
+ * than a blank line.
+ */
+export type SupportConversationCase = Pick<CaseRecord,
+  'id' | 'case_ref' | 'label' | 'category_label' | 'status' | 'solved'
+  | 'priority' | 'assignee_email' | 'place_name'>;
+
+/** One case conversation as the inbox opens it. */
+export interface SupportConversationDetail {
+  conversation: SupportConversationRecord;
+  /** Null when there is no case to show: a conversation's `case_id` is
+   *  nullable, and the report it names can have been deleted under it. */
+  case: SupportConversationCase | null;
+  /** The last stretch of the conversation, oldest first -- the server caps
+   *  how much history it sends, exactly as the Centre's copy does. */
+  messages: CaseMessage[];
+  /** Internal notes, never shown to a traveller: the case's when the
+   *  conversation has a case, so the Centre and the inbox show one set
+   *  between them, and the conversation's own when it has none. */
+  notes: CaseNote[];
 }
 
 export type FeedbackKind = 'bug' | 'idea' | 'praise' | 'other';
@@ -1601,6 +1727,51 @@ export const api = {
       .then(res => res.data.thread),
   supportReply: (email: string, text: string) =>
     axios.post<{ status: string }>(`${ADMIN}/support/reply`, { email, text }).then(res => res.data),
+
+  // The same inbox's case conversations. Addressed by conversation id and not
+  // by the traveller's address: one traveller can have several, and the
+  // detail below is not told their address at all.
+  conversationDetail: (id: number) =>
+    axios.get<SupportConversationDetail>(`${ADMIN}/support/conversations/${id}`)
+      .then(res => res.data),
+  // Resolve/reopen and assign one case conversation, on the general thread's
+  // PATCH rules: a field left out is left alone, `assignee_email: null`
+  // unassigns, and an assignee who is not an active admin is a 400 before the
+  // row is touched. There is nothing to unwrap here, unlike
+  // updateSupportThread -- the route answers with the whole conversation
+  // view, the same shape the GET returns. The case keeps its own status
+  // (updateCase), which moves its conversations when it is solved or
+  // reopened, so a page that patched this and kept its copy of the case
+  // would be stale about which of the two it is looking at.
+  updateConversation: (
+    id: number,
+    patch: Partial<Pick<SupportConversationRecord, 'status' | 'assignee_email'>>,
+  ) =>
+    axios.patch<SupportConversationDetail>(`${ADMIN}/support/conversations/${id}`, patch)
+      .then(res => res.data),
+  // A reply into one case conversation: the same message sendCaseMessage
+  // posts from the Centre, minus `party`, which the conversation has already
+  // settled. Words or a file -- an empty message is a 400 -- and the answer
+  // is the message alone, since the conversation it landed in is the one that
+  // was asked for.
+  sendConversationMessage: (id: number, body: Omit<CaseMessageBody, 'party'>) =>
+    axios.post<{ message: CaseMessage }>(`${ADMIN}/support/conversations/${id}/messages`, body)
+      .then(res => res.data.message),
+  // An internal note on a case conversation. It is kept against the *case*,
+  // so the Moderation Centre shows it too; addCaseNote writes the same note
+  // from the other side.
+  addConversationNote: (id: number, text: string) =>
+    axios.post<{ note: CaseNote }>(`${ADMIN}/support/conversations/${id}/notes`, { text })
+      .then(res => res.data.note),
+  // An internal note on a traveller's general thread, which has no
+  // conversation id to be addressed by -- so the address is a path segment
+  // here and has to be encoded, exactly as supportThread's is: a "+" or "#"
+  // in a local part would otherwise change which route is hit. The server
+  // stores it against the account id it resolves the address to, because an
+  // address can move to another account and a note must not follow it.
+  addGeneralNote: (email: string, text: string) =>
+    axios.post<{ note: CaseNote }>(`${ADMIN}/support/notes/${encodeURIComponent(email)}`,
+      { text }).then(res => res.data.note),
 
   // Closed-test feedback sent from the app's feedback form. Filtering, sorting
   // and paging are the server's job -- the panel holds one page. The query is
