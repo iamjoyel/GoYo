@@ -265,11 +265,12 @@ components only; the nav bar is not touched.
 - **Files:** `lib/support_chat_page.dart`; `test/support_chat_page_test.dart`
 - **Change:** on a case conversation, a card above the thread: place name,
   category label, the traveller-facing `status_label`, the case ref, and the
-  photo through `CaseImage`… **no** — the case photo is a public spot photo
-  (`image` is an ordinary media path), so it goes through `PlaceImage` like
-  every other spot photo; `CaseImage` is only for `/support/files`. When
-  `image_state` is `hidden` or `removed`, the card says "Hidden while we
-  review it" or "Photo removed" in place of the picture.
+  photo. **The case photo goes through `PlaceImage`, not `CaseImage`**:
+  `image` is an ordinary public media path, the same one the spot wall
+  paints, so it wants the variant picking and the disk cache every other
+  spot photo gets. `CaseImage` is only ever for `/api/app/support/files`.
+  When `image_state` is `hidden` or `removed`, the card says “Hidden while
+  we review it” or “Photo removed” in place of the picture.
 - **Verify:** `flutter test test/support_chat_page_test.dart`
 - **Done when:** a case thread shows ref, place, category and status; a
   hidden state shows the placeholder and requests no image.
