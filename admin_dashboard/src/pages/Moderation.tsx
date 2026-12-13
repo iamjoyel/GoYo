@@ -3,13 +3,15 @@ import type { ChangeEvent, CSSProperties, ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ClipboardList, ImageOff, Paperclip, Search, Send, X } from 'lucide-react';
 import {
-  api, CASE_SOLVED, CASE_PAGE_SIZE, CASE_PRIORITIES, CASE_STATUSES, errorMessage, imageUrl,
+  api, CASE_ACCOUNT_KINDS, CASE_SOLVED, CASE_PAGE_SIZE, CASE_PRIORITIES, CASE_STATUSES,
+  errorMessage, imageUrl,
 } from '../api';
 import type {
-  CaseBrief, CaseConversation, CaseDetail, CaseEventRow, CaseFieldsPatch, CaseFileMeta,
-  CaseListResponse, CaseMessage, CaseMessageBody, CaseNote, CaseParty, CasePhoto,
-  CasePhotoAction, CasePhotoActionBody, CasePriority, CaseQuery, CaseRecord, CaseRow,
-  CaseStatus, FeedbackAssignee, ReportCategory, SupportIdentity,
+  CaseAccountActionBody, CaseAccountKind, CaseBrief, CaseConversation, CaseDetail,
+  CaseEventRow, CaseFieldsPatch, CaseFileMeta, CaseListResponse, CaseMessage,
+  CaseMessageBody, CaseNote, CaseOwner, CaseParty, CasePhoto, CasePhotoAction,
+  CasePhotoActionBody, CasePriority, CaseQuery, CaseRecord, CaseRow, CaseStatus,
+  FeedbackAssignee, ReportCategory, SupportIdentity,
 } from '../api';
 import { AuthedImage } from '../components/AuthedImage';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -34,8 +36,9 @@ import { clampPage } from '../lib/pager';
  * the internal notes and the timeline, with the case's own fields -- status,
  * priority, assignee, escalating it and closing it as a duplicate -- in the
  * controls between the evidence and the conversations. The decision about the
- * PHOTO itself sits with the photo, directly under the state badge it reads.
- * The controls that act on the owner's account land in a later change.
+ * PHOTO itself sits with the photo, directly under the state badge it reads,
+ * and the actions on the owner's ACCOUNT sit under the two travellers'
+ * panels, beneath the list of what is already in force on them.
  *
  * The filters mirror `admin_cases` in main.py exactly, because every one of
  * them is validated server-side and a value the route does not know is a 400,
@@ -179,6 +182,31 @@ const NOTE_MAX = 2000;
  * holds, and the same reason.
  */
 const MESSAGE_MAX = 2000;
+
+/**
+ * The reason's bounds from `_issue_moderation_action`, mirrored.
+ *
+ * The route answers 422 "Write a reason the person will understand." to
+ * anything shorter than ten characters, and that reason is not an internal
+ * note -- it is posted to the owner in their conversation about this case. So
+ * the minimum is enforced on the page rather than left to the server: the
+ * alternative is a paragraph written to a person and lost to a toast.
+ */
+const REASON_MIN = 10;
+const REASON_MAX = 1000;
+
+/**
+ * `WARNING_DAYS`, mirrored from the server.
+ *
+ * A warning with no duration expires after this many days instead of lasting
+ * until revoked, which is why the group below says so and sends no `days`
+ * with one. See `AccountActions`.
+ */
+const WARNING_DAYS = 30;
+
+/** `duration_days`' upper bound: past this the route answers 422 "Duration
+ *  out of range", and the shortest it takes is one day. */
+const DAYS_MAX = 3650;
 
 /** Both conversations, in the order an admin reads them. */
 const PARTIES: readonly CaseParty[] = ['reporter', 'owner'];
@@ -795,6 +823,11 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
           )}
         </div>
 
+        {/* Directly under the owner's panel and the restrictions it lists:
+            what is already in force on this person is what decides whether
+            another is warranted, so the two are read together. */}
+        <AccountActions caseId={record.id} owner={owner} onChanged={onChanged} />
+
         <div style={{ marginTop: 16 }}>
           <div className="metric-label">Evidence the reporter sent</div>
           {evidence.length === 0 ? (
@@ -1105,6 +1138,295 @@ function PhotoDecision({ caseId, photo, onChanged }: {
         onConfirm={() => { setConfirming(false); decide('remove'); }}
         onCancel={() => setConfirming(false)}
       />
+    </div>
+  );
+}
+
+/**
+ * What each action on the account is called, what it does, and what the
+ * question before it asks.
+ *
+ * `effect` is the Safety page's `KIND_EFFECT` in this panel's voice, and it is
+ * said twice on purpose -- once beside the button and once in the
+ * confirmation -- because the two are read at different moments: the first
+ * while an admin is deciding which of these a case deserves, the second with
+ * their hand already on it. `confirm` never repeats the button's own name
+ * (`Suspend` opens the question, `Suspend the account` answers it), so a
+ * misdirected click cannot land on the same word twice.
+ */
+const ACCOUNT_ACTION: Record<CaseAccountKind, {
+  label: string; busy: string; title: string; confirm: string; effect: string;
+}> = {
+  warning: {
+    label: 'Warn', busy: 'Warning…',
+    title: "Warn the photo's owner?",
+    confirm: 'Warn them',
+    effect: 'A warning stops nothing — it is a record they can see.',
+  },
+  photos_restricted: {
+    label: 'Restrict photos', busy: 'Restricting photos…',
+    title: 'Restrict their spot photos?',
+    confirm: 'Restrict their photos',
+    effect: 'They cannot add or replace a spot photo. Evidence and support '
+      + 'attachments still work, so they can still answer this case.',
+  },
+  connect_restricted: {
+    label: 'Restrict Connect', busy: 'Restricting Connect…',
+    title: 'Restrict them on Connect?',
+    confirm: 'Restrict their Connect',
+    effect: 'No likes, intros or messages on Connect, and they are hidden from '
+      + 'others. They can still read.',
+  },
+  suspended: {
+    label: 'Suspend', busy: 'Suspending…',
+    title: 'Suspend this account?',
+    confirm: 'Suspend the account',
+    effect: 'They are signed out everywhere and cannot sign in.',
+  },
+};
+
+/**
+ * A warning, either restriction, or a suspension on the photo's owner.
+ *
+ * Under the two travellers' panels rather than with the photo decision,
+ * because the owner's panel directly above lists what is ALREADY in force on
+ * them -- and "has this person been warned once already" is the whole of what
+ * decides between a warning and a restriction. Reading that list and then
+ * scrolling past the evidence and the conversations to act on it would be
+ * deciding from memory.
+ *
+ * The message is the point of the group and the reason it is shaped like
+ * this. `_issue_moderation_action` requires 10-1000 characters and the route
+ * then POSTS those words to the owner in their conversation about this case,
+ * so the box is above the buttons rather than beside them: nothing here can
+ * be taken until the admin has written to the person it lands on. The note is
+ * the internal one, and the two are labelled so that neither can be mistaken
+ * for the other.
+ *
+ * `days` goes with the three restrictions and NOT with a warning. The server
+ * reads `duration_days or WARNING_DAYS` for a warning, so a number typed here
+ * would not be ignored -- it would quietly move the date a record lapses on
+ * while stopping nothing, which is a duration with no meaning for an admin to
+ * weigh. A warning's length is therefore the server's, said on screen and in
+ * the question, and the box applies to the other three.
+ *
+ * Every one of these goes through a confirmation, which is where this group
+ * parts from `PhotoDecision`: there only `remove` asks, because the other
+ * three are states the same group can put back. Nothing here can be put back
+ * by this page at all -- an action is revoked on the Safety page, and the
+ * message to the person has already been sent either way.
+ *
+ * Nothing is optimistic: the route answers the whole `_admin_case_view`, with
+ * the owner's live actions on it, and `onChanged` replaces the case with it.
+ */
+function AccountActions({ caseId, owner, onChanged }: {
+  caseId: number;
+  /** Null once the account is gone, which is the route's own 409. */
+  owner: CaseOwner | null;
+  onChanged: (fresh: CaseDetail) => void;
+}) {
+  const toast = useToast();
+  const { can } = usePerms();
+  /** Which action is in flight, so only the button that was pressed says it
+   *  is working while all of them are held. */
+  const [acting, setActing] = useState<CaseAccountKind | null>(null);
+  /** Which one has been asked for and not yet answered. */
+  const [asking, setAsking] = useState<CaseAccountKind | null>(null);
+  /** The reason, which is the one thing here the owner reads. */
+  const [reason, setReason] = useState('');
+  const [note, setNote] = useState('');
+  /** Kept as what was typed, not a number: an empty box is "until revoked",
+   *  and `Number('')` is 0, which the route refuses. */
+  const [days, setDays] = useState('');
+
+  // Both trimmed as the route trims: it strips the reason before measuring it,
+  // and `_case_note_text` treats whitespace as nothing said.
+  const said = reason.trim();
+  const words = note.trim();
+  const duration = days.trim() === '' ? null : Number(days);
+  // The route's own range, so a duration is not lost to a 422 after the
+  // message has been written. The input only takes digits, so 0 and anything
+  // past ten years are what is left to catch.
+  const durationOk = duration === null
+    || (Number.isInteger(duration) && duration >= 1 && duration <= DAYS_MAX);
+  const working = acting !== null;
+  const ready = said.length >= REASON_MIN && durationOk;
+
+  // The account is gone, which every one of these is the 409 "The photo's
+  // owner can no longer be found" for. Said rather than left blank: the panel
+  // above says the account no longer exists, and a group of controls that
+  // simply vanished would read as a panel that failed to draw them.
+  if (!owner) {
+    return (
+      <p style={{ ...QUIET, marginTop: 18 }}>
+        There is no account left to act on.
+      </p>
+    );
+  }
+
+  // The route is behind `require_perm("account.restrict")`, so a Support
+  // Agent's button could only ever be answered with a 403 -- they work cases
+  // and do not restrict anybody. Said in the words the refusals above it use,
+  // and separately from them: deciding a photo, managing a case, writing to a
+  // traveller and acting on an account are four permissions, and a role may
+  // hold any of them without the others.
+  if (!can('account.restrict')) {
+    return (
+      <p style={{ ...QUIET, marginTop: 18 }}>
+        Your admin role may read this case but not act on the owner's account.
+      </p>
+    );
+  }
+
+  // `_issue_moderation_action` checks `account.suspend` itself and answers
+  // 403, so suspension is a permission of its own: a Moderator is offered the
+  // other three and not a button that could only refuse.
+  const offered: CaseAccountKind[] = CASE_ACCOUNT_KINDS.filter(
+    kind => kind !== 'suspended' || can('account.suspend'));
+
+  // As the panels above name them: a username and an account id, and never an
+  // address. The confirmation has to say who this lands on, and this is the
+  // only way a case knows them.
+  const whom = owner.name ? `${owner.name} (account ${owner.id})` : `account ${owner.id}`;
+
+  /** How long it lasts, in the words the question needs. */
+  const lasts = (kind: CaseAccountKind) => {
+    if (kind === 'warning') {
+      return `It lapses by itself after ${WARNING_DAYS} days, whatever the days box holds.`;
+    }
+    if (duration === null) return 'It lasts until an admin revokes it.';
+    return `It lasts ${duration} day${duration === 1 ? '' : 's'}.`;
+  };
+
+  /** One action, and the whole case back. */
+  const take = (kind: CaseAccountKind) => {
+    // Built key by key rather than spread with values that may be empty: a key
+    // the route can see is a key it acts on, and `days` is left off a warning
+    // for the reason given above.
+    const body: CaseAccountActionBody = { kind, message: said };
+    if (words) body.note = words;
+    if (duration !== null && kind !== 'warning') body.days = duration;
+    setActing(kind);
+    api.caseAccountAction(caseId, body)
+      .then(fresh => {
+        setActing(null);
+        setReason('');
+        setNote('');
+        setDays('');
+        onChanged(fresh);
+      })
+      .catch(err => {
+        setActing(null);
+        // The server's own words, and not a thing on screen moved. The 409 is
+        // information rather than a fault -- the account went while the case
+        // was open -- and the reason stays in the box, which is the only copy
+        // of words written for a person to read.
+        toast.error(errorMessage(err, 'Could not act on this account'));
+      });
+  };
+
+  return (
+    <div style={{ marginTop: 18 }}>
+      <div className="metric-label">Act on the owner's account</div>
+      <p style={{ ...QUIET, margin: '4px 0 0' }}>
+        The reason below is sent to the owner, in their own conversation about
+        this case, and it is what the action tells them — so write it to them,
+        not about them. The note is internal, like the ones further down.
+      </p>
+      {/* One line per action rather than the four run together: an admin is
+          choosing between them, and `PhotoDecision`'s joined paragraph reads
+          as one decision because there only one of its four is ever taken. */}
+      <ul style={{ ...QUIET, margin: '6px 0 0', paddingLeft: 18 }}>
+        {offered.map(kind => (
+          <li key={kind}>
+            <strong style={{ fontWeight: 600 }}>{ACCOUNT_ACTION[kind].label}</strong>
+            {' — '}{ACCOUNT_ACTION[kind].effect}
+          </li>
+        ))}
+      </ul>
+
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
+        <Field name="The reason the owner is shown">
+          {/* The cap the route applies, so words are not lost to a 422 after
+              they have been written. Held while an action is out: these words
+              belong to THAT action, and they are cleared with it. */}
+          <textarea className="input" rows={3} maxLength={REASON_MAX}
+                    style={{ width: 320 }} disabled={working}
+                    placeholder="Required — they read this…"
+                    value={reason} onChange={e => setReason(e.target.value)} />
+        </Field>
+        <Field name="Note on this action">
+          <textarea className="input" rows={3} maxLength={NOTE_MAX}
+                    style={{ width: 280 }} disabled={working}
+                    placeholder="Optional — why, for the other admins…"
+                    value={note} onChange={e => setNote(e.target.value)} />
+        </Field>
+        {/* The aside is OUTSIDE the `Field`, deliberately: `Field` names a
+            control by wrapping it in a `<label>`, so a second line in there
+            would become part of the name the box answers to. */}
+        <div style={{ display: 'grid', gap: 4, alignContent: 'start' }}>
+          <Field name="Days it lasts">
+            {/* Digits only, as on the Safety page: a typed letter would reach
+                `Number` and arrive as a NaN the route reads as no duration. */}
+            <input className="input" style={{ width: 130 }} inputMode="numeric"
+                   disabled={working} placeholder="Until revoked"
+                   value={days}
+                   onChange={e => setDays(e.target.value.replace(/[^0-9]/g, ''))} />
+          </Field>
+          <span style={{ ...QUIET, maxWidth: 130 }}>
+            Empty lasts until revoked. Not used by a warning.
+          </span>
+        </div>
+      </div>
+
+      {/* Why the buttons are held, said where the buttons are. A control that
+          is simply disabled is a page that will not say what it wants. */}
+      {said.length < REASON_MIN && (
+        <p style={{ ...QUIET, margin: '8px 0 0' }}>
+          Write the reason first — at least 10 characters, because the owner is
+          sent it and it is the only explanation they get.
+        </p>
+      )}
+      {!durationOk && (
+        <p style={{ ...QUIET, margin: '8px 0 0' }}>
+          Days has to be a whole number from 1 to {DAYS_MAX}, or empty to last
+          until an admin revokes it.
+        </p>
+      )}
+
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
+        {offered.map(kind => (
+          <button
+            key={kind}
+            type="button"
+            className={kind === 'suspended' ? 'btn btn-danger' : 'btn btn-ghost'}
+            disabled={working || !ready}
+            // Every one of them asks first. These land on a person and send
+            // them words about it, and this page can undo none of it.
+            onClick={() => setAsking(kind)}
+          >
+            {acting === kind ? ACCOUNT_ACTION[kind].busy : ACCOUNT_ACTION[kind].label}
+          </button>
+        ))}
+      </div>
+
+      {/* Rendered only while one is asked for, so the question can name that
+          action rather than carry a kind of its own to fall back on. */}
+      {asking !== null && (
+        <ConfirmDialog
+          isOpen
+          title={ACCOUNT_ACTION[asking].title}
+          message={`${ACCOUNT_ACTION[asking].effect} It lands on ${whom}. `
+            + `${lasts(asking)} They are sent the words you wrote, in their `
+            + 'conversation about this case.'}
+          confirmLabel={ACCOUNT_ACTION[asking].confirm}
+          // A warning stops nothing, so its button is not the danger red the
+          // three that do are.
+          danger={asking !== 'warning'}
+          onConfirm={() => { setAsking(null); take(asking); }}
+          onCancel={() => setAsking(null)}
+        />
+      )}
     </div>
   );
 }

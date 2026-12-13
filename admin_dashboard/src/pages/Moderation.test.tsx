@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { Moderation } from './Moderation';
 import { CASE_STATUSES } from '../api';
 import type {
-  CaseConversation, CaseDetail, CaseEventRow, CaseFileMeta, CaseListResponse, CaseMessage,
+  CaseAction, CaseConversation, CaseDetail, CaseEventRow, CaseFileMeta, CaseListResponse, CaseMessage,
   CaseNote, CasePhoto, CaseQuery, CaseRecord, CaseRow, CaseStatus, FeedbackAssignee,
   ReportCategory, SupportIdentity,
 } from '../api';
@@ -39,6 +39,10 @@ const mocks = vi.hoisted(() => ({
   // The photo decision. It answers with the whole case view too, which is
   // how a page that kept its own copy of the photo's state is caught.
   casePhotoAction: vi.fn(),
+  // The action on the photo owner's account, which answers with the whole
+  // case view as well -- the owner's live restrictions come back on it, which
+  // is how a page that kept its own copy of them is caught.
+  caseAccountAction: vi.fn(),
   navigate: vi.fn(),
   params: vi.fn(),
 }));
@@ -217,6 +221,22 @@ const note = (over: Partial<CaseNote> & { id: number }): CaseNote => ({
   ...over,
 });
 
+/**
+ * One restriction in force on the owner, as a case carries it.
+ *
+ * A `CaseAction` and not a `ModerationAction`: the address is popped from the
+ * response on purpose, and the type is an `Omit` of it so that a panel
+ * reaching for one is a build error rather than a blank column.
+ */
+const liveAction = (over: Partial<CaseAction> & { id: number }): CaseAction => ({
+  kind: 'photos_restricted', category: 'photo',
+  reason: 'Your photo shows a stranger undressed.',
+  internal_note: null, report_ids: [], actor: 'dana@goyo.com',
+  created_at: '2026-12-03T09:00:00', expires_at: null, revoked_at: null,
+  revoked_by: null, revoke_reason: null, live: true,
+  ...over,
+});
+
 /** One timeline line. Every member differs by kind, so each is spelled out
  *  by the test that cares and this only fills in the rest. */
 const event = (over: Partial<CaseEventRow> & { event: string }): CaseEventRow => ({
@@ -347,6 +367,7 @@ beforeEach(() => {
   mocks.updateCase.mockResolvedValue(detail());
   mocks.markCaseDuplicate.mockResolvedValue(detail());
   mocks.casePhotoAction.mockResolvedValue(detail());
+  mocks.caseAccountAction.mockResolvedValue(detail());
   // No `:id` unless a test asks for one: every list test below renders the
   // page exactly as `/moderation` mounts it.
   mocks.params.mockReturnValue({});
@@ -2029,5 +2050,360 @@ describe('the photo decision', () => {
 
     expect(mocks.casePhotoAction).toHaveBeenCalledTimes(1);
     expect(button('Keep')).toBeEnabled();
+  });
+});
+
+/**
+ * The action on the photo owner's account: a warning, either restriction, or
+ * a suspension.
+ *
+ * These are the controls on this page that land on a PERSON, and three rules
+ * shape every test here.
+ *
+ * The first is the message. `_issue_moderation_action` refuses a reason
+ * shorter than ten characters with a 422, and the reason is not an internal
+ * note: the route posts it to the owner in their conversation about this
+ * case. So the box is required, the minimum is mirrored here rather than left
+ * to the server, and the confirmation says the words are sent.
+ *
+ * The second is the permissions. The route is behind `account.restrict` and
+ * `_issue_moderation_action` checks `account.suspend` separately, so a
+ * Moderator who may restrict is offered three of the four and the fourth
+ * would be a 403.
+ *
+ * The third is the answer: like every other change here, this one comes back
+ * as the whole case view, with the owner's live restrictions on it. A page
+ * that patched its own copy would be one restriction behind on the very panel
+ * an admin reads before deciding whether to add another.
+ */
+describe("the action on the photo owner's account", () => {
+  /** account.restrict alone: a Moderator who may restrict but not suspend. */
+  const RESTRICT: AdminPermission[] = ['case.view', 'case.message', 'account.restrict'];
+  /** Both, which is the only role ever offered Suspend. */
+  const SUSPEND: AdminPermission[] = [...RESTRICT, 'account.suspend'];
+
+  /** A real reason, long enough for the route, because a person reads it. */
+  const REASON = 'Your photo shows a stranger undressed, so it is off the wall.';
+
+  /** An axios failure carrying the server's own words, as the page reads it. */
+  const refusal = (status: number, said: string) => Object.assign(
+    new Error(`Request failed with status code ${status}`),
+    { isAxiosError: true, response: { status, data: { detail: said } } });
+
+  /** Each by its exact name: 'Suspend' presses the button and 'Suspend the
+   *  account' answers its question, and only an exact name tells them apart. */
+  const button = (name: string) => caseView().getByRole('button', { name });
+  const absent = (name: string) => caseView().queryByRole('button', { name });
+  const reasonBox = () => screen.getByLabelText('The reason the owner is shown');
+  const actionNote = () => screen.getByLabelText('Note on this action');
+  const daysBox = () => screen.getByLabelText('Days it lasts');
+
+  /**
+   * The body the page last posted, read as an object.
+   *
+   * `toHaveBeenCalledWith` compares like `toEqual` and cannot tell a key that
+   * is absent from one that is `undefined` -- and `days: undefined` reaching
+   * the route would be a duration nobody chose if axios ever stopped dropping
+   * it. The tests that care read the object and ask whether the key is in it.
+   */
+  const lastBody = () =>
+    mocks.caseAccountAction.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+
+  const openOwner = async (permissions = SUSPEND, over: Partial<CaseDetail> = {}) => {
+    mocks.caseDetail.mockResolvedValue(detail(over));
+    const view = renderCase(String(OPEN_ID), permissions);
+    await openCase();
+    return view;
+  };
+
+  /** Press one of them and answer the question it asks. */
+  const take = async (
+    press: ReturnType<typeof userEvent.setup>, name: string, confirmLabel: string,
+  ) => {
+    await press.click(button(name));
+    const asked = await screen.findByRole('dialog');
+    await press.click(within(asked).getByRole('button', { name: confirmLabel }));
+  };
+
+  /**
+   * All four, because posting the wrong `kind` restricts the wrong thing --
+   * and the four differ by one string in a body nobody sees.
+   */
+  it('posts the kind each button stands for, and the message with it', async () => {
+    const press = userEvent.setup();
+    await openOwner();
+
+    const each: [string, string, string][] = [
+      ['Warn', 'Warn them', 'warning'],
+      ['Restrict photos', 'Restrict their photos', 'photos_restricted'],
+      ['Restrict Connect', 'Restrict their Connect', 'connect_restricted'],
+      ['Suspend', 'Suspend the account', 'suspended'],
+    ];
+    for (const [name, confirmLabel, kind] of each) {
+      await press.type(reasonBox(), REASON);
+      await take(press, name, confirmLabel);
+
+      await waitFor(() => expect(lastBody()?.kind).toBe(kind));
+      expect(mocks.caseAccountAction.mock.calls.at(-1)?.[0]).toBe(OPEN_ID);
+      expect(lastBody().message).toBe(REASON);
+      // Nothing else: a note of nothing and a duration nobody chose are both
+      // things the admin did not say, and the route acts on every key it is
+      // sent.
+      expect('note' in lastBody()).toBe(false);
+      expect('days' in lastBody()).toBe(false);
+      // Cleared by the answer, so no words ride along with the next action.
+      await waitFor(() => expect(reasonBox()).toHaveValue(''));
+    }
+    expect(mocks.caseAccountAction).toHaveBeenCalledTimes(4);
+  });
+
+  /**
+   * The 422 the box exists to avoid: "Write a reason the person will
+   * understand." Mirrored here because the message is the only copy of what
+   * the admin wrote, and a refusal after the fact is a paragraph lost.
+   */
+  it('cannot act on a message the server would refuse, and says why', async () => {
+    const press = userEvent.setup();
+    await openOwner();
+
+    await press.type(reasonBox(), 'Too short');
+
+    expect(button('Warn')).toBeDisabled();
+    expect(button('Suspend')).toBeDisabled();
+    expect(caseView().getByText(/at least 10 characters/i)).toBeInTheDocument();
+
+    await press.click(button('Warn'));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(mocks.caseAccountAction).not.toHaveBeenCalled();
+
+    await press.type(reasonBox(), ', so it has gone.');
+    expect(button('Warn')).toBeEnabled();
+  });
+
+  it('sends the note and the days when they are given, and the keys when not', async () => {
+    const press = userEvent.setup();
+    await openOwner();
+
+    await press.type(reasonBox(), REASON);
+    await press.type(actionNote(), 'Third case on this account this month.');
+    await take(press, 'Restrict photos', 'Restrict their photos');
+
+    await waitFor(() => expect(mocks.caseAccountAction).toHaveBeenCalledTimes(1));
+    expect(lastBody()).toStrictEqual({
+      kind: 'photos_restricted', message: REASON,
+      note: 'Third case on this account this month.',
+    });
+    // Until revoked, which is what leaving the box empty means.
+    expect('days' in lastBody()).toBe(false);
+
+    await press.type(reasonBox(), REASON);
+    await press.type(daysBox(), '7');
+    await take(press, 'Restrict Connect', 'Restrict their Connect');
+
+    await waitFor(() => expect(mocks.caseAccountAction).toHaveBeenCalledTimes(2));
+    expect(lastBody()).toStrictEqual({
+      kind: 'connect_restricted', message: REASON, days: 7,
+    });
+
+    // A warning's length is the server's: it lapses after WARNING_DAYS, and a
+    // number here would quietly move that date while stopping nothing.
+    await press.type(reasonBox(), REASON);
+    await press.type(daysBox(), '7');
+    await take(press, 'Warn', 'Warn them');
+
+    await waitFor(() => expect(mocks.caseAccountAction).toHaveBeenCalledTimes(3));
+    expect(lastBody()).toStrictEqual({ kind: 'warning', message: REASON });
+  });
+
+  /**
+   * A Moderator with account.restrict and not account.suspend.
+   * `_issue_moderation_action` checks the second itself and answers 403, so a
+   * Suspend button here would be a refusal rather than a decision.
+   */
+  it('offers a Moderator the three restrictions and no suspension', async () => {
+    await openOwner(RESTRICT);
+
+    expect(button('Warn')).toBeInTheDocument();
+    expect(button('Restrict photos')).toBeInTheDocument();
+    expect(button('Restrict Connect')).toBeInTheDocument();
+    expect(absent('Suspend')).not.toBeInTheDocument();
+    // The boxes are theirs: three of the four are still theirs to take.
+    expect(reasonBox()).toBeInTheDocument();
+  });
+
+  /** A Support Agent works cases and does not restrict anybody. */
+  it('offers nothing at all to an admin who may not restrict an account', async () => {
+    await openOwner(['case.view', 'case.message']);
+
+    expect(absent('Warn')).not.toBeInTheDocument();
+    expect(absent('Restrict photos')).not.toBeInTheDocument();
+    expect(absent('Restrict Connect')).not.toBeInTheDocument();
+    expect(absent('Suspend')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('The reason the owner is shown')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Note on this action')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Days it lasts')).not.toBeInTheDocument();
+
+    // They still read the case, and are told why there is nothing to press.
+    expect(caseView().getByText(/changing room/)).toBeInTheDocument();
+    expect(caseView().getByText(/may read this case but not act on/)).toBeInTheDocument();
+  });
+
+  /** Every one of them is a question first: these are the actions that land
+   *  on a person, and not one of them is a state this group can put back. */
+  it('asks before every one of them, and posts nothing until it is answered', async () => {
+    const press = userEvent.setup();
+    await openOwner();
+    await press.type(reasonBox(), REASON);
+
+    for (const name of ['Warn', 'Restrict photos', 'Restrict Connect', 'Suspend']) {
+      await press.click(button(name));
+
+      const asked = await screen.findByRole('dialog');
+      expect(mocks.caseAccountAction).not.toHaveBeenCalled();
+
+      await press.click(within(asked).getByRole('button', { name: 'Cancel' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(mocks.caseAccountAction).not.toHaveBeenCalled();
+    }
+    // Nothing was cleared by a question nobody answered.
+    expect(reasonBox()).toHaveValue(REASON);
+  });
+
+  /**
+   * What the question has to say. An admin pressing one of these is about to
+   * put something on a person's account and send them words about it, and the
+   * one screen that can still stop it has to name all four of those things.
+   */
+  it('names the kind, the person, how long it lasts and that they are sent the words', async () => {
+    const press = userEvent.setup();
+    await openOwner();
+    await press.type(reasonBox(), REASON);
+    await press.type(daysBox(), '7');
+
+    await press.click(button('Suspend'));
+
+    const asked = await screen.findByRole('dialog', { name: /Suspend this account/i });
+    expect(within(asked).getByText(/signed out everywhere/i)).toBeInTheDocument();
+    // The person as this panel knows them: a username and an account id, and
+    // never an address.
+    expect(within(asked).getByText(/omar \(account 12\)/)).toBeInTheDocument();
+    expect(within(asked).getByText(/lasts 7 days/i)).toBeInTheDocument();
+    expect(within(asked).getByText(/sent the words you wrote/i)).toBeInTheDocument();
+
+    await press.click(within(asked).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // A warning says its own length, which the server fixes whatever the box
+    // on the page holds.
+    await press.click(button('Warn'));
+
+    const warned = await screen.findByRole('dialog', { name: /Warn the photo's owner/i });
+    expect(within(warned).getByText(/lapses by itself after 30 days/i)).toBeInTheDocument();
+    expect(within(warned).getByText(/sent the words you wrote/i)).toBeInTheDocument();
+  });
+
+  /** The owner's account is gone, which is the route's own 409. Nothing is
+   *  offered, and it says why rather than leaving a gap. */
+  it('offers nothing when the photo owner is gone', async () => {
+    await openOwner(SUSPEND, { owner: null });
+
+    expect(absent('Warn')).not.toBeInTheDocument();
+    expect(absent('Restrict photos')).not.toBeInTheDocument();
+    expect(absent('Restrict Connect')).not.toBeInTheDocument();
+    expect(absent('Suspend')).not.toBeInTheDocument();
+    expect(caseView().getByText(/no account left to act on/i)).toBeInTheDocument();
+  });
+
+  /**
+   * The 409 "The photo's owner can no longer be found", which is information
+   * and not a fault: the account went between the case being opened and the
+   * action being taken. Said in the server's words, with nothing on screen
+   * moved and the message still in the box -- it is the only copy of it.
+   */
+  it("shows a 409 in the server's words and leaves the case as it was", async () => {
+    const press = userEvent.setup();
+    mocks.caseAccountAction.mockRejectedValue(
+      refusal(409, "The photo's owner can no longer be found"));
+    const { toasts } = await openOwner();
+
+    await press.type(reasonBox(), REASON);
+    await take(press, 'Restrict photos', 'Restrict their photos');
+
+    await waitFor(() => expect(toasts.error)
+      .toHaveBeenCalledWith("The photo's owner can no longer be found"));
+    expect(reasonBox()).toHaveValue(REASON);
+    // Nothing optimistic: the owner's panel still says nothing is in force.
+    expect(caseView().queryByText('Still in force')).not.toBeInTheDocument();
+    expect(button('Restrict photos')).toBeEnabled();
+  });
+
+  /**
+   * The answer, not the request. The mock comes back with a restriction in
+   * force on the owner, which only a page that takes the response can show --
+   * and it is the panel an admin reads before adding another.
+   */
+  it("shows the owner's record that came back, not the one on screen", async () => {
+    const press = userEvent.setup();
+    mocks.caseAccountAction.mockResolvedValue(detail({
+      owner: {
+        id: 12, name: 'omar', status: 'active', photos: 14, past_cases: 3,
+        actions: [liveAction({ id: 71, kind: 'photos_restricted' })],
+      },
+      events: [event({ event: 'account_action', to: 'photos_restricted', detail: '7 days' })],
+    }));
+    await openOwner();
+
+    await press.type(reasonBox(), REASON);
+    await take(press, 'Restrict photos', 'Restrict their photos');
+
+    await waitFor(() => expect(caseView().getByText('Still in force')).toBeInTheDocument());
+    expect(caseView().getByText(/photos_restricted ·/)).toBeInTheDocument();
+    // The timeline came back with it, which is the other half a patched copy
+    // of the case would have been wrong about.
+    expect(caseView().getByText(/acted on the photo owner's account: photos_restricted \(7 days\)/))
+      .toBeInTheDocument();
+  });
+
+  /** Two clicks are one action. The second would be a second restriction on
+   *  the same person for the same case, each with its own message to them. */
+  it('does not act twice while one action is in flight', async () => {
+    const press = userEvent.setup();
+    const inFlight = deferred<CaseDetail>();
+    mocks.caseAccountAction.mockReturnValue(inFlight.promise);
+    await openOwner();
+
+    await press.type(reasonBox(), REASON);
+    await take(press, 'Suspend', 'Suspend the account');
+
+    expect(mocks.caseAccountAction).toHaveBeenCalledTimes(1);
+    // The one that was pressed says what it is doing, so it answers to that
+    // name and not to 'Suspend' while the action is out.
+    const suspending = button('Suspending…');
+    expect(suspending).toBeDisabled();
+    // Every other control too: two answers in flight would each replace the
+    // whole case and the later one would win by luck.
+    expect(button('Warn')).toBeDisabled();
+    expect(button('Restrict photos')).toBeDisabled();
+    expect(reasonBox()).toBeDisabled();
+    expect(actionNote()).toBeDisabled();
+    expect(daysBox()).toBeDisabled();
+
+    await press.click(suspending);
+    expect(mocks.caseAccountAction).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      inFlight.resolve(detail({
+        owner: {
+          id: 12, name: 'omar', status: 'suspended', photos: 14, past_cases: 3,
+          actions: [liveAction({ id: 72, kind: 'suspended' })],
+        },
+      }));
+    });
+
+    expect(mocks.caseAccountAction).toHaveBeenCalledTimes(1);
+    expect(absent('Suspending…')).not.toBeInTheDocument();
+    expect(reasonBox()).toBeEnabled();
   });
 });
