@@ -98,11 +98,49 @@ describe('the notification bell', () => {
     mocks.getDeletionRequests.mockResolvedValue([
       req(1, 'Pending'), req(2, 'Pending'), req(3, 'Approved'),
     ]);
-    mocks.caseAttention.mockResolvedValue({ new: 3, urgent: 1 });
+    mocks.caseAttention.mockResolvedValue({ new: 3, urgent: 1, total: 4 });
 
     renderTopbar();
 
     expect(await screen.findByText('6')).toHaveClass('notif-dot');
+  });
+
+  /**
+   * `new` and `urgent` OVERLAP: the route counts the first by status and the
+   * second by priority-and-not-solved, and "New" is not a solved status, so
+   * one case that is both is in both figures. Adding them showed a single case
+   * as two items wanting attention -- and it is reachable from this panel, since
+   * a report reason's default priority is set on Moderation setup and at Urgent
+   * every report under it opens New and Urgent together.
+   *
+   * The dot takes `total`, the two counted once. The ROWS keep their own
+   * figures: each is the honest size of the queue its link opens, and the same
+   * case legitimately appears under both reasons.
+   */
+  it('counts a case that is both new and urgent once', async () => {
+    mocks.caseAttention.mockResolvedValue({ new: 1, urgent: 1, total: 1 });
+
+    renderTopbar();
+
+    expect(await screen.findByText('1')).toHaveClass('notif-dot');
+    await openBell();
+    expect(screen.getByText('1 item wanting attention')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /1 new case/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /1 urgent case/ })).toBeInTheDocument();
+  });
+
+  /**
+   * A panel deployed ahead of the backend gets no `total`. It falls back to the
+   * sum -- the figure this had before, so such a panel is no worse than it was,
+   * and it overstates rather than understates, which is the right way round for
+   * a bell: "all clear" is the one thing an unmeasured count must never say.
+   */
+  it('falls back to the sum when the server sends no total', async () => {
+    mocks.caseAttention.mockResolvedValue({ new: 2, urgent: 1 });
+
+    renderTopbar();
+
+    expect(await screen.findByText('3')).toHaveClass('notif-dot');
   });
 
   /**

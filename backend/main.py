@@ -14505,14 +14505,30 @@ def admin_cases(status: str = "", priority: str = "", category: str = "",
 @app.get("/api/admin/cases/attention")
 def admin_cases_attention(actor: str = Depends(require_perm("case.view")),
                           db: Session = Depends(get_db)):
-    """What the admin bell counts: new cases, and unsolved urgent ones."""
+    """What the admin bell counts: new cases, and unsolved urgent ones.
+
+    Three figures, because the first two OVERLAP and the bell needs one
+    number. A case that is New and Urgent at once is in both of them -- "New"
+    is not a solved status, so it passes the urgent filter as well -- and the
+    panel summing the pair counted that one case twice. It is not a corner
+    case either: a report reason's `default_priority` can be set to Urgent
+    from the admin's own Moderation setup screen, and every report filed under
+    it then opens New and Urgent.
+
+    So `new` and `urgent` stay as they are -- each is the honest size of the
+    queue its link opens, and the bell itemises them as two reasons -- and
+    `total` is the two counted ONCE, which is what the dot shows.
+    """
     status_expr = _case_status_expr()
+    unsolved_urgent = and_(_case_priority_expr() == "Urgent",
+                           status_expr.notin_(CASE_SOLVED))
     new = (db.query(func.count(PhotoReport.id))
            .filter(status_expr == "New").scalar() or 0)
     urgent = (db.query(func.count(PhotoReport.id))
-              .filter(_case_priority_expr() == "Urgent",
-                      status_expr.notin_(CASE_SOLVED)).scalar() or 0)
-    return {"new": new, "urgent": urgent}
+              .filter(unsolved_urgent).scalar() or 0)
+    total = (db.query(func.count(PhotoReport.id))
+             .filter(or_(status_expr == "New", unsolved_urgent)).scalar() or 0)
+    return {"new": new, "urgent": urgent, "total": total}
 
 
 @app.get("/api/admin/cases/{case_id}")

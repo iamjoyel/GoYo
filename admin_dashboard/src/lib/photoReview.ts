@@ -1,17 +1,4 @@
-import type { PhotoReport, PhotoReviewItem } from '../api';
-
-/** The longest reply the server takes (PHOTO_REPORT_REPLY_MAX in main.py). */
-export const REPLY_MAX = 600;
-
-export const reporterFor = (r: PhotoReport): string => r.reporter_name ?? `account ${r.reporter_id}`;
-
-/** What became of the photo a report was about. */
-export const outcomeFor = (r: PhotoReport): string => {
-  if (r.outcome === 'kept') return r.photo_id === null ? 'photo kept, since deleted' : 'photo kept';
-  if (r.outcome === 'removed') return 'photo removed';
-  if (r.outcome === 'replaced') return 'photo since replaced';
-  return 'not decided yet';
-};
+import type { PhotoReviewItem } from '../api';
 
 /** `/uploads/<uuid>.<ext>` -> its 800 px `_md.webp` variant; a GIF, or
  *  anything that is not one of our uploads, is shown as it is. */

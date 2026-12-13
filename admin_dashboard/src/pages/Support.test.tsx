@@ -578,9 +578,11 @@ const renderWith = (over: { permissions?: AdminPermission[]; role?: string | nul
     me: null,
     permissions,
     can: perm => permissions.includes(perm),
-    // null is a Super Admin, not an absence of one: `effectiveRole`
-    // grandfathers the admins from before roles existed. A test about a
-    // narrower role therefore has to name that role.
+    // null is what /me has not answered yet, and the default here, so a test
+    // about any particular role has to name it. `effectiveRole(null)` is
+    // 'super_admin' -- the admins from before roles are grandfathered -- but
+    // the page does not read it that way for its broadcast composer: see
+    // 'is not there before /me has answered'.
     role: over.role ?? null,
   };
   const view = render(
@@ -867,6 +869,22 @@ describe('the notice composer', () => {
 
   it('is not there for a Read-only admin', async () => {
     renderWith({ role: 'read_only', permissions: ['case.view'] });
+    await screen.findByText(/my booking is wrong/i);
+    expect(noticeButton()).not.toBeInTheDocument();
+  });
+
+  /**
+   * The gate has to be closed while the role is unknown, which is the opposite
+   * of what `effectiveRole` alone does: /me has not answered, `role` is null,
+   * and `effectiveRole(null)` is 'super_admin' by design, because every admin
+   * from before roles is a grandfathered one. So a bare
+   * `effectiveRole(role) === 'super_admin'` is OPEN on the first paint for
+   * every role, and a Moderator watched a broadcast composer appear and then
+   * be taken away. Shown-then-withdrawn is the pattern perms-context.ts rejects
+   * for action controls; it chose shown-first for NAVIGATION alone.
+   */
+  it('is not there before /me has answered', async () => {
+    renderWith({ role: null });
     await screen.findByText(/my booking is wrong/i);
     expect(noticeButton()).not.toBeInTheDocument();
   });

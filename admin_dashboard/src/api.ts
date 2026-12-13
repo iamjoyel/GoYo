@@ -547,8 +547,6 @@ export const CASE_PRIORITIES = ['Low', 'Normal', 'High', 'Urgent'] as const;
 export type CasePriority = (typeof CASE_PRIORITIES)[number];
 /** Who a case's two conversations belong to. They never see each other's. */
 export type CaseParty = 'reporter' | 'owner';
-/** Fixed server-side: the list route takes a page number and no page size. */
-export const CASE_PAGE_SIZE = 25;
 
 /**
  * What a photo action leaves the photo in, mirroring the server's own mapping
@@ -1296,35 +1294,6 @@ export interface PhotoReviewItem {
   report_reasons?: { reason: string; count: number }[];
 }
 
-/** One traveller's report about someone else's spot photo. */
-export interface PhotoReport {
-  id: number;
-  reason: string;
-  reason_label: string;
-  created_at: string | null;
-  /** How it ended: kept | removed | replaced; null while undecided. */
-  outcome: string | null;
-  /** Null once the photo is gone; the report itself stays. */
-  photo_id: number | null;
-  image_url: string | null;
-  place_name: string | null;
-  reporter_id: number;
-  reporter_name: string | null;
-  reply: string | null;
-  replied_at: string | null;
-  /** Answered, or marked as needing no answer. */
-  settled: boolean;
-}
-
-export interface PhotoReportList {
-  reports: PhotoReport[];
-  total: number;
-  /** Reports still to be answered, whichever list was asked for. */
-  waiting: number;
-  page: number;
-  page_size: number;
-}
-
 export interface TrailheadPayload {
   name: string;
   description?: string | null;
@@ -1678,15 +1647,10 @@ export const api = {
   approveReviewedPhoto: (photoId: number) =>
     axios.post<{ status: string; id: number }>(`${ADMIN}/photo-review/${photoId}/approve`)
       .then(res => res.data),
-  getPhotoReports: (needsReply: boolean, page: number) =>
-    axios.get<PhotoReportList>(`${ADMIN}/photo-reports`, { params: { needs_reply: needsReply, page } })
-      .then(res => res.data),
-  settlePhotoReport: (reportId: number) =>
-    axios.post<{ status: string; id: number }>(`${ADMIN}/photo-reports/${reportId}/settle`)
-      .then(res => res.data),
-  replyToPhotoReport: (reportId: number, text: string) =>
-    axios.post<{ status: string; id: number }>(`${ADMIN}/photo-reports/${reportId}/reply`, { text })
-      .then(res => res.data),
+  // No photo-reports calls here any more. A report IS a case, so the panel
+  // reads them through `cases` above; the server's /api/admin/photo-reports
+  // routes stay for app builds from before cases, which is why there is
+  // nothing to add back here.
   rejectReviewedPhoto: (photoId: number) =>
     axios.post<{ status: string; id: number }>(`${ADMIN}/photo-review/${photoId}/reject`)
       .then(res => res.data),
@@ -1879,8 +1843,16 @@ export const api = {
   // perfectly ordinary property name, and it is the server's key, so it stays
   // as it is: renaming it here would put a translation step between two
   // shapes that are otherwise the same one.
+  // `total` is the pair counted ONCE, and it is what the bell's dot needs:
+  // `new` and `urgent` OVERLAP, because "New" is not a solved status, so a
+  // case that is New and Urgent at the same time is in both -- and a reason's
+  // default priority can be set to Urgent from Moderation setup, which opens
+  // every report under it exactly that way. Optional, so a panel deployed
+  // ahead of the backend falls back to the sum rather than to nothing; see
+  // Topbar.
   caseAttention: () =>
-    axios.get<{ new: number; urgent: number }>(`${ADMIN}/cases/attention`).then(res => res.data),
+    axios.get<{ new: number; urgent: number; total?: number }>(`${ADMIN}/cases/attention`)
+      .then(res => res.data),
   // See CasePatch: escalating cannot be combined with a status or a priority.
   updateCase: (id: number, patch: CasePatch) =>
     axios.patch<CaseDetail>(`${ADMIN}/cases/${id}`, patch).then(res => res.data),

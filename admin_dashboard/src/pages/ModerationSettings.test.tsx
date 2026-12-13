@@ -108,6 +108,13 @@ const refusal = (status: number, detail: string) => Object.assign(
   { isAxiosError: true, response: { status, data: { detail } } },
 );
 
+/** A promise the test settles by hand, to catch a row mid-write. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(r => { resolve = r; });
+  return { promise, resolve };
+}
+
 beforeEach(() => {
   mocks.reportCategories.mockResolvedValue([EXPLICIT, QUALITY]);
   mocks.supportIdentities.mockResolvedValue([SUPPORT, SAFETY, RETIRED]);
@@ -214,6 +221,43 @@ describe('changing a reason', () => {
       .toHaveBeenCalledWith('poor_quality', { default_priority: 'High' }));
     expect(await screen.findByRole('combobox', { name: 'Default priority for poor_quality' }))
       .toHaveDisplayValue('High');
+  });
+
+  /**
+   * Each row locks on its OWN write. `busy` used to hold a single key, and
+   * only the row being written is disabled -- so a second row stayed clickable,
+   * and the first answer's `finally` then cleared the lock belonging to the
+   * second, re-enabling a row whose own PATCH was still out. A further click
+   * there sent a value read off the row as it was before its answer, and
+   * whichever landed last won -- so the checkbox could settle on the opposite
+   * of what was clicked last.
+   */
+  it('keeps a row locked while its own write is still out', async () => {
+    const press = userEvent.setup();
+    const slow = deferred<ReportCategory>();
+    mocks.updateReportCategory
+      // The SECOND row answers first, which is the ordering that broke it.
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce({ ...QUALITY, hides_photo: true });
+    renderPage();
+    await screen.findByDisplayValue('Poor image quality');
+
+    const first = () => screen.getByRole('checkbox', { name: 'Hides the photo for explicit' });
+    const second = () => screen.getByRole('checkbox', { name: 'Hides the photo for poor_quality' });
+
+    await press.click(first());
+    // Locked, and its neighbour deliberately is not: two admins' worth of
+    // rows on one screen should not wait on each other.
+    await waitFor(() => expect(first()).toBeDisabled());
+    expect(second()).toBeEnabled();
+
+    await press.click(second());
+    await waitFor(() => expect(second()).toBeEnabled());
+    // The point: the first row's write has not answered, so it is still locked.
+    expect(first()).toBeDisabled();
+
+    slow.resolve({ ...EXPLICIT, hides_photo: false });
+    await waitFor(() => expect(first()).toBeEnabled());
   });
 
   it('patches only `label` when one of the six seeded reasons is relabelled', async () => {

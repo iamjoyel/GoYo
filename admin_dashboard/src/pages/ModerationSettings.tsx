@@ -79,8 +79,18 @@ function ReportCategoriesPanel({ writable }: { writable: boolean }) {
   const [attempt, setAttempt] = useState(0);
   /** Which load may write: a late answer never overwrites a newer one. */
   const loadSeq = useRef(0);
-  /** The key being written, so one row's controls lock and the others don't. */
-  const [busy, setBusy] = useState<string | null>(null);
+  /**
+   * The keys being written, so each row's controls lock on its own.
+   *
+   * A SET and not one key: only the row being written is disabled, so a
+   * second row stays clickable while the first is in flight -- and with one
+   * slot the first answer's `finally` cleared the lock belonging to the
+   * second, re-enabling a row whose own PATCH was still out. A further click
+   * there then sent a value read off the row as it was BEFORE its answer,
+   * and whichever landed last won, so the checkbox could settle on the
+   * opposite of what was clicked last.
+   */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   /** Labels being typed, by key. Absent means "read the server's". */
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [form, setForm] = useState<{
@@ -115,7 +125,7 @@ function ReportCategoriesPanel({ writable }: { writable: boolean }) {
   const write = async (key: string, patch: {
     label?: string; hides_photo?: boolean; default_priority?: CasePriority; enabled?: boolean;
   }) => {
-    setBusy(key);
+    setBusy(keys => new Set(keys).add(key));
     try {
       const fresh = await api.updateReportCategory(key, patch);
       setRows(current => current?.map(row => (row.key === key ? fresh : row)) ?? current);
@@ -126,7 +136,11 @@ function ReportCategoriesPanel({ writable }: { writable: boolean }) {
       // show the admin a label the server never accepted.
       forget(key);
     } finally {
-      setBusy(null);
+      setBusy(keys => {
+        const next = new Set(keys);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
@@ -190,7 +204,7 @@ function ReportCategoriesPanel({ writable }: { writable: boolean }) {
               <tbody>
                 {rows.map(row => {
                   const draft = typed[row.key] ?? row.label;
-                  const working = busy === row.key;
+                  const working = busy.has(row.key);
                   return (
                     <tr key={row.key}>
                       <td>
@@ -367,7 +381,8 @@ function SupportIdentitiesPanel({ writable }: { writable: boolean }) {
   const [loadError, setLoadError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const loadSeq = useRef(0);
-  const [busy, setBusy] = useState<string | null>(null);
+  /** A set of keys, for the reason given on the panel above. */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [name, setName] = useState('');
   const [adding, setAdding] = useState(false);
@@ -396,7 +411,7 @@ function SupportIdentitiesPanel({ writable }: { writable: boolean }) {
   const write = async (key: string, patch: {
     display_name?: string; enabled?: boolean; is_default?: boolean;
   }) => {
-    setBusy(key);
+    setBusy(keys => new Set(keys).add(key));
     try {
       const fresh = await api.updateSupportIdentity(key, patch);
       setRows(current => current?.map(row => {
@@ -412,7 +427,11 @@ function SupportIdentitiesPanel({ writable }: { writable: boolean }) {
       toast.error(errorMessage(err, 'That change was not saved'));
       forget(key);
     } finally {
-      setBusy(null);
+      setBusy(keys => {
+        const next = new Set(keys);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
@@ -473,7 +492,7 @@ function SupportIdentitiesPanel({ writable }: { writable: boolean }) {
               <tbody>
                 {rows.map(row => {
                   const draft = typed[row.key] ?? row.display_name;
-                  const working = busy === row.key;
+                  const working = busy.has(row.key);
                   return (
                     <tr key={row.key}>
                       <td>

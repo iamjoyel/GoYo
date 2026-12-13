@@ -190,8 +190,18 @@ export default function Support() {
    * actually send. The sidebar now shows /support to Moderators and Support
    * Agents -- correctly, they work cases -- which is exactly why the gate is
    * needed: without it they see a broadcast button that can only 403.
+   *
+   * `role !== null` first, and that is not belt-and-braces: `role` is null
+   * until /me answers, and `effectiveRole(null)` is 'super_admin' by design
+   * (every admin from before roles is a grandfathered Super Admin). Without the
+   * null test this gate is OPEN on the first paint for every role, so a
+   * Moderator watched a broadcast composer appear and then be taken away --
+   * shown-then-withdrawn, which perms-context.ts argues against for exactly
+   * this kind of control. It chose shown-first for NAVIGATION only, where
+   * hiding the whole sidebar for a moment would be worse. An action that
+   * reaches every traveller is not that case.
    */
-  const superAdmin = effectiveRole(role) === 'super_admin';
+  const superAdmin = role !== null && effectiveRole(role) === 'super_admin';
 
   const [query, setQuery] = useState<ListQuery>({
     page: 1, status: 'All', assignee: '', kind: KIND_DEFAULT,

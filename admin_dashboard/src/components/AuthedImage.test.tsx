@@ -237,6 +237,52 @@ describe('AuthedImage', () => {
     expect(await screen.findByText('File not found')).toBeInTheDocument();
   });
 
+  /**
+   * A dropped request is not a verdict, and before this the tile had no way
+   * back: `pending` cached the rejected promise, the effect's deps had not
+   * changed, and the failed branch rendered no control -- so one blip left a
+   * dead square until the whole case view remounted, which also discards both
+   * message drafts and every note box on the page.
+   */
+  it('offers a failed tile again, and really re-asks', async () => {
+    const press = userEvent.setup();
+    mocks.supportFileBlob.mockRejectedValueOnce(refusal(502, 'Bad gateway'));
+    render(<AuthedImage ref_="file-1" alt="Evidence 1" />);
+
+    await press.click(screen.getByRole('button', { name: SHOW }));
+    const again = await screen.findByRole('button', { name: /try again/i });
+    expect(again.textContent).toMatch(/Bad gateway/);
+    expect(mocks.supportFileBlob).toHaveBeenCalledTimes(1);
+
+    // The second attempt is a real request, not the first rejection read back.
+    await press.click(again);
+    await press.click(await screen.findByRole('button', { name: SHOW }));
+    expect(await screen.findByAltText('Evidence 1')).toBeInTheDocument();
+    expect(mocks.supportFileBlob).toHaveBeenCalledTimes(2);
+  });
+
+  /**
+   * The two finals stay final on an ACTIVATED tile too, which is what pins the
+   * message checks rather than the `eager` half of the same test: another
+   * admin might open this file, but this one never will, and a "try again"
+   * that can only refuse again would be a control that lies.
+   */
+  it('does not offer a retry on a 403 or a 410', async () => {
+    const press = userEvent.setup();
+    mocks.supportFileBlob.mockRejectedValue(refusal(403, "Your admin role can't do this"));
+    const view = render(<AuthedImage ref_="file-1" alt="Evidence 1" />);
+
+    await press.click(screen.getByRole('button', { name: SHOW }));
+    await screen.findByText(/evidence/i);
+    expect(screen.queryByRole('button')).toBeNull();
+
+    mocks.supportFileBlob.mockRejectedValue(refusal(410, 'Deleted after its case was solved'));
+    view.rerender(<AuthedImage ref_="file-2" alt="Evidence 2" />);
+    await press.click(screen.getByRole('button', { name: SHOW }));
+    await screen.findByText(/week/i);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
   /*
    * A real <button>, not a clickable <div>: the tile is the only way to see a
    * piece of evidence, so it has to be reachable without a mouse.

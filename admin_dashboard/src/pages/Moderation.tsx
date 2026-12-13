@@ -5,7 +5,7 @@ import type { ChangeEvent, CSSProperties, ReactNode } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ClipboardList, ImageOff, Paperclip, Search, Send, X } from 'lucide-react';
 import {
-  api, CASE_ACCOUNT_KINDS, CASE_SOLVED, CASE_PAGE_SIZE, CASE_PRIORITIES, CASE_STATUSES,
+  api, CASE_ACCOUNT_KINDS, CASE_SOLVED, CASE_PRIORITIES, CASE_STATUSES,
   errorMessage, imageUrl,
 } from '../api';
 import type {
@@ -602,8 +602,13 @@ export function Moderation() {
   // count would make the buttons flicker between pages of the same queue.
   const counts = list?.counts;
   const allCount = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
+  // `?? 0` for the same reason the buttons below carry it: the server does send
+  // every status as a key (`counts = {s: 0 for s in CASE_STATUSES}`), but these
+  // two lists are mirrors of each other and a mirror can drift -- a status added
+  // here before the server has it would make this undefined, and `n + undefined`
+  // is NaN. The segment would then read "Open (NaN)" beside six real figures.
   const openCount = counts
-    ? CASE_STATUSES.reduce((n, s) => (SOLVED.includes(s) ? n : n + counts[s]), 0)
+    ? CASE_STATUSES.reduce((n, s) => (SOLVED.includes(s) ? n : n + (counts[s] ?? 0)), 0)
     : 0;
 
   // `which`, not `id`: `id` is the open case's address in this scope. The
@@ -738,7 +743,11 @@ export function Moderation() {
                   </tbody>
                 </table>
               </div>
-              <Pagination page={page} pageSize={CASE_PAGE_SIZE} total={list.total}
+              {/* The size the SERVER paged by, not the mirrored constant: the
+                  response carries it, `load`'s own clampPage already uses it,
+                  and two sources for one number is one that can disagree with
+                  the other about how many pages the queue has. */}
+              <Pagination page={page} pageSize={list.page_size} total={list.total}
                           noun="case" onPage={turnPage} />
             </>)}
         </div>

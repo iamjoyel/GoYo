@@ -200,6 +200,10 @@ export function AuthedImage({ ref_, alt, eager = false, sensitive = false, onCli
         // failed with status code 404". It is awaited, hence the second
         // `cancelled` check -- reading a Blob is asynchronous too.
         const message = fixed ?? await blobErrorMessage(err, COULD_NOT_LOAD);
+        // Dropped, so a retry makes a fresh request instead of re-reading this
+        // rejection for the life of the mount. Only if it is still ours: a later
+        // ref's request is not this one's to clear.
+        if (pending.current?.ref === ref_) pending.current = null;
         if (!cancelled) setSettled({ ref: ref_, phase: 'failed', message });
       });
     return () => {
@@ -227,11 +231,41 @@ export function AuthedImage({ ref_, alt, eager = false, sensitive = false, onCli
   }
 
   if (settled.phase === 'failed') {
+    /*
+     * A 403 and a 410 are final: another admin might open this file, but
+     * this one never will, and the bytes of a swept file are gone for good.
+     * Anything else is a request that failed -- a 502, a dropped
+     * connection -- and asking again is the whole of the fix, so the tile
+     * goes back to being the offer it was rather than a dead square. The
+     * alternative was leaving the case view and coming back, which
+     * discards both message drafts and every note box on the page.
+     *
+     * `eager` tiles are excluded: nothing activated them, so there is no
+     * offer to go back to -- their state is driven by the prop.
+     */
+    const retryable = !eager
+      && settled.message !== ROLE_REFUSED && settled.message !== DELETED;
+    if (!retryable) {
+      return (
+        <div style={failedStyle}>
+          <ImageOff size={18} />
+          <span>{settled.message}</span>
+        </div>
+      );
+    }
     return (
-      <div style={failedStyle}>
+      <button
+        type="button"
+        style={{ ...failedStyle, border: '1px dashed var(--border-strong)',
+                 cursor: 'pointer' }}
+        // Back to not-asked, which makes `wanted` false and so clears the
+        // result as well: the next click is a first click again, and the
+        // effect runs because `wanted` really did change.
+        onClick={() => { setSettled(null); setAsked(null); }}
+      >
         <ImageOff size={18} />
-        <span>{settled.message}</span>
-      </div>
+        <span>{settled.message} Tap to try again.</span>
+      </button>
     );
   }
 

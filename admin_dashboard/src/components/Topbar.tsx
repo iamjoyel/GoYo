@@ -19,11 +19,13 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
   const { can } = usePerms();
 
   const [pending, setPending] = useState<DeletionRequest[]>([]);
-  // What GET /api/admin/cases/attention answered: new cases and unsolved
-  // urgent ones, over the whole table. Zeros until it answers -- and zeros
-  // again if it fails, because the bell may only ever show a number the
-  // server actually gave us.
-  const [cases, setCases] = useState({ new: 0, urgent: 0 });
+  // What GET /api/admin/cases/attention answered: new cases, unsolved urgent
+  // ones, and the two counted once. All over the whole table. Zeros until it
+  // answers -- and zeros again if it fails, because the bell may only ever
+  // show a number the server actually gave us.
+  const [cases, setCases] = useState<{ new: number; urgent: number; total?: number }>(
+    { new: 0, urgent: 0, total: 0 },
+  );
   const [notifOpen, setNotifOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -64,9 +66,25 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
     return () => document.removeEventListener('mousedown', onClick);
   }, []);
 
-  // One dot, one number: everything wanting attention, whichever source it
-  // came from.
-  const attention = pending.length + cases.new + cases.urgent;
+  /*
+   * One dot, one number: everything wanting attention, whichever source it
+   * came from.
+   *
+   * `total` rather than `new + urgent`, because those two OVERLAP. The route
+   * counts `new` by status and `urgent` by priority-and-not-solved, and "New"
+   * is not a solved status -- so one case that is New and Urgent at once is in
+   * both, and the sum counted it twice. That is reachable from the panel
+   * itself: a report reason's default priority is set on Moderation setup, and
+   * at Urgent every report filed under it opens New and Urgent together.
+   *
+   * The sum is the fallback for a panel deployed ahead of the backend, where
+   * `total` is absent. It is the figure this had before, so such a panel is no
+   * worse than it was -- and it overstates rather than understates, which is
+   * the right way round for a bell: "all clear" is the one thing an unmeasured
+   * count must never say.
+   */
+  const wanting = cases.total ?? cases.new + cases.urgent;
+  const attention = pending.length + wanting;
   const title = titleFor(location.pathname);
   const initial = (session?.user_name || 'A').charAt(0).toUpperCase();
 

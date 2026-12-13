@@ -76,3 +76,202 @@ build: the default Support list is unchanged, and older apps keep working
 7. **Rollback:** go back to the previous image. The new tables and columns are
    additive, and the old code ignores them. Case refs and conversations made
    in the meantime stay in the database, unread.
+
+---
+
+# Case support, PR 2 (admin panel) — code review
+
+`/code-review high` over `git diff main...HEAD` on `feat/case-support-panel`,
+run at `78fa032` (27 commits). Level `high` because the change is
+multi-component and security-touching: panel roles, moderation actions,
+evidence uploads.
+
+Seven findings, **no Critical**. All seven are fixed on the branch; each fix
+carries a test that was confirmed to fail without it.
+
+| # | Severity | Where | What |
+|---|---|---|---|
+| 1 | **Important** | `Topbar.tsx:69` | The bell counted a New+Urgent case twice |
+| 2 | **Important** | `api.ts`, `lib/photoReview.ts` | Deleting the reports panel orphaned ~60 lines |
+| 3 | Nit | `Moderation.tsx:605` | `openCount` indexed `counts` unguarded; its neighbour guards |
+| 4 | Nit | `Moderation.tsx:741` | The pager used a mirrored page size, the clamp the server's |
+| 5 | Nit | `Support.tsx:194` | Broadcast composer flashed for every role before `/me` landed |
+| 6 | Nit | `ModerationSettings.tsx:83` | One shared `busy` key unlocked a row still in flight |
+| 7 | Nit | `AuthedImage.tsx:184` | A failed evidence tile was terminal, with no retry |
+
+---
+
+## 1 — Important · the bell counted one case twice
+
+`attention = pending.length + cases.new + cases.urgent` added two figures that
+**overlap**. `admin_cases_attention` counts `new` as `status == "New"` and
+`urgent` as `priority == "Urgent" AND status NOT IN CASE_SOLVED`; "New" is not a
+solved status, so a case that is both is in both.
+
+Not a corner case, and reachable from this very PR: a report reason's
+`default_priority` is set on the Moderation setup screen added here, and at
+Urgent **every** report filed under it opens New and Urgent together. One such
+case with an empty deletion queue showed a bell of "2", a header reading
+"2 items wanting attention", and the same case itemised under both rows.
+`Topbar.test.tsx` fixed `{new: 3, urgent: 1}` and asserted 4, so neither the
+tests nor the types noticed.
+
+**Fixed** — and this is the one fix that reaches the backend, which PR 2 was
+otherwise scoped to leave alone. The panel cannot de-duplicate two counts it is
+handed, so the route now also returns `total`: the two counted once, by an
+`or_` over the same two clauses. `new` and `urgent` are unchanged, because each
+is the honest size of the queue its link opens and the same case legitimately
+appears under both reasons; only the **dot** takes `total`. `total` is typed
+optional and the panel falls back to the sum, so a panel deployed ahead of the
+backend is no worse than it was — and the sum overstates rather than
+understates, which is the right way round for a bell.
+
+- `backend/main.py` — `admin_cases_attention`, +`total`
+- `backend/test_cases.py` — `test_the_bell_counts_a_new_urgent_case_once`, and
+  the escalate test now asserts `total` does not budge when a case moves from
+  one figure to the other
+- `admin_dashboard/src/components/Topbar.tsx`, `api.ts`, `Topbar.test.tsx`
+  (`counts a case that is both new and urgent once`,
+  `falls back to the sum when the server sends no total`)
+
+**A test-isolation bug found while writing that test.** The new backend test
+sets the seeded `spam` category to Urgent, and `report_categories` is seeded
+once and shared by every test in the file — `seed_case_defaults` never updates
+a row already there. Left that way it made every later test that opens a spam
+case get an Urgent one. It passed on a fresh database and failed on a reused
+one, which is how it surfaced. The test now restores the value in a `finally`,
+and `test_cases.py` was re-run twice against the same database to confirm it.
+
+## 2 — Important · dead code the deletion left behind
+
+`PhotoReportsPanel.tsx` was the only caller of `api.getPhotoReports`,
+`api.settlePhotoReport` and `api.replyToPhotoReport`, of the `PhotoReport` and
+`PhotoReportList` interfaces, and — through those — of `REPLY_MAX`,
+`reporterFor` and `outcomeFor` in `lib/photoReview.ts`. Deleting the component
+left all of it with no caller anywhere in `src/`.
+
+No runtime failure, but the repo has a standing no-orphans rule and two
+whole-repo audits on record that both reported zero orphan files; this would
+have been the next one's finding. **Fixed:** all of it removed, with a comment
+where the three API calls were saying why there is nothing to add back — a
+report *is* a case now, and the server's `/api/admin/photo-reports` routes stay
+only for app builds from before cases.
+
+## 3 — Nit · `openCount` could render "Open (NaN)"
+
+`openCount` did `n + counts[s]` over the panel's own `CASE_STATUSES` while the
+button rendered from the same object read `counts?.[s] ?? 0`. Two levels of
+care for one piece of data. The server does send every key, but the two status
+tuples are mirrors and a mirror drifts; a missing key makes `n + undefined`
+NaN, printed beside six good figures. This is bug shape #9 in the project's own
+recurring list. **Fixed** with `?? 0`, and pinned by a test that deletes a key
+from the response through a cast — the cast being the point, since the type
+says the key is always there and the wire does not have to agree.
+
+## 4 — Nit · two sources for one page size
+
+`Pagination` took the mirrored `CASE_PAGE_SIZE` constant while `load`'s
+`clampPage` took `res.page_size`. If the server's figure changed without the
+mirror following, the clamp would be right and the "Showing 1–25 of …" label
+and the Next button wrong, on the same panel. **Fixed:** the pager reads
+`list.page_size`, and `CASE_PAGE_SIZE` is gone — the response already carries
+the authoritative value, so there is no mirror left to drift.
+
+## 5 — Nit · the broadcast composer appeared and was withdrawn
+
+The gate was `effectiveRole(role) === 'super_admin'`, and `role` is null until
+`/me` answers — `effectiveRole(null)` is `'super_admin'` by design, because
+every admin from before roles is a grandfathered one. So the gate was **open**
+on the first paint for every role: a Moderator watched a composer that
+broadcasts to every traveller appear and then vanish. That is the
+shown-then-withdrawn pattern `perms-context.ts` explicitly rejects for action
+controls; it chose shown-first for *navigation* alone, where hiding the whole
+sidebar for a moment would be worse. **Fixed** with `role !== null &&`, and the
+stale comment in the test harness corrected with it.
+
+## 6 — Nit · one row's answer unlocked another row's write
+
+`busy` held a single key, and each row's controls were disabled only on
+`busy === row.key` — so a second row stayed clickable while the first was in
+flight, and the first answer's `finally` then cleared the lock belonging to the
+second. A further click there sent a value read off the row as it was *before*
+its answer, and whichever landed last won, so a checkbox could settle on the
+opposite of what was clicked last. **Fixed:** `busy` is a set of keys in both
+panels, so each row locks on its own write and its neighbours stay usable.
+
+## 7 — Nit · a failed evidence tile was a dead square
+
+`pending.current` cached the rejected promise, the effect's deps had not
+changed, and the failed branch rendered no control — so one dropped request
+left "Could not load this picture." until the whole case view remounted, which
+also discards both message drafts and every note box on the page. **Fixed:** a
+failure clears its own cached promise and the tile becomes the offer again,
+reading "… Tap to try again." A 403 and a 410 stay final, because another admin
+might open that file but this one never will and swept bytes are gone for good
+— a retry there would be a control that lies.
+
+---
+
+## Verification
+
+| Check | Baseline (phase 2, `744fc2b`) | Now |
+|---|---|---|
+| `npm run lint` | clean | **clean** |
+| `npm run test:run` | 22 files / 238 tests | **29 files / 474 tests** |
+| `tsc --noEmit` | — | **clean** |
+| `VITE_API_ORIGIN=… npm run build` | built in 772 ms | **built in 692 ms** |
+
+The "chunks larger than 500 kB" warning is pre-existing and recorded in the
+baseline; it is not a failure.
+
+**Backend**, because finding 1 reaches it. `python -m py_compile main.py` is
+clean, and the exact CI file list (`ci-backend.yml`) ran
+**2,921 passed, 53 skipped, 6 failed in 4:43**. All six failures are
+pre-existing local-environment ones with named causes, in files this branch
+does not touch:
+
+- `test_r2_client.py` ×2 — the installed botocore predates
+  `request_checksum_calculation` (`TypeError: Got unexpected keyword
+  argument`). The known local trap.
+- `test_image_safety.py::test_real_travel_photos_pass_the_clip_check` ×4 — the
+  test sets `GOYO_PHOTO_CLIP=1` and expects a real verdict; CLIP is not
+  installed locally, so `check` returns "unchecked" rather than "safe".
+
+The case-and-admin suites alone — `test_cases`, `test_support_conversations`,
+`test_case_files`, `test_admin_roles`, `test_admin_role_routes`,
+`test_admin_support`, `test_photo_review`, `test_moderation_actions` —
+**326 passed**.
+
+### Mutation testing
+
+Every fix was checked by breaking it and confirming the test fails:
+
+| Mutation | Test that caught it |
+|---|---|
+| `total` returns `… + 1` | `test_the_bell_counts_a_new_urgent_case_once`, escalate test |
+| bell back to `new + urgent` | `counts a case that is both new and urgent once` |
+| gate back to a bare `effectiveRole` | `is not there before /me has answered` |
+| `busy` back to one shared key | `keeps a row locked while its own write is still out` |
+| failure keeps its rejected promise | `offers a failed tile again, and really re-asks` |
+| 403/410 treated as retryable | `does not offer a retry on a 403 or a 410` |
+| pager back to a mirrored 25 | `pages by the size the server reported` |
+| `?? 0` dropped from `openCount` | `reads a status the server left out as nought` |
+
+---
+
+## Worth doing separately
+
+**A className-vs-stylesheet check in CI.** This PR found three class names
+that no stylesheet defines: `.card` and `.card-header` (two components rendered
+unstyled) and `.btn-secondary` on Photo review's **Approve**, which had
+therefore been rendering as a bare `.btn` — less visual weight than the ghost
+Reject beside it, on the affirmative one of the two. All three were
+pre-existing. The check that found them is three lines of shell: collect every
+`className` literal in `src/`, collect every class selector in `index.css`, and
+diff. It belongs in `ci-admin.yml`, not bolted onto this branch.
+
+**Route-level role gating.** The sidebar hides what a role cannot open, but
+`App.tsx` still registers every route, so a Moderator who types `/users` gets
+the page and a 403 from its first fetch. The server is the enforcement point
+and refuses correctly, so this is honesty in the UI rather than a hole — but it
+is the one place where the nav's promise and the router's behaviour differ.

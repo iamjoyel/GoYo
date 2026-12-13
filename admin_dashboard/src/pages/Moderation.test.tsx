@@ -639,6 +639,45 @@ describe('paging', () => {
   });
 
   /**
+   * A status the server did not send reads as nought, not as NaN.
+   *
+   * The route builds `counts` from its own CASE_STATUSES, so today every key
+   * is there. But that tuple and the panel's are mirrors of each other, and a
+   * mirror drifts: a status added here before the server has it, or dropped
+   * there before here, makes one key missing. Summing it unguarded gave
+   * `n + undefined` -- NaN, which the segment then printed as "Open (NaN)"
+   * beside six perfectly good figures. The cast is the point of the test: the
+   * type says the key is always there and the wire does not have to agree.
+   */
+  it('reads a status the server left out as nought', async () => {
+    const partial = counts({ New: 4, 'Action Required': 9 });
+    delete (partial as Partial<Record<CaseStatus, number>>)['Under Review'];
+    mocks.cases.mockResolvedValue(list(ROWS, { total: 2, counts: partial }));
+    renderPage();
+
+    const seg = group('Filter by status');
+    expect(await screen.findByText('GY-ABC7')).toBeInTheDocument();
+    expect(seg.getByRole('button', { name: 'Open (13)' })).toBeInTheDocument();
+    expect(seg.getByRole('button', { name: 'Under Review (0)' })).toBeInTheDocument();
+  });
+
+  /**
+   * The footer pages by the size the SERVER reports, not by a constant
+   * mirrored from it. `load`'s own clampPage already reads `res.page_size`, so
+   * a mirror that drifted would have the two controls on one panel disagree
+   * about how many pages the queue has -- the label and the Next button
+   * computed from the stale figure while the clamp used the real one.
+   */
+  it('pages by the size the server reported', async () => {
+    mocks.cases.mockResolvedValue(list(ROWS, { total: 25, page_size: 10 }));
+    renderPage();
+
+    // 1-10, not the 1-25 a mirrored 25 would have printed.
+    expect(await screen.findByText(/Showing 1–10 of 25 cases/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+  });
+
+  /**
    * `counts` is whole-table, so the status buttons must keep their numbers
    * while an admin pages through a filter.
    */
