@@ -31,6 +31,11 @@ const mocks = vi.hoisted(() => ({
   // The notes' own call. It is the one case mutation that does not answer
   // with the whole case, which is why the tests below watch what it returns.
   addCaseNote: vi.fn(),
+  // The case's own fields, and closing one as a duplicate of another. Both
+  // answer with the whole case view, which is what the tests below check the
+  // page actually renders rather than patching its own copy.
+  updateCase: vi.fn(),
+  markCaseDuplicate: vi.fn(),
   navigate: vi.fn(),
   params: vi.fn(),
 }));
@@ -333,6 +338,11 @@ beforeEach(() => {
   // the box merely left on screen.
   mocks.addCaseNote.mockImplementation((_id: number, text: string) =>
     Promise.resolve(note({ id: 900, text, created_at: '2026-12-03T16:20:00' })));
+  // The case as it stands, so a test that only cares what was SENT does not
+  // have to describe an answer. The tests that care about the answer return a
+  // case that differs from this one.
+  mocks.updateCase.mockResolvedValue(detail());
+  mocks.markCaseDuplicate.mockResolvedValue(detail());
   // No `:id` unless a test asks for one: every list test below renders the
   // page exactly as `/moderation` mounts it.
   mocks.params.mockReturnValue({});
@@ -1463,5 +1473,278 @@ describe("the case's timeline", () => {
     await openCase();
 
     expect(line('status')?.textContent).toContain('Photo was fine after all.');
+  });
+});
+
+/**
+ * The case's own fields: status, priority, assignee, escalating it, and
+ * closing it as a duplicate of another.
+ *
+ * Two rules shape every test here. The first is that each of these calls
+ * answers with the WHOLE case view -- the record, the timeline, both
+ * conversations -- because a change writes a line as well as a field, so the
+ * answers below deliberately differ from the case that was on screen and from
+ * what was asked for. A page that patched its own copy would be stale in two
+ * places at once and these tests would catch it.
+ *
+ * The second is `escalate`. The route refuses it sent with a status or a
+ * priority ("Escalating sets the status and priority by itself"), so the
+ * escalate test asserts the ABSENCE of both keys rather than the presence of
+ * `escalate` -- which is the failure `CasePatch`'s `never` members exist to
+ * turn into a build error, and the one a well-meaning edit would reintroduce.
+ */
+describe("the case's own fields", () => {
+  /** Everything the controls need; `CASEWORK` deliberately lacks case.manage. */
+  const MANAGE: AdminPermission[] = ['case.view', 'case.message', 'case.manage'];
+
+  const statusPicker = () => screen.getByLabelText('Status');
+  const priorityPicker = () => screen.getByLabelText('Priority');
+  const assigneePicker = () => screen.getByLabelText('Assignee');
+  const changeNote = () => screen.getByLabelText('Note on this change');
+  const escalateButton = () => caseView().getByRole('button', { name: /Escalat/ });
+  const duplicateBox = () => screen.getByLabelText('Duplicate of case');
+  const duplicateButton = () => caseView().getByRole('button', { name: /Mark/ });
+
+  /**
+   * The patch the page last sent, as something whose keys can be counted.
+   *
+   * `toHaveBeenCalledWith` compares like `toEqual`, which treats a key whose
+   * value is `undefined` as absent -- so it cannot tell `{escalate: true}`
+   * from `{escalate: true, status: undefined}`, and the second of those is a
+   * 400. The tests that care read the object and ask whether the key is in it.
+   */
+  const lastPatch = () =>
+    mocks.updateCase.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+
+  /** An axios failure carrying the server's own words, as the page reads it. */
+  const refusal = (status: number, said: string) => Object.assign(
+    new Error(`Request failed with status code ${status}`),
+    { isAxiosError: true, response: { status, data: { detail: said } } });
+
+  it('patches a chosen status and shows the case that came back', async () => {
+    const press = userEvent.setup();
+    // Neither the status the case held nor the one that was asked for: only a
+    // page that takes the ANSWER can show this.
+    mocks.updateCase.mockResolvedValue(detail({
+      case: record({ id: OPEN_ID, status: 'Resolved' }),
+      events: [event({ event: 'status', from: 'Action Required', to: 'Resolved' })],
+    }));
+    renderCase(String(OPEN_ID), MANAGE);
+    await openCase();
+
+    await press.selectOptions(statusPicker(), 'Under Review');
+
+    await waitFor(() => expect(mocks.updateCase)
+      .toHaveBeenCalledWith(OPEN_ID, { status: 'Under Review' }));
+    await waitFor(() => expect(statusPicker()).toHaveValue('Resolved'));
+    // The timeline came back with it, which is the other half a patched copy
+    // of the case would have been wrong about.
+    expect(caseView().getByText(/moved the case from Action Required to Resolved/))
+      .toBeInTheDocument();
+  });
+
+  it('patches a chosen priority', async () => {
+    const press = userEvent.setup();
+    renderCase(String(OPEN_ID), MANAGE);
+    await openCase();
+
+    await press.selectOptions(priorityPicker(), 'Low');
+
+    await waitFor(() => expect(mocks.updateCase)
+      .toHaveBeenCalledWith(OPEN_ID, { priority: 'Low' }));
+  });
+
+  it("patches a chosen assignee's address", async () => {
+    const press = userEvent.setup();
+    renderCase(String(OPEN_ID), MANAGE);
+    await openCase();
+
+    await press.selectOptions(assigneePicker(), 'raj@goyo.com');
+
+    await waitFor(() => expect(mocks.updateCase)
+      .toHaveBeenCalledWith(OPEN_ID, { assignee_email: 'raj@goyo.com' }));
+  });
+
+  /**
+   * Nobody is an explicit `null`, and the three "empty" values mean three
+   * different things to the route: the key absent leaves the assignee ALONE
+   * (`"assignee_email" in model_fields_set`), so `undefined` -- which axios
+   * drops on the way out -- would silently do nothing at all.
+   */
+  it('clears the assignee with an explicit null, not an empty string', async () => {
+    const press = userEvent.setup();
+    renderCase(String(OPEN_ID), MANAGE);
+    await openCase();
+
+    await press.selectOptions(
+      assigneePicker(), within(assigneePicker()).getByRole('option', { name: 'Nobody' }));
+
+    await waitFor(() => expect(mocks.updateCase).toHaveBeenCalled());
+    const patch = lastPatch();
+    expect(patch).toStrictEqual({ assignee_email: null });
+    expect(patch.assignee_email).toBeNull();
+    expect(patch.assignee_email).not.toBe('');
+  });
+
+  it('sends the note in the box along with the next change', async () => {
+    const press = userEvent.setup();
+    renderCase(String(OPEN_ID), MANAGE);
+    await openCase();
+
+    await press.type(changeNote(), 'Owner answered; giving them a day.');
+    await press.selectOptions(statusPicker(), 'Awaiting More Information');
+
+    await waitFor(() => expect(mocks.updateCase).toHaveBeenCalledWith(OPEN_ID, {
+      status: 'Awaiting More Information',
+      note: 'Owner answered; giving them a day.',
+    }));
+    // Recorded against the change, so it is not left in the box to ride along
+    // with the next one as well.
+    await waitFor(() => expect(changeNote()).toHaveValue(''));
+  });
+
+  /**
+   * The 400 the type exists to prevent, asserted as the absence of the two
+   * keys. Anyone "helpfully" sending Urgent and Action Required alongside
+   * escalate fails here as well as at the build.
+   */
+  it('escalates on its own, with no status or priority alongside', async () => {
+    const press = userEvent.setup();
+    renderCase(String(OPEN_ID), MANAGE);
+    await openCase();
+
+    await press.click(escalateButton());
+
+    await waitFor(() => expect(mocks.updateCase).toHaveBeenCalled());
+    expect(mocks.updateCase.mock.calls.at(-1)?.[0]).toBe(OPEN_ID);
+    expect(lastPatch()).toStrictEqual({ escalate: true });
+    expect('status' in lastPatch()).toBe(false);
+    expect('priority' in lastPatch()).toBe(false);
+
+    // A note is the one thing that may ride along with it, and still neither
+    // of the other two.
+    await press.type(changeNote(), 'Second report in a day.');
+    await press.click(escalateButton());
+
+    await waitFor(() => expect(mocks.updateCase).toHaveBeenCalledTimes(2));
+    expect(lastPatch())
+      .toStrictEqual({ escalate: true, note: 'Second report in a day.' });
+    expect('status' in lastPatch()).toBe(false);
+    expect('priority' in lastPatch()).toBe(false);
+  });
+
+  it('marks a duplicate by the reference that was typed, as a string', async () => {
+    const press = userEvent.setup();
+    mocks.markCaseDuplicate.mockResolvedValue(detail({
+      case: record({
+        id: OPEN_ID, status: 'Closed',
+        duplicate_of: {
+          id: 9, label: 'GY-ABC9', case_ref: 'GY-ABC9', status: 'Under Review',
+          created_at: '2026-11-28T08:00:00',
+        },
+      }),
+    }));
+    renderCase(String(OPEN_ID), MANAGE);
+    await openCase();
+
+    // An empty box is the one thing this page refuses by itself.
+    expect(duplicateButton()).toBeDisabled();
+
+    await press.type(duplicateBox(), 'GY-ABC9');
+    expect(duplicateButton()).toBeEnabled();
+    await press.click(duplicateButton());
+
+    await waitFor(() => expect(mocks.markCaseDuplicate)
+      .toHaveBeenCalledWith(OPEN_ID, 'GY-ABC9'));
+    // A reference, not an id: the server resolves GY-ABC123, "#12" and a bare
+    // id, and a number sent here would be a reference the route never sees.
+    expect(typeof mocks.markCaseDuplicate.mock.calls.at(-1)?.[1]).toBe('string');
+    expect(await caseView().findByText(/This case is a duplicate of/))
+      .toBeInTheDocument();
+  });
+
+  /** The two refusals are the server's: a reference nobody has, and a case
+   *  named as a duplicate of itself. Shown in its words, nothing changed. */
+  it("shows the server's refusal and leaves the case as it was", async () => {
+    const press = userEvent.setup();
+    mocks.markCaseDuplicate.mockRejectedValue(
+      refusal(404, 'No case with that reference'));
+    const { toasts } = renderCase(String(OPEN_ID), MANAGE);
+    await openCase();
+
+    await press.type(duplicateBox(), 'GY-NOPE1');
+    await press.click(duplicateButton());
+
+    await waitFor(() => expect(toasts.error)
+      .toHaveBeenCalledWith('No case with that reference'));
+    expect(statusPicker()).toHaveValue('Action Required');
+    expect(caseView().queryByText(/This case is a duplicate of/)).not.toBeInTheDocument();
+    // And the reference stays in the box: it is the only copy of what the
+    // admin read off the other case.
+    expect(duplicateBox()).toHaveValue('GY-NOPE1');
+  });
+
+  it('says what the server said when a field cannot be changed', async () => {
+    const press = userEvent.setup();
+    mocks.updateCase.mockRejectedValue(
+      refusal(400, 'Assignee must be an active admin'));
+    const { toasts } = renderCase(String(OPEN_ID), MANAGE);
+    await openCase();
+
+    await press.selectOptions(assigneePicker(), 'raj@goyo.com');
+
+    await waitFor(() => expect(toasts.error)
+      .toHaveBeenCalledWith('Assignee must be an active admin'));
+    // Nothing optimistic: the select still shows who has the case.
+    expect(assigneePicker()).toHaveValue('dana@goyo.com');
+  });
+
+  it('offers no controls to an admin who may not manage a case', async () => {
+    renderCase(String(OPEN_ID), ['case.view', 'case.message']);
+    await openCase();
+
+    expect(screen.queryByLabelText('Status')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Priority')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Assignee')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Note on this change')).not.toBeInTheDocument();
+    expect(caseView().queryByRole('button', { name: /Escalat/ })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Duplicate of case')).not.toBeInTheDocument();
+    expect(caseView().queryByRole('button', { name: /Mark/ })).not.toBeInTheDocument();
+
+    // They still read the case, and are told why there is nothing to press.
+    expect(caseView().getByText(/changing room/)).toBeInTheDocument();
+    expect(caseView().getByText(/may read this case but not change it/))
+      .toBeInTheDocument();
+  });
+
+  /** Two clicks are one change. The second would land a second timeline line
+   *  for a change that had already been made. */
+  it('does not change the case twice while one change is in flight', async () => {
+    const press = userEvent.setup();
+    const inFlight = deferred<CaseDetail>();
+    mocks.updateCase.mockReturnValue(inFlight.promise);
+    renderCase(String(OPEN_ID), MANAGE);
+    await openCase();
+
+    await press.click(escalateButton());
+
+    expect(mocks.updateCase).toHaveBeenCalledTimes(1);
+    expect(escalateButton()).toBeDisabled();
+    // Every control, not only the one that was pressed: two answers in flight
+    // would each replace the whole case and the later one would win by luck.
+    expect(statusPicker()).toBeDisabled();
+    expect(priorityPicker()).toBeDisabled();
+    expect(assigneePicker()).toBeDisabled();
+    expect(duplicateBox()).toBeDisabled();
+
+    await press.click(escalateButton());
+    expect(mocks.updateCase).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      inFlight.resolve(detail({ case: record({ id: OPEN_ID, priority: 'Urgent' }) }));
+    });
+
+    expect(mocks.updateCase).toHaveBeenCalledTimes(1);
+    expect(escalateButton()).toBeEnabled();
   });
 });

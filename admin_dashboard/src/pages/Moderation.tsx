@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, CSSProperties, ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ClipboardList, ImageOff, Paperclip, Search, Send, X } from 'lucide-react';
-import { api, CASE_SOLVED, CASE_PAGE_SIZE, CASE_STATUSES, errorMessage, imageUrl } from '../api';
+import {
+  api, CASE_SOLVED, CASE_PAGE_SIZE, CASE_PRIORITIES, CASE_STATUSES, errorMessage, imageUrl,
+} from '../api';
 import type {
-  CaseBrief, CaseConversation, CaseDetail, CaseEventRow, CaseFileMeta, CaseListResponse,
-  CaseMessage, CaseMessageBody, CaseNote, CaseParty, CasePriority, CaseQuery, CaseRow,
-  CaseStatus, FeedbackAssignee, ReportCategory, SupportIdentity,
+  CaseBrief, CaseConversation, CaseDetail, CaseEventRow, CaseFieldsPatch, CaseFileMeta,
+  CaseListResponse, CaseMessage, CaseMessageBody, CaseNote, CaseParty, CasePriority,
+  CaseQuery, CaseRecord, CaseRow, CaseStatus, FeedbackAssignee, ReportCategory,
+  SupportIdentity,
 } from '../api';
 import { AuthedImage } from '../components/AuthedImage';
 import { Lightbox } from '../components/Lightbox';
@@ -27,8 +30,10 @@ import { clampPage } from '../lib/pager';
  * The case view here is the overview an admin reads -- the reported photo,
  * the spot, the two travellers' records and the evidence that came with the
  * report -- the two conversations beneath it, one per party, and under those
- * the internal notes and the timeline. Every control that CHANGES a case
- * lands in a later change.
+ * the internal notes and the timeline, with the case's own fields -- status,
+ * priority, assignee, escalating it and closing it as a duplicate -- in the
+ * controls between the evidence and the conversations. The controls that act
+ * on the PHOTO and on the owner's account land in a later change.
  *
  * The filters mirror `admin_cases` in main.py exactly, because every one of
  * them is validated server-side and a value the route does not know is a 400,
@@ -328,6 +333,27 @@ export function Moderation() {
 
   useEffect(() => { if (caseId !== null) loadDetail(caseId); }, [caseId, loadDetail]);
 
+  /**
+   * The case as a change left it, which is the whole case.
+   *
+   * Every route that changes a case answers with `_admin_case_view`, so the
+   * open case is REPLACED rather than patched field by field. A change writes
+   * a timeline line as well as the field it was asked for -- and closing a
+   * case as a duplicate also sets its status and may post a status line into
+   * the reporter's conversation -- so a page that edited its own copy would be
+   * stale about the record and about the record of how it got there, which is
+   * the half an admin reads to decide what to do next.
+   *
+   * The detail counter is bumped with it, so a fetch for this same case that
+   * is somehow still in flight cannot land on top of an answer we already
+   * have. `loadDetail`'s own guard only ignores answers older than the newest
+   * REQUEST, and this is not a request.
+   */
+  const replaceCase = useCallback((fresh: CaseDetail) => {
+    detailSeq.current += 1;
+    setOpened({ id: fresh.case.id, phase: 'loaded', detail: fresh });
+  }, []);
+
   // The pickers, loaded once. None is remembered or toasted on failure, as on
   // Support: an empty picker offers nothing to choose from, which is no claim
   // about the cases either way. The sender names are here with the filters
@@ -526,7 +552,8 @@ export function Moderation() {
                  Carrying it into another is one Send away from telling the
                  wrong travellers something about themselves. */
               <CaseView key={shown.detail.case.id} detail={shown.detail}
-                        identities={identities} onOpen={open} />
+                        identities={identities} assignees={assignees}
+                        onChanged={replaceCase} onOpen={open} />
             )}
           </section>
         )}
@@ -591,8 +618,8 @@ type Viewing =
   | { kind: 'evidence'; file: CaseFileMeta };
 
 /**
- * One case, read-only: the reported photo, where it was taken, the two
- * travellers' records and what the reporter sent with the report.
+ * One case: the reported photo, where it was taken, the two travellers'
+ * records, what the reporter sent with the report, and the case's own fields.
  *
  * Nobody's address appears anywhere, and none is in the response to render.
  * A case names the people in it by username and account id -- `CaseAction` is
@@ -601,9 +628,14 @@ type Viewing =
  * report has no business learning either traveller's address. The assignee's
  * address is an admin's own and is labelled as such.
  */
-function CaseView({ detail, identities, onOpen }: {
+function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
   detail: CaseDetail;
   identities: SupportIdentity[];
+  /** Today's active admins, loaded once for the page: the same list the
+   *  queue's assignee filter offers, rather than a second fetch per case. */
+  assignees: FeedbackAssignee[];
+  /** Handed a change's answer, which is the whole case. */
+  onChanged: (fresh: CaseDetail) => void;
   onOpen: (which: number) => void;
 }) {
   const [viewing, setViewing] = useState<Viewing | null>(null);
@@ -643,8 +675,7 @@ function CaseView({ detail, identities, onOpen }: {
           <span title={record.created_at}>Opened {timeAgo(record.created_at)}</span>
           <span title={record.updated_at}>Last change {timeAgo(record.updated_at)}</span>
           {/* An ADMIN's address, and said so. It is the only address a case
-              carries; the picker that changes it lands with the other
-              controls. */}
+              carries, and the picker that changes it is below. */}
           <span>
             {record.assignee_email ? `Assigned to ${record.assignee_email}` : 'Unassigned'}
           </span>
@@ -781,6 +812,13 @@ function CaseView({ detail, identities, onOpen }: {
           )}
         </div>
 
+        {/* Between what there is to read and what there is to say: an admin
+            reads the photo, the spot, the two travellers and the evidence,
+            then decides where the case stands, and only then writes to
+            anybody. Putting these above the photo would push the thing being
+            judged below the controls that judge it. */}
+        <CaseControls record={record} assignees={assignees} onChanged={onChanged} />
+
         <Conversations
           caseId={record.id}
           sensitive={record.sensitive}
@@ -838,6 +876,253 @@ function CaseView({ detail, identities, onOpen }: {
         ) : null}
       </Lightbox>
     </>
+  );
+}
+
+/** Which change is in flight, if any. Named so that only the control that
+ *  was used says it is working. */
+type Changing = 'fields' | 'escalate' | 'duplicate' | null;
+
+/** One label-and-control pair, so each select is named on screen as well as
+ *  to a screen reader -- a `<label>` around it, which is what associates the
+ *  two without an id this component would have to invent. */
+function Field({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <label style={{ display: 'grid', gap: 4 }}>
+      <span className="metric-label">{name}</span>
+      {children}
+    </label>
+  );
+}
+
+/**
+ * The case's own fields: status, priority, assignee, escalating it, and
+ * closing it as a duplicate of another case.
+ *
+ * Nothing here is optimistic. Each control sends the change and waits, and
+ * the values on screen are read straight off `record` -- which is the case
+ * the SERVER last described, because `onChanged` replaces it with every
+ * answer. A select that moved itself and then failed would leave an admin
+ * reading a status the case is not in and deciding the next thing on the
+ * strength of it.
+ *
+ * The whole group needs `case.manage`. The route is behind
+ * `require_perm("case.manage")`, so a Read-only admin's select could only
+ * ever be answered with a 403; it says why instead, in the words the
+ * composer above uses for its own refusal. The two refusals are separate on
+ * purpose -- messaging a traveller is `case.message`, and a Moderator may
+ * well have one permission and not the other, so neither line may be read as
+ * covering both.
+ */
+function CaseControls({ record, assignees, onChanged }: {
+  record: CaseRecord;
+  assignees: FeedbackAssignee[];
+  onChanged: (fresh: CaseDetail) => void;
+}) {
+  const toast = useToast();
+  const { can } = usePerms();
+  const [changing, setChanging] = useState<Changing>(null);
+  /** The internal note recorded against whichever change is made next. */
+  const [note, setNote] = useState('');
+  /** The other case, as the admin would read its reference out. */
+  const [reference, setReference] = useState('');
+
+  // Both mirror the route, which trims before it decides: `_case_note_text`
+  // treats whitespace as no note, and `_case_id_from` strips before it tries
+  // to resolve anything.
+  const words = note.trim();
+  const named = reference.trim();
+  const working = changing !== null;
+
+  /**
+   * One change, and the whole case back.
+   *
+   * Every control is held while any one of them is in flight, not just the
+   * one that was used: two answers racing would each replace the whole case
+   * and the later one would win by luck, so the admin would be looking at
+   * whichever change happened to be slower.
+   */
+  const change = (
+    which: Changing, send: () => Promise<CaseDetail>, failed: string, clear: () => void,
+  ) => {
+    setChanging(which);
+    send()
+      .then(fresh => {
+        setChanging(null);
+        clear();
+        onChanged(fresh);
+      })
+      .catch(err => {
+        setChanging(null);
+        // The server's own words, and not a thing on screen moved. "Assignee
+        // must be an active admin" and "No case with that reference" are both
+        // things an admin acts on rather than retries; `failed` is only the
+        // fallback for a failure that carried no words of its own.
+        toast.error(errorMessage(err, failed));
+      });
+  };
+
+  /**
+   * Status, priority or assignee, with the note riding along.
+   *
+   * The note goes on the FIRST change in the patch, which is the server's
+   * rule and the reason each control sends one field: a select that sent all
+   * three would attach the note to whichever of them the route happened to
+   * apply first.
+   */
+  const changeFields = (field: CaseFieldsPatch) => {
+    // Copied and then added to, rather than spread with a `note` that may be
+    // undefined: a key the route can see is a key it acts on, and leaving one
+    // out is how this body says "leave that field alone".
+    const patch: CaseFieldsPatch = { ...field };
+    if (words) patch.note = words;
+    change('fields', () => api.updateCase(record.id, patch),
+           'Could not change this case', () => setNote(''));
+  };
+
+  /**
+   * Urgent and Action Required in one step -- set by the SERVER, not here.
+   *
+   * The body is `{escalate: true}` and at most a note, and that is not a
+   * style choice: the route answers 400 ("Escalating sets the status and
+   * priority by itself") to `escalate` sent with either of them, because
+   * escalating IS that pair of values and naming them alongside is a
+   * contradiction rather than a confirmation. `CasePatch` declares each
+   * branch's keys `never` on the other so that a helpful
+   * `{escalate: true, priority: 'Urgent'}` is a build error here instead of
+   * a refusal an admin reads as a broken button. Two literals rather than one
+   * assembled object for the same reason: an object built up line by line
+   * could not be checked against the union at all.
+   */
+  const escalate = () =>
+    change(
+      'escalate',
+      () => api.updateCase(record.id, words ? { escalate: true, note: words }
+                                            : { escalate: true }),
+      'Could not escalate this case',
+      () => setNote(''),
+    );
+
+  /**
+   * Close this case as a duplicate of the one an admin named.
+   *
+   * The reference goes as it was typed: `_case_id_from` reads `GY-XXXXXX`,
+   * `#12` and a bare id, and which of the three an admin has in front of them
+   * is not this box's business. Nothing is checked here beyond the box being
+   * empty -- a reference nobody holds is a 404 and a case named as a
+   * duplicate of itself a 400, and both are refusals the server owns, with
+   * words of its own that are better than any guess made here. The note is
+   * deliberately NOT sent and NOT cleared: this route takes none, so clearing
+   * it would throw away a note the admin still means to record.
+   */
+  const markDuplicate = () =>
+    change('duplicate', () => api.markCaseDuplicate(record.id, named),
+           'Could not mark this case a duplicate', () => setReference(''));
+
+  if (!can('case.manage')) {
+    return (
+      <p style={{ ...QUIET, marginTop: 18 }}>
+        Your admin role may read this case but not change it.
+      </p>
+    );
+  }
+
+  // The assignee the case already has, when the picker does not offer them.
+  // `feedbackAssignees` lists today's ACTIVE admins, so a case assigned to
+  // one who has since been deactivated would otherwise show whoever happens
+  // to be first in the list -- a colleague's address printed against a case
+  // that is not theirs. Named as what it is instead; the route would refuse
+  // it as a new value, which is right, and re-picking the value a select
+  // already holds fires no change anyway.
+  const held = record.assignee_email;
+  const retired = held !== null && !assignees.some(item => item.email === held) ? held : null;
+
+  return (
+    <div style={{ marginTop: 18 }}>
+      <div className="metric-label">Change this case</div>
+      <p style={{ ...QUIET, margin: '4px 0 0' }}>
+        Each change is a line on the timeline below, and the note goes on it.
+        The note is internal, like the ones further down — a traveller is only
+        ever told something by a message somebody wrote them.
+      </p>
+
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
+        <Field name="Status">
+          {/* Cast because `<select>` hands back a plain string: the options
+              are CASE_STATUSES and nothing else can be chosen, and the route
+              validates the value again regardless. */}
+          <select className="input" style={{ width: 200 }} disabled={working}
+                  value={record.status}
+                  onChange={e => changeFields({ status: e.target.value as CaseStatus })}>
+            {CASE_STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
+          </select>
+        </Field>
+        <Field name="Priority">
+          <select className="input" style={{ width: 130 }} disabled={working}
+                  value={record.priority}
+                  onChange={e => changeFields({ priority: e.target.value as CasePriority })}>
+            {CASE_PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </Field>
+        <Field name="Assignee">
+          <select
+            className="input" style={{ width: 230 }} disabled={working} value={held ?? ''}
+            onChange={e => changeFields({
+              // '' is this select's own word for nobody, and the body has to
+              // say it as an explicit `null`. The route decides what to touch
+              // by `"assignee_email" in data.model_fields_set`, so a key left
+              // out means "leave the assignee alone" -- which is the one
+              // thing this option must never do, and exactly what sending
+              // `undefined` would amount to once axios had dropped it.
+              assignee_email: e.target.value === '' ? null : e.target.value,
+            })}
+          >
+            <option value="">Nobody</option>
+            {assignees.map(item => (
+              <option key={item.email} value={item.email}>
+                {item.user_name} ({item.email})
+              </option>
+            ))}
+            {retired && <option value={retired}>{retired} (no longer an admin)</option>}
+          </select>
+        </Field>
+      </div>
+
+      <div style={{
+        display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 10,
+      }}>
+        <Field name="Note on this change">
+          {/* The same cap the route applies, so a note is not lost to a 400
+              after it has been written. Held with the rest while a change is
+              in flight: the note belongs to THAT change, and words typed
+              while it was out would be cleared along with it. */}
+          <textarea className="input" rows={2} maxLength={NOTE_MAX}
+                    style={{ width: 280 }} disabled={working}
+                    placeholder="Optional — why, for the other admins…"
+                    value={note} onChange={e => setNote(e.target.value)} />
+        </Field>
+        <button type="button" className="btn btn-ghost" disabled={working} onClick={escalate}>
+          {changing === 'escalate' ? 'Escalating…' : 'Escalate'}
+        </button>
+      </div>
+
+      <div style={{ marginTop: 14 }}>
+        <div className="metric-label">Close as a duplicate</div>
+        <p style={{ ...QUIET, margin: '4px 0 0' }}>
+          Name the case this one repeats — GY-ABC123, #12 or its id. Closing it
+          this way records the link on both cases.
+        </p>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 6 }}>
+          <input className="input" style={{ width: 180 }} disabled={working}
+                 aria-label="Duplicate of case" placeholder="GY-ABC123"
+                 value={reference} onChange={e => setReference(e.target.value)} />
+          <button type="button" className="btn btn-ghost"
+                  disabled={working || named.length === 0} onClick={markDuplicate}>
+            {changing === 'duplicate' ? 'Marking…' : 'Mark duplicate'}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
