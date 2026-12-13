@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { api, errorMessage, SUPPORT_STATUSES } from '../api';
 import type {
-  CaseMessageBody, CaseNote, FeedbackAssignee, SupportConversationDetail, SupportIdentity,
+  CaseMessageBody, FeedbackAssignee, SupportConversationDetail, SupportIdentity,
   SupportQuery, SupportStatus, SupportThreadDetail, SupportThreadSummary,
 } from '../api';
 import { LoadError } from '../components/LoadError';
@@ -136,25 +136,6 @@ type OpenDetail =
 const detailKey = (open: OpenDetail) =>
   (open.kind === 'general'
     ? generalKey(open.detail.thread.email) : convKey(open.detail.conversation.id));
-
-/**
- * A general thread's internal notes, when the answer carried any.
- *
- * The by-address GET does send them -- the account's notes that belong to no
- * case and no conversation, `admin_support_thread` in main.py -- but
- * `SupportThreadDetail` in api.ts does not declare the field, and api.ts is
- * outside this change. So it is read through a local widening, and
- * `undefined` is kept apart from `[]` on purpose: an answer that never
- * mentioned notes is not an answer that said there are none, and rendering
- * "no notes yet" over it would be this page claiming something the server
- * never told us. Null therefore means "we were not told", and the add box is
- * still offered either way -- posting one is a different route, which works
- * whatever this response carried.
- */
-const generalNotes = (detail: SupportThreadDetail): CaseNote[] | null => {
-  const sent = (detail as SupportThreadDetail & { notes?: CaseNote[] }).notes;
-  return Array.isArray(sent) ? sent : null;
-};
 
 /** A case's reference for a chip. Null on a report filed before cases had
  *  references, so it falls back to `#<id>` exactly as the server's own `label`
@@ -707,16 +688,20 @@ export default function Support() {
   // Read-only admin may read a case conversation, so the composer says why it
   // is not there rather than leaving a gap where a control should be.
   const mayWrite = can('case.message');
+  // And moving a conversation's status or its assignee is case.manage, on
+  // both kinds: PATCH on a conversation and PATCH by address both require
+  // it.
+  const mayManage = can('case.manage');
   const showNotes = mayWrite && pane === 'notes';
   // Neither words nor a picture is nothing to send, and a send or an upload
   // in flight is not a moment to start another.
   const sendable = !sending && !attaching && (reply.trim().length > 0 || files.length > 0);
   const roomForMore = files.length < FILES_PER_MESSAGE;
 
-  /** The notes the open conversation has. A list for a case conversation,
-   *  which always carries one; see `generalNotes` for why a general thread's
-   *  may be null instead of empty. */
-  const notes = openCase ? openCase.notes : (openDetail ? generalNotes(openDetail) : null);
+  /** The notes the open conversation has. Both kinds of answer carry the
+   *  field, so an empty list means there are none rather than that we were
+   *  not told; null here only means nothing is open yet. */
+  const notes = openCase ? openCase.notes : (openDetail ? openDetail.notes : null);
 
   /**
    * Messages or notes, for whichever conversation is open.
@@ -758,15 +743,7 @@ export default function Support() {
   const notesPane = (
     <>
       <div className="panel-body panel-scroll-sm">
-        {notes === null ? (
-          /* Not an empty list, and the wording is careful about the
-             difference: see `generalNotes`. The box below still works --
-             posting a note is a route of its own. */
-          <div className="empty-state" style={{ padding: 16 }}>
-            This thread’s notes were not in the server’s answer. A note added
-            here is still recorded, against the traveller’s account.
-          </div>
-        ) : notes.length === 0 ? (
+        {notes === null || notes.length === 0 ? (
           <div className="empty-state" style={{ padding: 16 }}>
             Nothing has been noted on this conversation.
           </div>
@@ -1337,6 +1314,12 @@ export default function Support() {
                     never in question. */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span className="badge badge-neutral">{thread.status}</span>
+                  {/* Behind case.manage, which is what PATCH
+                      /api/admin/support/{email} requires. A Read-only admin
+                      may read this thread, so without the gate they were shown
+                      an assignee picker and a Resolve that could only answer
+                      403 -- the same fault the notice composer had. */}
+                  {mayManage && (<>
                   <select
                     className="input"
                     style={{ width: 150 }}
@@ -1373,6 +1356,7 @@ export default function Support() {
                       ? <><RotateCcw size={15} /> Reopen</>
                       : <><CheckCircle2 size={15} /> Resolve</>}
                   </button>
+                  </>)}
                 </div>
               </div>
               {tabStrip}
@@ -1429,6 +1413,14 @@ export default function Support() {
                   would promise an attachment that cannot be sent. The line
                   below says what will happen instead. Give `api.supportReply`
                   the two fields and this composer can grow both. */}
+              {!mayWrite ? (
+                /* POST /api/admin/support/reply wants case.message, so a
+                   Read-only admin was being offered a box whose Send could
+                   only fail. Same wording as the case pane's. */
+                <div style={{ padding: 12, fontSize: 12, color: 'var(--muted)' }}>
+                  Your admin role may read this conversation but not write to it.
+                </div>
+              ) : (<>
               <div style={{ display: 'flex', gap: 8, padding: 12, borderTop: '1px solid var(--border,#e5e7eb)' }}>
                 <textarea
                   className="input"
@@ -1446,6 +1438,7 @@ export default function Support() {
               <div style={{ padding: '0 12px 12px', fontSize: 11, color: 'var(--muted)' }}>
                 Goes out under the default sender name, with no picture.
               </div>
+              </>)}
               </>
               )}
             </>

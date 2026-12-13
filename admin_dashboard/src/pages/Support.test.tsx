@@ -142,6 +142,9 @@ const detail = (s: SupportThreadSummary, text: string): SupportThreadDetail => (
     updated_at: null,
   },
   messages: [{ sender: 'user', text, created_at: '2026-11-09T09:00:00' }],
+  // The by-address answer carries this; an empty list is the server saying
+  // there are none, which is a different thing from not mentioning them.
+  notes: [],
 });
 
 const LIST: SupportListResponse = {
@@ -242,7 +245,7 @@ const replyBox = () => screen.getByPlaceholderText(/reply/i);
 describe('replying while moving between conversations', () => {
   it('leaves Ben on screen when Ana’s reply completes', async () => {
     const press = userEvent.setup();
-    render(<Support />);
+    renderWith();
 
     // Ana opens automatically as the first thread.
     expect(await screen.findByText(/my booking is wrong/i)).toBeInTheDocument();
@@ -266,7 +269,7 @@ describe('replying while moving between conversations', () => {
 
   it('shows the transcript and the recipient as the same person', async () => {
     const press = userEvent.setup();
-    render(<Support />);
+    renderWith();
     await screen.findByText(/my booking is wrong/i);
 
     await press.type(replyBox(), 'Looking into it');
@@ -290,7 +293,7 @@ describe('replying while moving between conversations', () => {
 
   it('does not wipe a reply being typed to the next traveller', async () => {
     const press = userEvent.setup();
-    render(<Support />);
+    renderWith();
     await screen.findByText(/my booking is wrong/i);
 
     await press.type(replyBox(), 'Looking into it');
@@ -309,7 +312,7 @@ describe('replying while moving between conversations', () => {
 
   it('still clears the box and refreshes when you have not moved', async () => {
     const press = userEvent.setup();
-    render(<Support />);
+    renderWith();
     await screen.findByText(/my booking is wrong/i);
 
     await press.type(replyBox(), 'Looking into it');
@@ -539,11 +542,13 @@ describe('with a case conversation open', () => {
 /**
  * What an admin needs before any of the controls below exist.
  *
- * The tests above render the page with no provider at all, so `can()` is
- * false for everything -- which is why they can go on asserting that a case
- * row has no composer and no Resolve: those are gated on the permissions the
- * routes behind them require (`case.message` to write, `case.manage` to
- * resolve or assign). A test about writing has to grant them.
+ * Most of the tests above render the page with no provider at all, so
+ * `can()` is false for everything -- which is why they can go on asserting
+ * that a case row has no composer and no Resolve: every write control on
+ * this page, on either kind of conversation, is gated on the permission its
+ * route requires (`case.message` to write, `case.manage` to resolve or
+ * assign). A test about writing has to grant them, which is why the
+ * reply-draft ones above use this helper.
  */
 const CASEWORK: AdminPermission[] = ['case.view', 'case.manage', 'case.message'];
 
@@ -843,5 +848,45 @@ describe('the notice composer', () => {
     renderWith({ role: 'read_only', permissions: ['case.view'] });
     await screen.findByText(/my booking is wrong/i);
     expect(noticeButton()).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * The general thread's own write controls, which predate cases and were
+ * ungated until now. Their routes are not: POST /api/admin/support/reply is
+ * require_perm("case.message") and PATCH /api/admin/support/{email} is
+ * require_perm("case.manage"), so a Read-only admin -- who may open the
+ * thread and read it -- was being shown a reply box and a Resolve whose only
+ * possible answer was 403. The same fault the notice composer had.
+ */
+describe('a general thread a Read-only admin opens', () => {
+  const readOnly = { role: 'read_only', permissions: ['case.view'] as AdminPermission[] };
+
+  it('offers no reply box, and says why', async () => {
+    renderWith(readOnly);
+    await screen.findByText(/my booking is wrong/i);
+
+    expect(screen.queryByPlaceholderText('Write a reply…')).not.toBeInTheDocument();
+    expect(screen.getByText(/may read this conversation but not write to it/i))
+      .toBeInTheDocument();
+  });
+
+  it('offers neither Resolve nor the assignee picker', async () => {
+    renderWith(readOnly);
+    await screen.findByText(/my booking is wrong/i);
+
+    // Exact names, not a pattern: the list's own status filter has a
+    // "Resolved" button, and /resolve/i matches that too -- which would
+    // have failed this test for the wrong reason.
+    expect(screen.queryByRole('button', { name: 'Resolve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reopen' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Assign this conversation')).not.toBeInTheDocument();
+  });
+
+  it('still shows the transcript, which it may read', async () => {
+    // The gate is on writing, not on looking: hiding the conversation would
+    // be a different and wrong change.
+    renderWith(readOnly);
+    expect(await screen.findByText(/my booking is wrong/i)).toBeInTheDocument();
   });
 });

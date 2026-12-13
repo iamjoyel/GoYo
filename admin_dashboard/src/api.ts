@@ -181,6 +181,14 @@ export interface SupportThreadRecord {
 export interface SupportThreadDetail {
   thread: SupportThreadRecord;
   messages: SupportMessage[];
+  /**
+   * The account's internal notes that belong to no case and no
+   * conversation. The route has always sent these; this type simply did
+   * not say so, which left the Support page reading them through a local
+   * widening cast. Empty when the account is gone, since the server has no
+   * id to look them up by.
+   */
+  notes: CaseNote[];
 }
 
 /** Every filter the thread list understands; all of them optional. */
