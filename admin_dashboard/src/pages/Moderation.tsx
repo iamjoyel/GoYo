@@ -7,11 +7,12 @@ import {
 } from '../api';
 import type {
   CaseBrief, CaseConversation, CaseDetail, CaseEventRow, CaseFieldsPatch, CaseFileMeta,
-  CaseListResponse, CaseMessage, CaseMessageBody, CaseNote, CaseParty, CasePriority,
-  CaseQuery, CaseRecord, CaseRow, CaseStatus, FeedbackAssignee, ReportCategory,
-  SupportIdentity,
+  CaseListResponse, CaseMessage, CaseMessageBody, CaseNote, CaseParty, CasePhoto,
+  CasePhotoAction, CasePhotoActionBody, CasePriority, CaseQuery, CaseRecord, CaseRow,
+  CaseStatus, FeedbackAssignee, ReportCategory, SupportIdentity,
 } from '../api';
 import { AuthedImage } from '../components/AuthedImage';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Lightbox } from '../components/Lightbox';
 import { LoadError } from '../components/LoadError';
 import { Pagination } from '../components/Pagination';
@@ -32,8 +33,9 @@ import { clampPage } from '../lib/pager';
  * report -- the two conversations beneath it, one per party, and under those
  * the internal notes and the timeline, with the case's own fields -- status,
  * priority, assignee, escalating it and closing it as a duplicate -- in the
- * controls between the evidence and the conversations. The controls that act
- * on the PHOTO and on the owner's account land in a later change.
+ * controls between the evidence and the conversations. The decision about the
+ * PHOTO itself sits with the photo, directly under the state badge it reads.
+ * The controls that act on the owner's account land in a later change.
  *
  * The filters mirror `admin_cases` in main.py exactly, because every one of
  * them is validated server-side and a value the route does not know is a 400,
@@ -168,6 +170,15 @@ const FILES_PER_MESSAGE = 3;
  * between "that is as long as a note goes" and a paragraph lost to a toast.
  */
 const NOTE_MAX = 2000;
+
+/**
+ * `SUPPORT_MAX_LEN`, mirrored from the server.
+ *
+ * `_support_text` refuses a longer message with a 400 rather than cutting it,
+ * so the box stops where the route does. The same figure the composer below
+ * holds, and the same reason.
+ */
+const MESSAGE_MAX = 2000;
 
 /** Both conversations, in the order an admin reads them. */
 const PARTIES: readonly CaseParty[] = ['reporter', 'owner'];
@@ -742,6 +753,14 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
           </div>
         </div>
 
+        {/* Under the photo and the badge it reads, not down with the case's
+            own fields. Which of these buttons exists is decided by the state
+            printed just above -- Restore appears for a hidden photo and for
+            nothing else -- and an admin reading a decision two panels away
+            from the badge it follows would be judging a state they can no
+            longer see. */}
+        <PhotoDecision caseId={record.id} photo={photo} onChanged={onChanged} />
+
         <div className="pair-cols" style={{ marginTop: 16 }}>
           {reporter ? (
             /* Reports filed against reports upheld: a reporter with ten
@@ -876,6 +895,217 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
         ) : null}
       </Lightbox>
     </>
+  );
+}
+
+/**
+ * What each photo decision is called, and what it does to the photo.
+ *
+ * The sentences are the route's own docstring put into the panel's voice, and
+ * they are here because none of this is guessable from the button: "keep"
+ * closing every report on the photo is the half that makes it the way to
+ * approve a HELD photo, and "hide" leaving it visible to its own owner is the
+ * half that stops an admin thinking it was deleted.
+ */
+const PHOTO_BUTTON: Record<CasePhotoAction, {
+  label: string; busy: string; says: string;
+}> = {
+  keep: {
+    label: 'Keep', busy: 'Keeping…',
+    says: 'Keep shows it to everyone and closes every report on it — it is also '
+      + 'how a held photo is approved.',
+  },
+  hide: {
+    label: 'Hide', busy: 'Hiding…',
+    says: 'Hide takes it off the wall while the case is worked; its owner still '
+      + 'sees it, marked as waiting.',
+  },
+  restore: {
+    label: 'Restore', busy: 'Restoring…',
+    says: 'Restore puts back a photo a hide took down.',
+  },
+  remove: {
+    label: 'Remove', busy: 'Removing…',
+    says: 'Remove deletes it for good, and nothing can put it back.',
+  },
+};
+
+/**
+ * Keep, hide, restore or remove the photo the case is about.
+ *
+ * Which buttons exist is the whole of this component, because three of the
+ * four are refusals in the wrong state and the panel's job is to offer
+ * neither. `restore` is a 409 on anything but a `hidden` photo -- "Only a
+ * hidden photo can be restored" -- because restore undoes a HIDE: a photo the
+ * safety check or its report count is HOLDING is approved with `keep`, which
+ * also closes every report on it. So Restore appears for a hidden photo and
+ * for nothing else, Keep appears whenever there is a photo at all, and Hide
+ * is left off a photo that is already hidden -- a button whose only effect is
+ * to repeat the state it is in is a round trip and a timeline line for
+ * nothing.
+ *
+ * `state` is NOT a closed union, whatever its three members suggest: the
+ * server collapses `moderation_status` through a mapping whose default passes
+ * an unrecognised value straight through, so a value nobody mapped may arrive
+ * here. The tests above do exactly that. Hence the rules read as "is it
+ * hidden" and never as "which of the three is it" -- on an unknown state the
+ * decision falls back to Keep and Hide, which is what the route would accept,
+ * rather than to a Restore it would refuse.
+ *
+ * One note box and one message box for the whole group, not a pair per
+ * button: the body carries at most one `note` and one `owner_message`, and
+ * only one of the four decisions is ever taken, so four pairs would be three
+ * that cannot possibly be sent and an admin hunting for which pair belonged
+ * to the button they meant. `CaseControls` shares one note across its four
+ * controls for the same reason.
+ *
+ * Nothing is optimistic: the route answers the whole `_admin_case_view` and
+ * `onChanged` replaces the case with it, badge and timeline together.
+ */
+function PhotoDecision({ caseId, photo, onChanged }: {
+  caseId: number;
+  /** Null once the photo is gone, which is every action's 409. */
+  photo: CasePhoto | null;
+  onChanged: (fresh: CaseDetail) => void;
+}) {
+  const toast = useToast();
+  const { can } = usePerms();
+  /** Which decision is in flight, so only the button that was pressed says
+   *  it is working while all of them are held. */
+  const [deciding, setDeciding] = useState<CasePhotoAction | null>(null);
+  const [note, setNote] = useState('');
+  /** What the owner is told, which is the one thing here they ever see. */
+  const [told, setTold] = useState('');
+  /** Whether Remove has been asked and not yet answered. */
+  const [confirming, setConfirming] = useState(false);
+
+  // Both trimmed as the route trims: `_case_note_text` and `_support_text`
+  // treat whitespace as nothing said, so a key is only sent when it carries
+  // words -- and a key the route can see is a key it acts on. An empty
+  // `owner_message` that survived to the body would be a conversation opened
+  // with the owner to say nothing.
+  const words = note.trim();
+  const said = told.trim();
+  const working = deciding !== null;
+
+  // Every action on a photo that is gone is the 409 "This photo has already
+  // been removed". Said rather than left blank: the panel above explains the
+  // picture is missing, and a decision group that simply vanished would read
+  // as a panel that failed to draw its buttons.
+  if (!photo) {
+    return (
+      <p style={{ ...QUIET, marginTop: 18 }}>
+        The photo is gone, so there is nothing left to decide about it.
+      </p>
+    );
+  }
+
+  // The route is behind `require_perm("photo.moderate")`, so a Support
+  // Agent's button could only ever be answered with a 403 -- they work cases
+  // and do not decide photos. Said in the words the two refusals below it
+  // use, and separately from them: deciding a photo, managing a case and
+  // writing to a traveller are three permissions, and a role may hold any
+  // one without the others.
+  if (!can('photo.moderate')) {
+    return (
+      <p style={{ ...QUIET, marginTop: 18 }}>
+        Your admin role may look at this photo but not decide what happens to it.
+      </p>
+    );
+  }
+
+  const hidden = photo.state === 'hidden';
+  const offered: CasePhotoAction[] = ['keep'];
+  if (!hidden) offered.push('hide');
+  if (hidden) offered.push('restore');
+  // The route checks `photo.remove` a second time inside itself and answers
+  // 403, so this is a permission of its own and not part of moderating.
+  if (can('photo.remove')) offered.push('remove');
+
+  /** One decision, and the whole case back. */
+  const decide = (action: CasePhotoAction) => {
+    // Built key by key rather than spread with values that may be empty, for
+    // the reason given on `words` above.
+    const body: CasePhotoActionBody = { action };
+    if (words) body.note = words;
+    if (said) body.owner_message = said;
+    setDeciding(action);
+    api.casePhotoAction(caseId, body)
+      .then(fresh => {
+        setDeciding(null);
+        setNote('');
+        setTold('');
+        onChanged(fresh);
+      })
+      .catch(err => {
+        setDeciding(null);
+        // The server's own words, and not a thing on screen moved. Both 409s
+        // here are information rather than faults -- another case removed the
+        // photo first, or the owner's account is gone -- and the message stays
+        // in the box, which is the only copy of what the admin wrote.
+        toast.error(errorMessage(err, 'Could not decide this photo'));
+      });
+  };
+
+  return (
+    <div style={{ marginTop: 16 }}>
+      <div className="metric-label">Decide this photo</div>
+      <p style={{ ...QUIET, margin: '4px 0 0' }}>
+        {offered.map(action => PHOTO_BUTTON[action].says).join(' ')}
+      </p>
+
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
+        {offered.map(action => (
+          <button
+            key={action}
+            type="button"
+            className={action === 'remove' ? 'btn btn-danger' : 'btn btn-ghost'}
+            disabled={working}
+            // Remove is the one irreversible action on this page, so it is
+            // asked for twice; the rest are a state this same group can put
+            // back, and a confirmation on each would train the habit of
+            // clicking through the one that matters.
+            onClick={() => (action === 'remove' ? setConfirming(true) : decide(action))}
+          >
+            {deciding === action ? PHOTO_BUTTON[action].busy : PHOTO_BUTTON[action].label}
+          </button>
+        ))}
+      </div>
+
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
+        <Field name="Note on this decision">
+          {/* The cap the route applies, so a note is not lost to a 400 after
+              it has been written. Held while a decision is out: it belongs to
+              THAT decision, and words typed meanwhile would be cleared with
+              it. */}
+          <textarea className="input" rows={2} maxLength={NOTE_MAX}
+                    style={{ width: 280 }} disabled={working}
+                    placeholder="Optional — why, for the other admins…"
+                    value={note} onChange={e => setNote(e.target.value)} />
+        </Field>
+        <Field name="What the photo's owner is told">
+          {/* The only box on this group a traveller ever reads. It goes into
+              the owner's own conversation about this case, which the route
+              opens if this is the first thing said to them -- and if their
+              account is gone, that is a 409 rather than a message lost. */}
+          <textarea className="input" rows={2} maxLength={MESSAGE_MAX}
+                    style={{ width: 280 }} disabled={working}
+                    placeholder="Optional — sent to them in this case…"
+                    value={told} onChange={e => setTold(e.target.value)} />
+        </Field>
+      </div>
+
+      <ConfirmDialog
+        isOpen={confirming}
+        title="Remove this photo for good?"
+        message={'Removing deletes the photo and its file. It cannot be undone, '
+          + 'and no admin and no appeal can put it back.'
+          + (said ? ' The owner is sent what you wrote.' : '')}
+        confirmLabel="Remove for good"
+        onConfirm={() => { setConfirming(false); decide('remove'); }}
+        onCancel={() => setConfirming(false)}
+      />
+    </div>
   );
 }
 

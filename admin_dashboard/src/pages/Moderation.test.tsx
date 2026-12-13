@@ -36,6 +36,9 @@ const mocks = vi.hoisted(() => ({
   // page actually renders rather than patching its own copy.
   updateCase: vi.fn(),
   markCaseDuplicate: vi.fn(),
+  // The photo decision. It answers with the whole case view too, which is
+  // how a page that kept its own copy of the photo's state is caught.
+  casePhotoAction: vi.fn(),
   navigate: vi.fn(),
   params: vi.fn(),
 }));
@@ -343,6 +346,7 @@ beforeEach(() => {
   // case that differs from this one.
   mocks.updateCase.mockResolvedValue(detail());
   mocks.markCaseDuplicate.mockResolvedValue(detail());
+  mocks.casePhotoAction.mockResolvedValue(detail());
   // No `:id` unless a test asks for one: every list test below renders the
   // page exactly as `/moderation` mounts it.
   mocks.params.mockReturnValue({});
@@ -1746,5 +1750,284 @@ describe("the case's own fields", () => {
 
     expect(mocks.updateCase).toHaveBeenCalledTimes(1);
     expect(escalateButton()).toBeEnabled();
+  });
+});
+
+/**
+ * The photo decision: Keep, Hide, Restore, Remove.
+ *
+ * Which buttons exist at all is the point of most of these. `restore` is a
+ * 409 on anything but a hidden photo -- "Only a hidden photo can be
+ * restored", because restore undoes a HIDE, and a photo the safety check or
+ * its report count is holding is approved with `keep`, which also closes
+ * every report on it. `remove` is behind a second permission the route
+ * checks itself, and it is the one action on this page that cannot be undone.
+ * A button offered where the server would refuse it is the bug these guard.
+ */
+describe('the photo decision', () => {
+  /** photo.moderate alone: a Moderator who may decide but not delete. */
+  const MODERATE: AdminPermission[] = ['case.view', 'case.message', 'photo.moderate'];
+  /** Both, which is the only role ever offered Remove. */
+  const REMOVE: AdminPermission[] = [...MODERATE, 'photo.remove'];
+
+  /**
+   * An axios failure carrying the server's own words, as the page reads it.
+   *
+   * The same shape the fields block above builds, spelled again rather than
+   * lifted out: neither block owns the other's helpers, and the three lines
+   * are cheaper than a dependency between two describes.
+   */
+  const refusal = (status: number, said: string) => Object.assign(
+    new Error(`Request failed with status code ${status}`),
+    { isAxiosError: true, response: { status, data: { detail: said } } });
+
+  /** A decision button by its exact name: 'Remove' opens the confirmation and
+   *  'Remove for good' answers it, and only an exact name tells them apart. */
+  const button = (name: string) => caseView().getByRole('button', { name });
+  const absent = (name: string) => caseView().queryByRole('button', { name });
+  const decisionNote = () => screen.getByLabelText('Note on this decision');
+  const ownerBox = () => screen.getByLabelText("What the photo's owner is told");
+
+  /**
+   * The body the page last posted, read as an object.
+   *
+   * `toHaveBeenCalledWith` compares like `toEqual` and cannot tell a key that
+   * is absent from one that is `undefined` -- and an `owner_message: undefined`
+   * would be a message nobody wrote going to a traveller's conversation if
+   * axios ever stopped dropping it.
+   */
+  const lastBody = () =>
+    mocks.casePhotoAction.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+
+  /** The open case with its photo in one particular state. The render is
+   *  handed back so a test comparing states can unmount one before the next. */
+  const openPhoto = async (over: Partial<CasePhoto>, permissions = REMOVE) => {
+    mocks.caseDetail.mockResolvedValue(detail({ photo: photo(over) }));
+    const view = renderCase(String(OPEN_ID), permissions);
+    await openCase();
+    return view;
+  };
+
+  it('keeps the photo, with the note and the owner message when they are typed', async () => {
+    const press = userEvent.setup();
+    await openPhoto({ state: 'visible' });
+
+    await press.click(button('Keep'));
+
+    await waitFor(() => expect(mocks.casePhotoAction).toHaveBeenCalled());
+    expect(mocks.casePhotoAction.mock.calls.at(-1)?.[0]).toBe(OPEN_ID);
+    // Nothing else: an empty note or an empty message says something the
+    // admin did not, and the route acts on every key it is sent.
+    expect(lastBody()).toStrictEqual({ action: 'keep' });
+    expect('note' in lastBody()).toBe(false);
+    expect('owner_message' in lastBody()).toBe(false);
+
+    await press.type(decisionNote(), 'Nothing in it; reporter is on their ninth.');
+    await press.type(ownerBox(), 'We looked at your photo and it stays up.');
+    await press.click(button('Keep'));
+
+    await waitFor(() => expect(mocks.casePhotoAction).toHaveBeenCalledTimes(2));
+    expect(lastBody()).toStrictEqual({
+      action: 'keep',
+      note: 'Nothing in it; reporter is on their ninth.',
+      owner_message: 'We looked at your photo and it stays up.',
+    });
+    // Recorded against that decision, so neither rides along with the next.
+    await waitFor(() => expect(decisionNote()).toHaveValue(''));
+    expect(ownerBox()).toHaveValue('');
+  });
+
+  /**
+   * The 409 the Restore button exists to avoid, asserted in all three states.
+   *
+   * A held photo is the one worth spelling out: it is NOT in the app, so
+   * "restore" is the word an admin reaches for -- and it is the one the
+   * server refuses. Keep is what approves it, and Keep is offered.
+   */
+  it('offers Restore only on a hidden photo', async () => {
+    const visible = await openPhoto({ state: 'visible', moderation_status: 'approved' });
+    expect(absent('Restore')).not.toBeInTheDocument();
+    expect(button('Keep')).toBeInTheDocument();
+    visible.unmount();
+
+    const held = await openPhoto({ state: 'held', moderation_status: 'pending' });
+    expect(absent('Restore')).not.toBeInTheDocument();
+    expect(button('Keep')).toBeInTheDocument();
+    held.unmount();
+
+    await openPhoto({ state: 'hidden', moderation_status: 'hidden' });
+    expect(button('Restore')).toBeInTheDocument();
+  });
+
+  /** A button whose only effect is to repeat the state the photo is already
+   *  in is a round trip and a timeline line for nothing. */
+  it('does not offer Hide on a photo that is already hidden', async () => {
+    const visible = await openPhoto({ state: 'visible' });
+    expect(button('Hide')).toBeInTheDocument();
+    visible.unmount();
+
+    await openPhoto({ state: 'hidden', moderation_status: 'hidden' });
+    expect(absent('Hide')).not.toBeInTheDocument();
+    expect(button('Restore')).toBeInTheDocument();
+  });
+
+  /** The only irreversible thing on the page, so it is asked for twice. */
+  it('asks before removing, and posts nothing until the question is answered', async () => {
+    const press = userEvent.setup();
+    await openPhoto({ state: 'visible' });
+
+    await press.click(button('Remove'));
+
+    const asked = await screen.findByRole('dialog', { name: /Remove this photo for good/i });
+    // It says so plainly: this is the one decision nothing can undo.
+    expect(within(asked).getByText(/cannot be undone/i)).toBeInTheDocument();
+    expect(mocks.casePhotoAction).not.toHaveBeenCalled();
+
+    await press.click(within(asked).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(mocks.casePhotoAction).not.toHaveBeenCalled();
+
+    await press.click(button('Remove'));
+    const again = await screen.findByRole('dialog', { name: /Remove this photo for good/i });
+    await press.click(within(again).getByRole('button', { name: 'Remove for good' }));
+
+    await waitFor(() => expect(mocks.casePhotoAction)
+      .toHaveBeenCalledWith(OPEN_ID, { action: 'remove' }));
+  });
+
+  /**
+   * A Moderator without photo.remove. The route checks `photo.remove` a
+   * second time inside itself and answers 403, so the button would be a
+   * refusal rather than a decision.
+   */
+  it('offers no Remove to an admin who may moderate but not delete', async () => {
+    await openPhoto({ state: 'visible' }, MODERATE);
+
+    expect(absent('Remove')).not.toBeInTheDocument();
+    // The rest of the decision is theirs to make.
+    expect(button('Keep')).toBeInTheDocument();
+    expect(button('Hide')).toBeInTheDocument();
+  });
+
+  /**
+   * A Support Agent has neither permission: they work cases and do not decide
+   * photos. They still see the photo -- reading the case is their job.
+   */
+  it('offers no decision at all to an admin who may not moderate photos', async () => {
+    await openPhoto({ state: 'visible' }, ['case.view', 'case.message']);
+
+    expect(absent('Keep')).not.toBeInTheDocument();
+    expect(absent('Hide')).not.toBeInTheDocument();
+    expect(absent('Restore')).not.toBeInTheDocument();
+    expect(absent('Remove')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Note on this decision')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("What the photo's owner is told")).not.toBeInTheDocument();
+
+    expect(caseView().getByRole('button', { name: /Reported photo/i })).toBeInTheDocument();
+    expect(caseView().getByText(/may look at this photo but not decide/))
+      .toBeInTheDocument();
+  });
+
+  /** The photo is gone, so every action is the 409 "This photo has already
+   *  been removed". Nothing is offered, and it says why. */
+  it('offers nothing to decide when the photo is gone', async () => {
+    mocks.caseDetail.mockResolvedValue(detail({ photo: null }));
+    renderCase(String(OPEN_ID), REMOVE);
+    await openCase();
+
+    expect(absent('Keep')).not.toBeInTheDocument();
+    expect(absent('Hide')).not.toBeInTheDocument();
+    expect(absent('Restore')).not.toBeInTheDocument();
+    expect(absent('Remove')).not.toBeInTheDocument();
+    expect(caseView().getByText(/nothing left to decide/i)).toBeInTheDocument();
+  });
+
+  /**
+   * Both 409s, which are information and not bugs: another case got there
+   * first, or the owner's account is gone. Said in the server's words, with
+   * nothing on screen moved and the message still in the box -- it is the
+   * only copy of what the admin wrote.
+   */
+  it("shows a 409 in the server's words and leaves the case as it was", async () => {
+    const press = userEvent.setup();
+    mocks.casePhotoAction.mockRejectedValue(
+      refusal(409, 'This photo has already been removed'));
+    const { toasts } = await openPhoto({ state: 'visible' });
+
+    await press.click(button('Hide'));
+
+    await waitFor(() => expect(toasts.error)
+      .toHaveBeenCalledWith('This photo has already been removed'));
+    expect(caseView().getByText('Visible in the app')).toBeInTheDocument();
+    expect(button('Hide')).toBeEnabled();
+
+    mocks.casePhotoAction.mockRejectedValue(
+      refusal(409, "The photo's owner can no longer be reached"));
+    await press.type(ownerBox(), 'Your photo is off the wall while we look.');
+    await press.click(button('Hide'));
+
+    await waitFor(() => expect(toasts.error)
+      .toHaveBeenCalledWith("The photo's owner can no longer be reached"));
+    expect(ownerBox()).toHaveValue('Your photo is off the wall while we look.');
+    expect(caseView().getByText('Visible in the app')).toBeInTheDocument();
+  });
+
+  /**
+   * The answer, not the request. The mock returns a photo in a state nobody
+   * asked for, which only a page reading the response can show -- and the
+   * buttons follow it, so the Restore that was absent a moment ago is there.
+   */
+  it('shows the photo state that came back, not the one that was asked for', async () => {
+    const press = userEvent.setup();
+    mocks.casePhotoAction.mockResolvedValue(detail({
+      photo: photo({ state: 'hidden', moderation_status: 'hidden' }),
+      events: [event({ event: 'photo_hide', from: 'approved', to: 'hidden' })],
+    }));
+    await openPhoto({ state: 'visible' });
+
+    await press.click(button('Keep'));
+
+    await waitFor(() => expect(caseView().getByText('Hidden')).toBeInTheDocument());
+    expect(caseView().queryByText('Visible in the app')).not.toBeInTheDocument();
+    expect(button('Restore')).toBeInTheDocument();
+    expect(absent('Hide')).not.toBeInTheDocument();
+    // The timeline came back with it, which is the other half a patched copy
+    // of the case would have been wrong about.
+    expect(caseView().getByText(/hid the reported photo/)).toBeInTheDocument();
+  });
+
+  /** Two clicks are one decision. The second would be a second timeline line
+   *  for a decision already made -- or, on Remove, a 409 on a photo this
+   *  admin has just deleted. */
+  it('does not decide twice while one decision is in flight', async () => {
+    const press = userEvent.setup();
+    const inFlight = deferred<CaseDetail>();
+    mocks.casePhotoAction.mockReturnValue(inFlight.promise);
+    await openPhoto({ state: 'visible' });
+
+    await press.click(button('Hide'));
+
+    expect(mocks.casePhotoAction).toHaveBeenCalledTimes(1);
+    // The one that was pressed says what it is doing, so it answers to that
+    // name and not to 'Hide' while the decision is out.
+    const hiding = button('Hiding…');
+    expect(hiding).toBeDisabled();
+    // Every other button too, not only that one: two answers in flight would
+    // each replace the whole case and the later would win by luck.
+    expect(button('Keep')).toBeDisabled();
+    expect(button('Remove')).toBeDisabled();
+    expect(decisionNote()).toBeDisabled();
+    expect(ownerBox()).toBeDisabled();
+
+    await press.click(hiding);
+    expect(mocks.casePhotoAction).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      inFlight.resolve(detail({ photo: photo({ state: 'hidden', moderation_status: 'hidden' }) }));
+    });
+
+    expect(mocks.casePhotoAction).toHaveBeenCalledTimes(1);
+    expect(button('Keep')).toBeEnabled();
   });
 });
