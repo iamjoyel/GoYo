@@ -7,7 +7,8 @@
 > counts, tables), §3's line counts, §4 and §6 refreshed **2026-10-18** at
 > `9cb859b`, after the feedback platform and the support inbox; file lists in
 > §1, §3 and §4 corrected **2026-10-15** after the codebase cleanup
-> (`.claude/workflow/codebase-cleanup/`).
+> (`.claude/workflow/codebase-cleanup/`); §4 rewritten **2026-12-13** on
+> `feat/case-support-panel`, after the Moderation Centre and panel roles.
 
 GoYo is a travel app: explore places on a map, build multi-day road-trip
 itineraries, earn XP/levels/coins by visiting spots, and meet fellow
@@ -590,33 +591,84 @@ Served at **`https://admin.goyonders.com`** by the Cloudflare Worker `goyoadmin`
 (`wrangler.jsonc`: the static `dist/` with a single-page-app fallback, so a deep
 link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
 
-- `main.tsx` → `App.tsx` (62): login gate (`auth.ts`, localStorage + Bearer)
-  then routes `/` Dashboard · `/analytics` · `/users` · `/coins` ·
-  `/deletion-requests` · `/content` · `/locations` · `/support` · `/feedback` ·
-  `/safety` · `/settings`, plus a catch-all `NotFound` inside `Layout`, so an unknown path
-  keeps the nav. **`nav.tsx` (52) is the one description of the navigation**:
-  the sidebar and the topbar heading both read `NAV`, so a page cannot be
-  half-registered (the old title map drifted twice).
-- `api.ts` (657) — **all** backend calls + TS interfaces; `imageUrl()` helper;
-  axios interceptor attaches the token and auto-logs-out on 401.
-- `pages/`: `Feedback.tsx` 1472 (**server-driven triage board**: the server
-  filters, sorts, counts and pages, the browser holds one page; filter bar,
-  sortable headers, bulk bar, detail sheet, CSV export fetched as a blob with
-  the Authorization header), `Locations.tsx` 928 (place CRUD + review
-  approve/reject; "Enable trailheads" box), `components/TrailheadsPanel.tsx` (a spot's trailheads + routes, drift warning when a route no longer starts/ends where it should) and `components/RouteEditor.tsx` (OSM / GPX / paste / draw tabs, preview before Save; Leaflet map in lazy `RouteMap.tsx`, its own chunk; GPX parsed in the browser by `lib/trailPoints.ts`), `Support.tsx` 658 (**paginated inbox** with resolve/assign;
-  the 30 s poll refreshes the list only, the transcript loads per selection),
-  `ContentManager.tsx` 487, `Analytics.tsx` 379 (hand-built SVG charts, no
-  charting dependency; "Active tester devices"), `Users.tsx` 302,
-  `Login.tsx` 203 (emailed 6-digit code only: the password route refuses the Admin role),
-  `Settings.tsx` 186, `Coins.tsx` 182, `Dashboard.tsx` 164 (real-time "Online
-  Now" from WS presence, polls `/api/admin/stats` every 15 s),
-  `DeletionRequests.tsx` 141, `NotFound.tsx` 39, `Safety.tsx` (**reports queue,
-  actions, appeals**: evidence words only through an audited POST with a written
-  reason, rendered as plain text; the action form says when a restriction can reach
-  an offline phone; appeals flag self-review).
-- `components/`: Layout, Sidebar, Topbar, Modal, ConfirmDialog, Toast
-  (+ `toast-context.ts`), Charts (+ `chart-colors.ts`), `LoadError` (what a
-  list shows when it failed to load: a failure is never drawn as an empty list).
+- `main.tsx` → `App.tsx` (86): login gate (`auth.ts`, localStorage + Bearer),
+  then `ToastProvider` → `PermissionsProvider` → the routes: `/` Dashboard ·
+  `/analytics` · `/users` · `/coins` · `/deletion-requests` · `/content` ·
+  `/locations` · `/support` · `/feedback` · `/safety` · `/photo-review` ·
+  `/moderation` · `/moderation/:id` · `/settings` · `/settings/moderation`,
+  plus a catch-all `NotFound` inside `Layout`, so an unknown path keeps the nav.
+  **`nav.tsx` (130) is the one description of the navigation**: the sidebar and
+  the topbar heading both read `NAV`, so a page cannot be half-registered (the
+  old title map drifted twice). `/moderation` is the one `prefix: true` entry,
+  so `/moderation/42` is headed by the Centre while `/users/42` stays
+  "Not found"; `titleFor` tries an exact match first and then the longest
+  `/`-bounded prefix.
+- **Panel roles** (server side in `backend/admin_roles.py`): `lib/permissions.ts`
+  (115) is the TS mirror — the same 10 permission keys and 4 roles, `can()`,
+  `effectiveRole()` (NULL → `super_admin`, so every pre-roles admin is a
+  grandfathered Super Admin; unknown → `read_only`), and `NAV_AREAS` /
+  `canEnter()`, which mirror the server's **area** rules rather than its
+  regexes: `AccessGuardMiddleware` grants whole areas of `/api/admin`, so a
+  Moderator sent to a `panel` page would get a 403 from the page's own first
+  call. `components/PermissionsProvider.tsx` fetches `/api/admin/me` once and
+  publishes it through `components/perms-context.ts`. The asymmetry in
+  `navFor` is deliberate: for an *action* unknown means no (a gated button is
+  never shown and then withdrawn), for *navigation* unknown means everything
+  (the common case must not watch its sidebar appear).
+- `api.ts` (2003) — **all** backend calls + TS interfaces; `imageUrl()` helper
+  (plain URL, **no** Authorization header — case evidence and held photos are
+  behind `case.view`, so they go through `AuthedImage`, not `imageUrl`); axios
+  interceptor attaches the token and auto-logs-out on 401. `CasePatch` is a
+  union whose branches carry `escalate?: never` / `status?: never`, because the
+  server 400s if `escalate` arrives beside a status or priority.
+- `pages/`: `Moderation.tsx` 2604 (**the Moderation Centre**: one component for
+  both the list and one case, so opening a case does not unmount the list;
+  9-button status segment with whole-table counts, quick filters, search,
+  category/assignee filters, the filter mirrored in the query string; the case
+  pane holds evidence, the two conversations, internal notes, the timeline, the
+  photo decision and the account action; 10 s poll that never swaps the view out
+  on a failed tick), `Feedback.tsx` 1475 (**server-driven triage board**: the
+  server filters, sorts, counts and pages, the browser holds one page; filter
+  bar, sortable headers, bulk bar, detail sheet, CSV export fetched as a blob
+  with the Authorization header), `Support.tsx` 1567 (**paginated inbox** with
+  resolve/assign, now `kind=all` so case conversations list beside the general
+  threads; rows are tagged keys, `general:<email>` / `conv:<id>`; a case
+  conversation shows the case it belongs to and writes back to it; Notes tab;
+  the notice composer is Super-Admin-only, because `/api/admin/notices`
+  predates roles and matches no `_RULES` pattern), `Locations.tsx` 1181 (place
+  CRUD + review approve/reject; "Enable trailheads" box),
+  `components/TrailheadsPanel.tsx` (a spot's trailheads + routes, drift warning
+  when a route no longer starts/ends where it should) and
+  `components/RouteEditor.tsx` (OSM / GPX / paste / draw tabs, preview before
+  Save; Leaflet map in lazy `RouteMap.tsx`, its own chunk; GPX parsed in the
+  browser by `lib/trailPoints.ts`), `Safety.tsx` 859 (**reports queue, actions,
+  appeals**: evidence words only through an audited POST with a written reason,
+  rendered as plain text; the action form says when a restriction can reach an
+  offline phone; appeals flag self-review), `ContentManager.tsx` 597,
+  `ModerationSettings.tsx` 608 (`/settings/moderation`: the report-reason list
+  and the sender names — two lists the whole panel reads, so a page of its own
+  rather than a section of Settings; keys are read-only, editing needs
+  `settings.moderation`), `Users.tsx` 455 (+ the panel-role `<select>`; an
+  admin cannot change their own role), `Analytics.tsx` 423 (hand-built SVG
+  charts, no charting dependency; "Active tester devices"), `Settings.tsx` 388,
+  `PhotoReview.tsx` 199 (the uncertain-photo queue; its Reports tab is gone —
+  reports are cases now, so it links to the Centre), `Coins.tsx` 187,
+  `Dashboard.tsx` 164 (real-time "Online Now" from WS presence, polls
+  `/api/admin/stats` every 15 s), `DeletionRequests.tsx` 157, `Login.tsx` 146
+  (emailed 6-digit code only: the password route refuses the Admin role),
+  `NotFound.tsx` 39.
+- `components/`: Layout, Sidebar (filters by `navFor`; a group whose every
+  entry is hidden prints no heading), Topbar (the bell counts cases waiting as
+  well as deletion requests), Modal, ConfirmDialog, Toast
+  (+ `toast-context.ts`), Charts (+ `chart-colors.ts`), Pagination, Thumb,
+  TravellerPhotosPanel, `AuthedImage` (280 — fetches a blob **with** the
+  Authorization header, and **never** before it is activated, because the
+  server writes an `evidence_viewed` audit line per file ref; `ref_`, not
+  `ref`), `Lightbox` (one picture, big enough to judge), `LoadError` (what a
+  list shows when it failed to load: a failure is never drawn as an empty
+  list).
+- `lib/`: `permissions.ts`, `pager.ts` (the one place page arithmetic lives),
+  `poll.ts`, `photoReview.ts`, `trailPoints.ts`, `visitPhotos.ts`.
 - **No tester email crosses the admin API** — feedback carries `from_account`
   (a boolean) and the pseudonymous `install_id`; the only address returned is an
   admin's own, for assignment.
@@ -625,7 +677,16 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
 - Backend `release_upload(url)` removes the replaced image on every
   replace/delete once no other row holds it — no orphaned uploads, and a
   highlight's spot keeps the photo they share.
-- Styling in `src/index.css`.
+- Styling in `src/index.css`. **Every `className` must have a rule there**: for
+  a long time `.card`, `.card-header` and `.btn-secondary` had none, so those
+  boxes rendered unstyled and Photo review's Approve button rendered as a bare
+  `.btn`, weaker than the ghost Reject beside it. The panel classes are
+  `.panel` / `.panel-head` / `.panel-body`, and the only approve-coloured
+  button is `.btn-success`.
+- Tests: Vitest + Testing Library, 29 files / 474 tests. `userEvent` deadlocks
+  under fake timers (its inter-keystroke `setTimeout` never resolves) — use
+  `fireEvent`, and `act`-based settling rather than `waitFor`, which does not
+  recognise vitest's clock.
 
 ---
 

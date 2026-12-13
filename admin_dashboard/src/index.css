@@ -571,6 +571,17 @@ tbody tr:last-child td { border-bottom: none; }
 .modal-foot { display: flex; gap: 10px; padding: 0 22px 22px; }
 .modal-foot .btn { flex: 1; }
 
+/* The one picture a Lightbox shows. The caps have to land on the <img>
+   itself: on the frame they cap the frame, and a flex item is not shrunk to
+   its container's max-height, so a tall photo overflowed it -- and
+   `object-fit` does nothing whatever on a <div>. 70vh leaves the dialog's
+   head and caption room to stay on screen (and .modal-overlay scrolls if a
+   short viewport still runs out), while `contain` shrinks a portrait photo
+   to fit instead of cropping it. For a photo somebody has reported, seeing
+   all of it at once is the difference between judging it and guessing. */
+.lightbox-frame { display: flex; justify-content: center; align-items: center; }
+.lightbox-frame img { max-width: 100%; max-height: 70vh; object-fit: contain; }
+
 /* ---------- Toasts ---------- */
 .toast-stack {
   position: fixed;

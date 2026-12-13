@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import axios from 'axios';
-import { KeyRound, ShieldCheck, LogOut, Mail } from 'lucide-react';
+import { KeyRound, ShieldCheck, LogOut, Mail, SlidersHorizontal } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../api';
 import { auth } from '../auth';
 import type { AdminSession } from '../auth';
@@ -348,6 +349,34 @@ export function Settings() {
             <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => setChangingEmail(true)} disabled={!session}>
               Change login email
             </button>
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="panel-head">
+            <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <SlidersHorizontal size={18} style={{ color: 'var(--accent-hover)' }} /> Moderation setup
+            </h2>
+          </div>
+          <div className="panel-body">
+            <p style={{ color: 'var(--muted)', fontSize: '0.85rem', marginBottom: 14 }}>
+              The reasons a traveller can report a photo, and the names support messages go out
+              under. Changing either needs a Super Admin; every admin may read them.
+            </p>
+            {/* A router Link, not a plain anchor: an href here would be a
+                full document navigation, which in this single-page panel
+                means tearing down the whole app and re-fetching /me, the
+                nav and every open page's data to move between two screens
+                that are already loaded. */}
+            {/* textDecoration, because nothing in the stylesheet strips a
+                link's underline and `.btn` was written for buttons. */}
+            <Link
+              className="btn btn-primary"
+              style={{ width: '100%', textDecoration: 'none' }}
+              to="/settings/moderation"
+            >
+              Open moderation setup
+            </Link>
           </div>
         </div>
       </div>

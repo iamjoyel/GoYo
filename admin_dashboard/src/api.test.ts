@@ -2,6 +2,7 @@ import axios, { AxiosError } from 'axios';
 import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { api, API_ORIGIN, imageUrl } from './api';
+import type { AdminMe } from './api';
 import { auth } from './auth';
 import type { AdminSession } from './auth';
 
@@ -276,6 +277,58 @@ describe('trailhead endpoints', () => {
   });
 });
 
+/**
+ * The two case-file calls that are not one-liners.
+ *
+ * Everything else on the Moderation Centre's surface is a path, a verb and a
+ * body the page tests already cover through a stubbed `api`. These two are
+ * not: one has to build multipart with the field name the server's
+ * `UploadFile = File(...)` parameter is called, and the other has to ask for
+ * a Blob. A stubbed `api` would agree with either mistake.
+ */
+describe('case files', () => {
+  const ADMIN = `${API_ORIGIN}/api/admin`;
+  const last = () => sent[sent.length - 1];
+
+  it('uploads as multipart under the field name the server reads', async () => {
+    respond = async config => ({
+      ...reply(config, 200),
+      data: { file_token: 'cf_abc', width: 1200, height: 900, bytes: 40_000 },
+    });
+    const file = new File(['bytes'], 'evidence.png', { type: 'image/png' });
+
+    expect(await api.uploadSupportFile(file))
+      .toEqual({ file_token: 'cf_abc', width: 1200, height: 900, bytes: 40_000 });
+    expect(last().method).toBe('post');
+    expect(last().url).toBe(`${ADMIN}/support/files`);
+    // FormData, not JSON: a serialised object would reach FastAPI as a body
+    // it cannot read as a file at all, and the field has to be "file".
+    const body = last().data;
+    expect(body).toBeInstanceOf(FormData);
+    expect((body as FormData).get('file')).toBe(file);
+  });
+
+  it('asks for the bytes as a Blob, by ref', async () => {
+    const blob = new Blob(['bytes'], { type: 'image/png' });
+    respond = async config => ({ ...reply(config, 200), data: blob });
+
+    expect(await api.supportFileBlob('cf_abc')).toBe(blob);
+    expect(last().method).toBe('get');
+    expect(last().url).toBe(`${ADMIN}/support/files/cf_abc`);
+    // The bytes are private, no-store and behind case.view, so they are
+    // fetched with the session's Bearer header and handed to the page as a
+    // Blob -- there is no URL an <img> could load.
+    expect(last().responseType).toBe('blob');
+  });
+
+  it('encodes a ref so it stays one path segment', async () => {
+    const blob = new Blob(['bytes']);
+    respond = async config => ({ ...reply(config, 200), data: blob });
+    await api.supportFileBlob('cf/../a b');
+    expect(last().url).toBe(`${ADMIN}/support/files/cf%2F..%2Fa%20b`);
+  });
+});
+
 describe('a server from before pages', () => {
   it('still fills the users and coins pages', async () => {
     const page = { page: 1, page_size: 8, q: '' };
@@ -285,5 +338,79 @@ describe('a server from before pages', () => {
     const coins = [{ coins: 5, verified: true }, { coins: 7, verified: false }];
     respond = async config => ({ ...reply(config, 200), data: { coins } });
     expect(await api.getCoins(page)).toMatchObject({ total: 2, in_wallets: 12, tampered: 1 });
+  });
+});
+
+/**
+ * `/api/admin/me` is how the panel learns what it may offer, and every page's
+ * own test stubs `api` -- so a wrong path or verb here would show up nowhere
+ * else until a real admin loaded the panel and lost every gated control.
+ */
+describe('adminMe', () => {
+  it('reads the resolved role and permission list from /api/admin/me', async () => {
+    const me: AdminMe = {
+      email: 'admin@goyo.com',
+      user_name: 'goyo_admin',
+      admin_role: 'super_admin',
+      role_label: 'Super Admin',
+      permissions: ['case.view', 'roles.manage'],
+    };
+    respond = async config => ({ ...reply(config, 200), data: me });
+    expect(await api.adminMe()).toEqual(me);
+    expect(sent[sent.length - 1].url).toBe(`${API_ORIGIN}/api/admin/me`);
+    expect(sent[sent.length - 1].method).toBe('get');
+  });
+});
+
+/**
+ * The two Support-inbox calls a stubbed `api` would agree with if they were
+ * wrong.
+ *
+ * The rest of the case-conversation surface is a path, a verb and a body the
+ * page tests cover through a stubbed `api`. These two are not: one builds a
+ * path out of a traveller's address, which has to survive a "+" and a "#"
+ * intact, and the other has to PATCH the conversation's own path rather than
+ * the by-address path the pre-cases inbox used, and hand back whatever
+ * envelope the server answers with.
+ */
+describe('support conversations', () => {
+  const ADMIN = `${API_ORIGIN}/api/admin`;
+  const last = () => sent[sent.length - 1];
+
+  it('keeps an address with a "+" and a "#" in one path segment', async () => {
+    respond = async config => ({
+      ...reply(config, 200),
+      data: { note: { id: 4, author_email: 'admin@goyo.com', text: 'called them', created_at: '2026-12-09T09:00:00' } },
+    });
+
+    const note = await api.addGeneralNote('ana+goyo#2@example.com', 'called them');
+    // Unencoded, the "#" would make the rest of the address a fragment the
+    // server never sees, and the route would be hit with a different (or no)
+    // address; the "+" would reach it as a space.
+    expect(last().method).toBe('post');
+    expect(last().url).toBe(`${ADMIN}/support/notes/ana%2Bgoyo%232%40example.com`);
+    expect(JSON.parse(last().data)).toEqual({ text: 'called them' });
+    // Unwrapped from `{note}`, the way addCaseNote unwraps the same note.
+    expect(note).toMatchObject({ id: 4, text: 'called them' });
+  });
+
+  it('patches a case conversation by id and answers with the whole view', async () => {
+    const view = {
+      conversation: {
+        id: 12, ref: 'GC-000012', status: 'Resolved' as const, assignee_email: 'admin@goyo.com',
+        created_at: '2026-12-01T09:00:00', resolved_at: '2026-12-09T09:00:00',
+        party: 'reporter' as const, user_id: 7, user_name: 'ana', user_status: 'active',
+      },
+      case: null, messages: [], notes: [],
+    };
+    respond = async config => ({ ...reply(config, 200), data: view });
+
+    expect(await api.updateConversation(12, { status: 'Resolved' })).toEqual(view);
+    expect(last().method).toBe('patch');
+    // The conversation's own path. The by-address path the pre-cases inbox
+    // patched would resolve a traveller's general thread instead, leaving
+    // the case conversation open while the page showed it resolved.
+    expect(last().url).toBe(`${ADMIN}/support/conversations/12`);
+    expect(JSON.parse(last().data)).toEqual({ status: 'Resolved' });
   });
 });

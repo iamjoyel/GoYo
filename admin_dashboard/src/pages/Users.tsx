@@ -8,6 +8,8 @@ import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
 import { Pagination } from '../components/Pagination';
 import { clampPage } from '../lib/pager';
+import { usePerms } from '../components/perms-context';
+import { ADMIN_ROLES, ROLE_LABELS, effectiveRole } from '../lib/permissions';
 import { auth } from '../auth';
 
 const PAGE_SIZE = 8;
@@ -17,6 +19,9 @@ const ROLES = ['User', 'Host', 'Admin'];
 export function Users() {
   const toast = useToast();
   const session = auth.get();
+  // Only `roles.manage` decides whether the panel-role picker is drawn at
+  // all; the server checks the same permission on the route regardless.
+  const { can } = usePerms();
 
   const [users, setUsers] = useState<AdminUser[]>([]);   // the page on screen
   const [total, setTotal] = useState(0);
@@ -104,6 +109,32 @@ export function Users() {
         fetchUsers();
       })
       .catch(err => toast.error(errorMessage(err)));
+  };
+
+  /**
+   * Set an Admin's PANEL role -- `admin_role`, the second and separate role
+   * from `applyRole`'s account role above.
+   *
+   * No confirmation, and no checks of our own. The refusals that matter here
+   * (your own row, the last Super Admin, an account that is not an Admin)
+   * belong to the server, which is the only place that can count the
+   * remaining Super Admins with their rows locked; re-deciding any of them
+   * here would mean two answers that can disagree. So this asks, and then
+   * reports whatever came back.
+   *
+   * On success the row is replaced by the one the server returned, rather
+   * than being set to the value that was picked: what is on screen is then
+   * what is stored. On failure nothing is touched at all -- the select is
+   * driven from this state, so an untouched state re-renders it unchanged,
+   * which is why nothing is set optimistically in the first place.
+   */
+  const changeAdminRole = (user: AdminUser, adminRole: string) => {
+    api.setAdminRole(user.id, adminRole)
+      .then(updated => {
+        setUsers(rows => rows.map(row => (row.id === updated.id ? updated : row)));
+        toast.success(`${updated.user_name} is now a ${ROLE_LABELS[effectiveRole(updated.admin_role)]}`);
+      })
+      .catch(err => toast.error(errorMessage(err, 'Could not change the panel role')));
   };
 
   const confirmDelete = () => {
@@ -256,6 +287,40 @@ export function Users() {
                             </div>
                           )}
                         </div>
+                        {/*
+                          The panel role, under the account role and only
+                          ever on an Admin -- it is what `admin_role` means,
+                          and on anyone else the server answers "Make this
+                          account an Admin first". Hidden without
+                          `roles.manage` because a Read-only or Support Agent
+                          admin would be 403'd on the route: a control that
+                          can only fail is worse than no control.
+                        */}
+                        {user.role === 'Admin' && can('roles.manage') && (
+                          <select
+                            className="input"
+                            style={{ width: 150, padding: '6px 10px', marginTop: 6,
+                                     ...(isSelf ? { opacity: 0.5, cursor: 'not-allowed' } : {}) }}
+                            aria-label={`Panel role for ${user.email}`}
+                            // Shown but disabled on your own row, the way the
+                            // rest of this page treats self-actions. The server
+                            // refuses it ("You can't change your own role"), so
+                            // an enabled control here could only ever fail --
+                            // and hiding it outright would leave a Super Admin
+                            // unable to see the role they are acting with.
+                            disabled={isSelf}
+                            title={isSelf ? "You can't change your own role" : undefined}
+                            // `effectiveRole`, not the raw column: an Admin
+                            // stored as null is a grandfathered Super Admin,
+                            // and an empty select would read as "no role".
+                            value={effectiveRole(user.admin_role)}
+                            onChange={e => changeAdminRole(user, e.target.value)}
+                          >
+                            {ADMIN_ROLES.map(r => (
+                              <option key={r} value={r}>{ROLE_LABELS[r]}</option>
+                            ))}
+                          </select>
+                        )}
                       </td>
                       <td>
                         <span className={`badge ${
@@ -375,7 +440,7 @@ export function Users() {
         isOpen={roleTarget !== null}
         title={roleTarget?.role === 'Admin' ? 'Give admin access' : 'Remove admin access'}
         message={!roleTarget ? '' : roleTarget.role === 'Admin'
-          ? `Make ${roleTarget.user.user_name} (${roleTarget.user.email}) an admin? They will be able to read and change everything in this panel, including moderation decisions and deletion requests. The account has to be Active, and they sign in with a code emailed to that address.`
+          ? `Make ${roleTarget.user.user_name} (${roleTarget.user.email}) an admin? They start as a Read-only Admin: they can sign in here and look, and nothing more. A Super Admin gives them a role from this page when they need to do more than that. The account has to be Active, and they sign in with a code emailed to that address.`
           : `Take admin access away from ${roleTarget.user.user_name} (${roleTarget.user.email}) and make them a ${roleTarget.role}? Their access ends straight away — the next screen they open here will refuse them.`}
         confirmLabel={roleTarget?.role === 'Admin' ? 'Give admin access' : 'Remove access'}
         onConfirm={() => {

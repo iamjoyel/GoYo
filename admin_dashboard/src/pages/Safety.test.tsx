@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import Safety from './Safety';
 import { auth } from '../auth';
 import type {
-  ModerationAppeal, SafetyReport, SafetyReportDetail, SafetyReportList,
+  ModerationAction, ModerationAppeal, SafetyReport, SafetyReportDetail,
+  SafetyReportList,
 } from '../api';
 
 const mocks = vi.hoisted(() => ({
@@ -124,6 +125,62 @@ describe('reaching a safety report without a mouse', () => {
     await press.click(within(row).getByText('harassment'));
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+});
+
+/**
+ * The server has had five moderation action kinds since the case-support
+ * work landed; the panel knew four. A `photos_restricted` action -- which is
+ * what the Moderation Centre issues when it stops somebody uploading spot
+ * photos -- therefore reached `KIND_LABEL` as a key that was not there, and
+ * rendered as nothing at all in the Actions table. An action nobody can read
+ * is an action nobody can revoke.
+ */
+describe('the fifth action kind', () => {
+  const RESTRICTION: ModerationAction = {
+    id: 77,
+    subject_email: 'ben@example.com',
+    kind: 'photos_restricted',
+    category: 'photo',
+    reason: 'Uploaded a photo of somebody else.',
+    internal_note: null,
+    report_ids: [],
+    actor: 'admin@goyo.com',
+    created_at: '2026-12-08T09:00:00',
+    expires_at: null,
+    revoked_at: null,
+    revoke_reason: null,
+    revoked_by: null,
+    live: true,
+  };
+
+  it('names a photo restriction in the Actions table', async () => {
+    mocks.moderationActions.mockResolvedValue({
+      items: [RESTRICTION], total: 1, page: 1, page_size: 100,
+    });
+    const press = userEvent.setup();
+    render(<Safety />);
+
+    await press.click(screen.getByRole('button', { name: 'Actions' }));
+
+    const row = await screen.findByText(RESTRICTION.subject_email);
+    expect(within(row.closest('tr')!).getByText(/Photo uploads restricted/))
+      .toBeInTheDocument();
+  });
+
+  it('offers it on the form that issues an action', async () => {
+    const press = userEvent.setup();
+    render(<Safety />);
+    const open = await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
+
+    open.focus();
+    await press.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+
+    // Selectable, not merely present: the whole point is that an admin can
+    // reach for it from the page where the other four already live.
+    await press.selectOptions(within(dialog).getByLabelText('Action'), 'photos_restricted');
+    expect(within(dialog).getByLabelText('Action')).toHaveDisplayValue('Photo uploads restricted');
   });
 });
 

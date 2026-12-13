@@ -871,8 +871,45 @@ def test_escalating_makes_a_case_urgent_and_counts_on_the_bell(admins):
     assert _events(report.id)[-1] == ("escalated", "New", "Action Required",
                                       "Threats in the photo", AGENT)
     after = client.get("/api/admin/cases/attention", headers=_ha(RO)).json()
-    assert after == {"new": before.json()["new"] - 1,
-                     "urgent": before.json()["urgent"] + 1}
+    was = before.json()
+    assert after["new"] == was["new"] - 1
+    assert after["urgent"] == was["urgent"] + 1
+    # Escalating moves a case from one figure to the other, so the bell's own
+    # total does not budge.
+    assert after["total"] == was["total"]
+
+
+def test_the_bell_counts_a_new_urgent_case_once(admins):
+    """`new` and `urgent` overlap; `total` is what the dot may show.
+
+    A reason whose default_priority is Urgent -- which an admin sets from the
+    Moderation setup screen -- opens every report under it New AND Urgent. Both
+    figures count it, because "New" is not a solved status, so a panel adding
+    the pair showed one case as two items wanting attention.
+    """
+    w = admins
+    # Put back in a finally: report_categories is seeded ONCE and shared by
+    # every test in this file, and seed_case_defaults never updates a row that
+    # is already there. Leaving spam on Urgent made every later test that opens
+    # a spam case get an Urgent one -- which this file's own priority
+    # assertions then failed on, but only on a database a previous run had
+    # already touched.
+    def _priority(value):
+        r = client.patch("/api/admin/report-categories/spam",
+                         json={"default_priority": value}, headers=_ha())
+        assert r.status_code == 200, r.text
+    _priority("Urgent")
+    try:
+        before = client.get("/api/admin/cases/attention", headers=_ha(RO)).json()
+        _open_case(w, reason="spam")
+        after = client.get("/api/admin/cases/attention", headers=_ha(RO)).json()
+        # In both figures, exactly once in the total.
+        assert after["new"] == before["new"] + 1
+        assert after["urgent"] == before["urgent"] + 1
+        assert after["total"] == before["total"] + 1
+        assert after["total"] < after["new"] + after["urgent"]
+    finally:
+        _priority("Normal")
 
 
 def test_internal_notes_stay_on_the_server(admins):
