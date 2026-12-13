@@ -3,8 +3,13 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import Support from './Support';
 import type {
-  SupportConversationDetail, SupportListResponse, SupportThreadDetail, SupportThreadSummary,
+  CaseMessage, CaseNote, SupportConversationDetail, SupportIdentity, SupportListResponse,
+  SupportThreadDetail, SupportThreadSummary,
 } from '../api';
+import { PermsContext } from '../components/perms-context';
+import type { PermsApi } from '../components/perms-context';
+import { ToastContext } from '../components/toast-context';
+import type { AdminPermission } from '../lib/permissions';
 
 const mocks = vi.hoisted(() => ({
   supportThreads: vi.fn(),
@@ -12,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   supportReply: vi.fn(),
   updateSupportThread: vi.fn(),
   conversationDetail: vi.fn(),
+  updateConversation: vi.fn(),
+  sendConversationMessage: vi.fn(),
+  addConversationNote: vi.fn(),
+  addGeneralNote: vi.fn(),
+  supportIdentities: vi.fn(),
+  uploadSupportFile: vi.fn(),
   sendNotice: vi.fn(),
   feedbackAssignees: vi.fn(),
 }));
@@ -108,6 +119,19 @@ const convDetail = (id: number, text: string, caseOver: {
   notes: [],
 });
 
+/** The same conversation after a Resolve, as `updateConversation` answers:
+ *  the whole view, with the conversation's own status moved -- never the
+ *  case's, which has a status of its own. */
+const resolvedConv = (id: number): SupportConversationDetail => {
+  const base = convDetail(id, `Ana: about conversation ${id}`);
+  return {
+    ...base,
+    conversation: {
+      ...base.conversation, status: 'Resolved', resolved_at: '2026-11-09T10:00:00',
+    },
+  };
+};
+
 const detail = (s: SupportThreadSummary, text: string): SupportThreadDetail => ({
   thread: {
     email: s.email,
@@ -132,6 +156,51 @@ const LIST: SupportListResponse = {
 /** Lets a test hold the reply in flight and release it on command. */
 let releaseReply: () => void;
 
+/** A sender name, as `/api/admin/support-identities` answers with one. */
+const identityRow = (
+  key: string, display_name: string, over: Partial<SupportIdentity> = {},
+): SupportIdentity => ({
+  key,
+  display_name,
+  enabled: true,
+  is_default: false,
+  sort_order: 0,
+  seeded: false,
+  created_at: '2026-11-01T00:00:00',
+  updated_at: null,
+  ...over,
+});
+
+/**
+ * The three the Moderation Centre's tests use, and for the same reasons: one
+ * marked default, one more that is switched on, and one retired. A retired
+ * name must never be offered -- `_usable_identity` answers 400 for it, so
+ * offering it would be offering a message that cannot send.
+ */
+const IDENTITIES = [
+  identityRow('goyo_support', 'GoYo Chat Support', { is_default: true, seeded: true }),
+  identityRow('safety_team', 'GoYo Safety Team'),
+  identityRow('retired_desk', 'Retired Desk', { enabled: false }),
+];
+
+/** What `sendConversationMessage` answers with: the message alone. */
+const sentMessage = (id: number, text: string): CaseMessage => ({
+  id,
+  sender: 'support',
+  identity: 'goyo_support',
+  sender_name: 'GoYo Chat Support',
+  author_email: 'admin@goyo.com',
+  kind: 'text',
+  text,
+  created_at: '2026-11-09T10:00:00',
+  read: false,
+  files: [],
+});
+
+const noteRow = (text: string): CaseNote => ({
+  id: 9, author_email: 'admin@goyo.com', text, created_at: '2026-11-09T10:00:00',
+});
+
 beforeEach(() => {
   mocks.supportThreads.mockResolvedValue(LIST);
   mocks.supportThread.mockImplementation((email: string) =>
@@ -145,6 +214,21 @@ beforeEach(() => {
   mocks.conversationDetail.mockImplementation((id: number) =>
     Promise.resolve(convDetail(id, `Ana: about conversation ${id}`)));
   mocks.feedbackAssignees.mockResolvedValue([]);
+  mocks.supportIdentities.mockResolvedValue(IDENTITIES);
+  mocks.sendConversationMessage.mockImplementation((id: number) =>
+    Promise.resolve(sentMessage(id * 100, 'Sent.')));
+  // The whole conversation view, which is what this route answers with --
+  // there is nothing to unwrap and nothing for a caller to patch.
+  mocks.updateConversation.mockImplementation((id: number) =>
+    Promise.resolve(resolvedConv(id)));
+  mocks.addConversationNote.mockImplementation((_id: number, text: string) =>
+    Promise.resolve(noteRow(text)));
+  mocks.addGeneralNote.mockImplementation((_email: string, text: string) =>
+    Promise.resolve(noteRow(text)));
+  // A token per picture, so the tokens a message claims can be traced back to
+  // what was attached, and in which order.
+  mocks.uploadSupportFile.mockImplementation((picked: File) =>
+    Promise.resolve({ file_token: `tok-${picked.name}`, width: 90, height: 60, bytes: 16 }));
 });
 
 const replyBox = () => screen.getByPlaceholderText(/reply/i);
@@ -447,5 +531,317 @@ describe('with a case conversation open', () => {
     render(<Support />);
     await screen.findByText(/about conversation 11/i);
     expect(screen.queryByText(ANA.email)).not.toBeInTheDocument();
+  });
+});
+
+// ── Writing back, on either kind ────────────────────────────────────────────
+
+/**
+ * What an admin needs before any of the controls below exist.
+ *
+ * The tests above render the page with no provider at all, so `can()` is
+ * false for everything -- which is why they can go on asserting that a case
+ * row has no composer and no Resolve: those are gated on the permissions the
+ * routes behind them require (`case.message` to write, `case.manage` to
+ * resolve or assign). A test about writing has to grant them.
+ */
+const CASEWORK: AdminPermission[] = ['case.view', 'case.manage', 'case.message'];
+
+const renderWith = (over: { permissions?: AdminPermission[]; role?: string | null } = {}) => {
+  const permissions = over.permissions ?? CASEWORK;
+  const toasts = { success: vi.fn(), error: vi.fn() };
+  const perms: PermsApi = {
+    me: null,
+    permissions,
+    can: perm => permissions.includes(perm),
+    // null is a Super Admin, not an absence of one: `effectiveRole`
+    // grandfathers the admins from before roles existed. A test about a
+    // narrower role therefore has to name that role.
+    role: over.role ?? null,
+  };
+  const view = render(
+    <PermsContext.Provider value={perms}>
+      <ToastContext.Provider value={toasts}>
+        <Support />
+      </ToastContext.Provider>
+    </PermsContext.Provider>,
+  );
+  return { ...view, toasts };
+};
+
+const sendButton = () => screen.getByRole('button', { name: /^send$/i });
+const attachLabel = () => screen.getByLabelText(/attach a picture/i);
+const png = (name: string) => new File(['not really a png'], name, { type: 'image/png' });
+/** The sender picker, once the identities have landed. */
+const senderReady = () => waitFor(() =>
+  expect(screen.getByRole('option', { name: 'GoYo Chat Support' })).toBeInTheDocument());
+
+/**
+ * The quietly-wrong-route family, which is what this change is about.
+ *
+ * Every by-address route would *succeed* with a case conversation open: a
+ * reply would land in the traveller's general thread under a case it answers,
+ * and a Resolve would finish that thread while this conversation stayed open.
+ * So each test below asserts both halves -- the right call made, and the
+ * wrong one never made.
+ */
+describe('writing back on a case conversation', () => {
+  beforeEach(() => {
+    // A case row first, so it is the one that auto-opens.
+    mocks.supportThreads.mockResolvedValue(listOf([ANA_CASE_A, ANA]));
+  });
+
+  it('sends through the conversation, with no party and no by-address reply', async () => {
+    const press = userEvent.setup();
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+    await senderReady();
+
+    await press.type(replyBox(), 'We have looked at the photo.');
+    await press.click(sendButton());
+
+    await waitFor(() => expect(mocks.sendConversationMessage).toHaveBeenCalledWith(11, {
+      identity: 'goyo_support', text: 'We have looked at the photo.',
+    }));
+    // Spelled out as well as implied by the deep equality above: the
+    // conversation has already settled whose it is, and a `party` sent here
+    // would be a second answer to a question with one.
+    const body = mocks.sendConversationMessage.mock.calls[0][1];
+    expect(body).not.toHaveProperty('party');
+    expect(mocks.supportReply).not.toHaveBeenCalled();
+  });
+
+  it('resolves the conversation and never the traveller’s thread', async () => {
+    const press = userEvent.setup();
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+
+    await press.click(screen.getByRole('button', { name: /^resolve$/i }));
+
+    await waitFor(() => expect(mocks.updateConversation).toHaveBeenCalledWith(
+      11, { status: 'Resolved' }));
+    expect(mocks.updateSupportThread).not.toHaveBeenCalled();
+    // The answer is the whole view, so the pane reads the server's record
+    // rather than a copy this page patched: the button flips.
+    expect(await screen.findByRole('button', { name: /^reopen$/i })).toBeInTheDocument();
+  });
+
+  it('assigns the conversation and never the traveller’s thread', async () => {
+    const press = userEvent.setup();
+    mocks.feedbackAssignees.mockResolvedValue([
+      { email: 'mo@goyo.com', user_name: 'Mo' },
+    ]);
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+
+    await press.selectOptions(
+      screen.getByLabelText(/assign this conversation/i), 'mo@goyo.com');
+
+    await waitFor(() => expect(mocks.updateConversation).toHaveBeenCalledWith(
+      11, { assignee_email: 'mo@goyo.com' }));
+    expect(mocks.updateSupportThread).not.toHaveBeenCalled();
+  });
+
+  /** Mirrors the route's own 400, "Message is empty": neither words nor a
+   *  picture is nothing to send, and either one alone is a message. */
+  it('cannot send nothing, and can send words or a picture alone', async () => {
+    const press = userEvent.setup();
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+    await senderReady();
+
+    expect(sendButton()).toBeDisabled();
+
+    // Whitespace is not words: the server trims before it decides.
+    await press.type(replyBox(), '   ');
+    expect(sendButton()).toBeDisabled();
+
+    await press.type(replyBox(), 'Words.');
+    expect(sendButton()).toBeEnabled();
+
+    await press.clear(replyBox());
+    expect(sendButton()).toBeDisabled();
+
+    await press.upload(attachLabel(), png('shot.png'));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await press.click(sendButton());
+
+    await waitFor(() => expect(mocks.sendConversationMessage).toHaveBeenCalledWith(11, {
+      identity: 'goyo_support', file_tokens: ['tok-shot.png'],
+    }));
+  });
+
+  /** SUPPORT_FILES_PER_MESSAGE is 3 and the fourth is a 400 the admin has
+   *  already paid an upload for, so the control stops offering instead. */
+  it('attaches at most three pictures, and says so', async () => {
+    const press = userEvent.setup();
+    const { toasts } = renderWith();
+    await screen.findByText(/about conversation 11/i);
+    await senderReady();
+
+    await press.upload(attachLabel(), ['a.png', 'b.png', 'c.png', 'd.png'].map(png));
+
+    await waitFor(() =>
+      expect(screen.getByText(/the most a message can carry/i)).toBeInTheDocument());
+    expect(mocks.uploadSupportFile).toHaveBeenCalledTimes(3);
+    expect(toasts.error).toHaveBeenCalledWith(expect.stringMatching(/at most 3/));
+    // And nothing left to pick a fourth with.
+    expect(screen.queryByLabelText(/attach a picture/i)).not.toBeInTheDocument();
+  });
+
+  /** A Read-only admin may open a case conversation. A composer there would
+   *  be a control the route can only answer 403 to. */
+  it('offers no composer without case.message', async () => {
+    renderWith({ permissions: ['case.view'] });
+    await screen.findByText(/about conversation 11/i);
+
+    expect(screen.queryByPlaceholderText(/reply/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^send$/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/may read this conversation but not write to it/i))
+      .toBeInTheDocument();
+  });
+});
+
+describe('writing back on a general thread', () => {
+  it('still goes through the by-address reply alone', async () => {
+    const press = userEvent.setup();
+    renderWith();
+    await screen.findByText(/my booking is wrong/i);
+
+    await press.type(replyBox(), 'Looking into it');
+    await press.click(sendButton());
+
+    await waitFor(() => expect(mocks.supportReply).toHaveBeenCalledWith(
+      ANA.email, 'Looking into it'));
+    expect(mocks.sendConversationMessage).not.toHaveBeenCalled();
+  });
+
+  /**
+   * `api.supportReply` posts an address and words, nothing else -- so there
+   * is no wire here for a sender name or a picture, whatever the route
+   * itself would accept. A disabled picker or a dead paperclip would be a
+   * control for something this page cannot do.
+   */
+  it('offers no attach control and no sender picker', async () => {
+    renderWith();
+    await screen.findByText(/my booking is wrong/i);
+
+    expect(screen.queryByLabelText(/attach a picture/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/send as/i)).not.toBeInTheDocument();
+  });
+});
+
+// ── Private notes ───────────────────────────────────────────────────────────
+
+const notesTab = () => screen.getByRole('button', { name: /^notes$/i });
+const noteBox = () => screen.getByLabelText(/internal note/i);
+const addNoteButton = () => screen.getByRole('button', { name: /add note/i });
+
+describe('internal notes', () => {
+  it('posts a case conversation’s note by conversation id', async () => {
+    const press = userEvent.setup();
+    mocks.supportThreads.mockResolvedValue(listOf([ANA_CASE_A, ANA]));
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+
+    await press.click(notesTab());
+    await press.type(noteBox(), 'Owner has a prior case.');
+    await press.click(addNoteButton());
+
+    await waitFor(() => expect(mocks.addConversationNote).toHaveBeenCalledWith(
+      11, 'Owner has a prior case.'));
+    expect(mocks.addGeneralNote).not.toHaveBeenCalled();
+  });
+
+  it('posts a general thread’s note by address', async () => {
+    const press = userEvent.setup();
+    renderWith();
+    await screen.findByText(/my booking is wrong/i);
+
+    await press.click(notesTab());
+    await press.type(noteBox(), 'Refunded by hand.');
+    await press.click(addNoteButton());
+
+    await waitFor(() => expect(mocks.addGeneralNote).toHaveBeenCalledWith(
+      ANA.email, 'Refunded by hand.'));
+    expect(mocks.addConversationNote).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The server keys a general note by the traveller's ACCOUNT, which an
+   * address need not have: a thread outlives the account that wrote it. That
+   * 404 is information -- there is nobody to keep a note against -- and it
+   * must reach the admin in the server's own words rather than as a failure
+   * to retry.
+   */
+  it('says so when the address has no account left', async () => {
+    const press = userEvent.setup();
+    mocks.addGeneralNote.mockRejectedValue(Object.assign(
+      new Error('Request failed with status code 404'),
+      {
+        isAxiosError: true,
+        response: { status: 404, data: { detail: 'No account with that address' } },
+      }));
+    const { toasts } = renderWith();
+    await screen.findByText(/my booking is wrong/i);
+
+    await press.click(notesTab());
+    await press.type(noteBox(), 'Nobody to note this against.');
+    await press.click(addNoteButton());
+
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith(
+      'No account with that address'));
+    // What they wrote is still there: a 404 here is not a reason to throw it
+    // away, and nothing the admin can retype would fix it.
+    expect(noteBox()).toHaveValue('Nobody to note this against.');
+  });
+
+  it('is not offered without case.message', async () => {
+    renderWith({ permissions: ['case.view'] });
+    await screen.findByText(/my booking is wrong/i);
+
+    expect(screen.queryByRole('button', { name: /^notes$/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/internal note/i)).not.toBeInTheDocument();
+  });
+});
+
+// ── The broadcast notice ────────────────────────────────────────────────────
+
+/**
+ * The finding this part of the change fixes.
+ *
+ * `/api/admin/notices` matches no pattern in any role's rules in
+ * `admin_roles.py`, so AccessGuard refuses the POST for a Moderator and a
+ * Support Agent; a Read-only admin is allowed GETs alone, so it is refused
+ * there too. Only a Super Admin can send one -- and with the recipient blank
+ * it reaches every traveller. The sidebar now shows /support to Moderators
+ * and Support Agents, correctly, so without this gate they see a broadcast
+ * button that can only 403.
+ */
+describe('the notice composer', () => {
+  const noticeButton = () => screen.queryByRole('button', { name: /send notice/i });
+
+  it('is there for a Super Admin', async () => {
+    renderWith({ role: 'super_admin' });
+    await screen.findByText(/my booking is wrong/i);
+    expect(noticeButton()).toBeInTheDocument();
+  });
+
+  it('is not there for a Moderator', async () => {
+    renderWith({ role: 'moderator' });
+    await screen.findByText(/my booking is wrong/i);
+    expect(noticeButton()).not.toBeInTheDocument();
+  });
+
+  it('is not there for a Support Agent', async () => {
+    renderWith({ role: 'support_agent' });
+    await screen.findByText(/my booking is wrong/i);
+    expect(noticeButton()).not.toBeInTheDocument();
+  });
+
+  it('is not there for a Read-only admin', async () => {
+    renderWith({ role: 'read_only', permissions: ['case.view'] });
+    await screen.findByText(/my booking is wrong/i);
+    expect(noticeButton()).not.toBeInTheDocument();
   });
 });

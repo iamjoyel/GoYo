@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Megaphone, MessageSquare, RotateCcw, Send } from 'lucide-react';
+import type { ChangeEvent } from 'react';
+import {
+  CheckCircle2, Megaphone, MessageSquare, Paperclip, RotateCcw, Send, StickyNote, X,
+} from 'lucide-react';
 import { api, errorMessage, SUPPORT_STATUSES } from '../api';
 import type {
-  FeedbackAssignee, SupportConversationDetail, SupportQuery, SupportStatus,
-  SupportThreadDetail, SupportThreadSummary,
+  CaseMessageBody, CaseNote, FeedbackAssignee, SupportConversationDetail, SupportIdentity,
+  SupportQuery, SupportStatus, SupportThreadDetail, SupportThreadSummary,
 } from '../api';
 import { LoadError } from '../components/LoadError';
+import { usePerms } from '../components/perms-context';
 import { useToast } from '../components/toast-context';
+import { effectiveRole } from '../lib/permissions';
 import { lastPageOf } from '../lib/pager';
 
 /** Time-ago for an ISO timestamp, matching the other admin pages. */
@@ -26,6 +31,24 @@ const timeAgo = (iso: string) => {
 // and 25 mirrors SUPPORT_PAGE_SIZE_DEFAULT. There is deliberately no "all":
 // the column holds one page, never the table.
 const PAGE_SIZE = 25;
+
+/**
+ * `SUPPORT_FILES_PER_MESSAGE`, mirrored from the server exactly as
+ * Moderation.tsx mirrors it.
+ *
+ * The route refuses the fourth attachment with a 400, after the admin has
+ * already picked and uploaded it. Knowing the cap here lets the control stop
+ * offering instead, which is the difference between "you may attach three"
+ * and "that one was wasted".
+ */
+const FILES_PER_MESSAGE = 3;
+
+/** An uploaded picture waiting for a message to claim its token. */
+type Attachment = { token: string; name: string };
+
+/** Which half of the open conversation is on screen: what was said to the
+ *  traveller, or what was deliberately never said to them. */
+type Pane = 'messages' | 'notes';
 
 /** One line, clipped. The list column is 260px wide and a preview is a
  *  whole message; wrapping it would push four threads off the first screen. */
@@ -114,6 +137,25 @@ const detailKey = (open: OpenDetail) =>
   (open.kind === 'general'
     ? generalKey(open.detail.thread.email) : convKey(open.detail.conversation.id));
 
+/**
+ * A general thread's internal notes, when the answer carried any.
+ *
+ * The by-address GET does send them -- the account's notes that belong to no
+ * case and no conversation, `admin_support_thread` in main.py -- but
+ * `SupportThreadDetail` in api.ts does not declare the field, and api.ts is
+ * outside this change. So it is read through a local widening, and
+ * `undefined` is kept apart from `[]` on purpose: an answer that never
+ * mentioned notes is not an answer that said there are none, and rendering
+ * "no notes yet" over it would be this page claiming something the server
+ * never told us. Null therefore means "we were not told", and the add box is
+ * still offered either way -- posting one is a different route, which works
+ * whatever this response carried.
+ */
+const generalNotes = (detail: SupportThreadDetail): CaseNote[] | null => {
+  const sent = (detail as SupportThreadDetail & { notes?: CaseNote[] }).notes;
+  return Array.isArray(sent) ? sent : null;
+};
+
 /** A case's reference for a chip. Null on a report filed before cases had
  *  references, so it falls back to `#<id>` exactly as the server's own `label`
  *  does -- and says so plainly when the case itself is gone, rather than
@@ -141,6 +183,26 @@ const categoryLabel = (label: string | null | undefined) => label || 'No categor
  */
 export default function Support() {
   const toast = useToast();
+  const { can, role } = usePerms();
+
+  /**
+   * The broadcast notice is a Super Admin's alone, and this gate is
+   * ROLE-based rather than permission-based because there is no permission
+   * for it: the notice predates roles, so `/api/admin/notices` matches no
+   * pattern in any role's `_RULES` entry in admin_roles.py. AccessGuard
+   * therefore refuses the POST outright for a Moderator and a Support Agent,
+   * and a Read-only admin is allowed GETs alone, so it is refused there too
+   * -- only a Super Admin can send one, and with the recipient blank it
+   * reaches EVERY traveller.
+   *
+   * Do not replace this with a `can(...)` call. There is no key for one to
+   * read, so every role would be refused, including the one role that can
+   * actually send. The sidebar now shows /support to Moderators and Support
+   * Agents -- correctly, they work cases -- which is exactly why the gate is
+   * needed: without it they see a broadcast button that can only 403.
+   */
+  const superAdmin = effectiveRole(role) === 'super_admin';
+
   const [query, setQuery] = useState<ListQuery>({
     page: 1, status: 'All', assignee: '', kind: KIND_DEFAULT,
   });
@@ -174,6 +236,23 @@ export default function Support() {
   const [reply, setReply] = useState('');
   const [sending, setSending] = useState(false);
   const [saving, setSaving] = useState(false);
+  // What the reply will carry besides words, and only a case conversation can
+  // carry any -- see the composer for why. One slot, cleared when the open
+  // conversation moves, exactly as `reply` is: pictures picked for one
+  // traveller must not ride out on a message to the next.
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [attaching, setAttaching] = useState(false);
+  // Messages or notes. Reset when a conversation opens, so landing on the
+  // Notes half of one conversation cannot put an admin on the Notes half of
+  // the next without their asking.
+  const [pane, setPane] = useState<Pane>('messages');
+  const [note, setNote] = useState('');
+  const [noting, setNoting] = useState(false);
+  // The names a message can go out under, and whichever of them the admin
+  // picked. Both are only ever read by the case composer: `api.supportReply`
+  // sends no identity at all.
+  const [identities, setIdentities] = useState<SupportIdentity[]>([]);
+  const [picked, setPicked] = useState('');
 
   // Only the newest list request may write to the list. With a 30-second poll
   // running behind every filter change, a slow answer for one filter landing
@@ -258,6 +337,12 @@ export default function Support() {
     // traveller's messages under the new one's name for a moment.
     setDetail(null);
     setReply('');
+    // Everything else the composer was holding goes with the draft, for the
+    // same reason: an attachment or a half-typed note belongs to the
+    // conversation it was written against and to no other.
+    setFiles([]);
+    setNote('');
+    setPane('messages');
     loadDetail(row);
   }, [loadDetail]);
 
@@ -320,31 +405,93 @@ export default function Support() {
     return () => { live = false; };
   }, []);
 
+  // Fetched once, beside the assignees and for the same reason: a small
+  // settings list the controls are built from, and not remembered or toasted
+  // when it fails -- an empty picker offers no name, which is no claim about
+  // the conversations. A message that names none goes out under the server's
+  // own default, so a failed fetch costs the choice and not the reply.
+  useEffect(() => {
+    let live = true;
+    api.supportIdentities()
+      .then(list => { if (live) setIdentities(list); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, []);
+
+  // Only the names that are switched on: `_usable_identity` answers 400 for a
+  // retired one, so offering it would be offering a message that cannot send.
+  const senders = identities.filter(item => item.enabled);
+  // Resolved in render rather than written into state by an effect -- which
+  // react-hooks/set-state-in-effect refuses, and which would be a second
+  // thing able to disagree with the list. The default is the one the admins
+  // marked, which is also what the server falls back to when a message names
+  // no sender; any enabled name if none is marked, so the select always shows
+  // the name the message will really go out under instead of a blank the
+  // server quietly decides for us.
+  const defaultSender = senders.find(item => item.is_default) ?? senders[0];
+  const identity = senders.some(item => item.key === picked)
+    ? picked : (defaultSender?.key ?? '');
+
+  /**
+   * Write back into whichever kind of conversation is open.
+   *
+   * The two kinds are addressed differently and the difference is not
+   * cosmetic: `supportReply` posts to an *address*, so sending it with a case
+   * conversation open would not fail -- it would quietly land in that
+   * traveller's general thread, under a case the message answers. The branch
+   * below is what keeps the two apart, and the guards around it make the
+   * wrong one unreachable rather than merely unlikely.
+   */
   const send = async () => {
     const text = reply.trim();
     // Captured, not read again after the await: this is who the reply was
     // written for, and it stays the recipient even if the admin moves on
     // while it is in flight.
     const row = openRow;
-    // General threads only. `supportReply` posts to an *address*, so with a
-    // case conversation open it would not fail -- it would quietly land in
-    // that traveller's general thread, under a case the reply answers. The
-    // composer is not rendered for a case row at all; this is the second line
-    // of that defence, where the request is actually made.
-    if (!text || !row || row.kind === 'case' || sending) return;
-    const to = row.email;
+    const attached = files;
+    if (!row || sending || attaching) return;
+    // The route's own "Message is empty"/"Reply is empty", said before the
+    // round trip: neither words nor a picture is nothing to send.
+    if (!text && attached.length === 0) return;
+    // A case row carrying no conversation id names nothing to send to, and it
+    // must NOT fall through to the general branch -- see the note above for
+    // what that would quietly do with the traveller's address.
+    const conversation = row.kind === 'case' ? row.conversation_id ?? null : null;
+    if (row.kind === 'case' && conversation == null) return;
     const key = rowKey(row);
     setSending(true);
     try {
-      await api.supportReply(to, text);
+      if (conversation != null) {
+        // Built key by key: the route takes words, pictures or both, and an
+        // empty `text` or `file_tokens` would say something the admin did
+        // not. No `party` either -- that is the one field `CaseMessageBody`
+        // drops here, because the conversation has already settled whose it
+        // is, and sending one would be a second answer to a settled question.
+        const body: Omit<CaseMessageBody, 'party'> = {};
+        if (identity) body.identity = identity;
+        if (text) body.text = text;
+        if (attached.length > 0) body.file_tokens = attached.map(item => item.token);
+        await api.sendConversationMessage(conversation, body);
+      } else {
+        // `api.supportReply` sends an address and words and nothing else,
+        // which is why this kind of row renders neither a sender picker nor
+        // an attach control; see the composer.
+        await api.supportReply(row.email, text);
+      }
       toast.success('Reply sent');
       // Only if that conversation is still the one on screen. Clearing the
       // box and reloading the transcript unconditionally meant a reply sent
       // to one traveller wiped a half-typed answer to another and pulled
       // their transcript out from under them -- leaving the pane showing one
       // conversation while the reply box was still addressed to the other.
+      //
+      // Re-asked rather than appended, in both branches: the conversation
+      // route answers with the message alone (the conversation it landed in
+      // is the one that was asked for), so the detail GET is the only thing
+      // that can say what the stored transcript now reads.
       if (openKey.current === key) {
         setReply('');
+        setFiles([]);
         loadDetail(row);
       }
       // Always: a reply clears this thread's unread count and the `waiting`
@@ -357,6 +504,77 @@ export default function Support() {
     }
   };
 
+  /** Upload what was picked and hold the tokens until a message claims them.
+   *  Case conversations only -- `api.supportReply` has nowhere to put them. */
+  const attach = (event: ChangeEvent<HTMLInputElement>) => {
+    const chosen = [...(event.target.files ?? [])];
+    // Cleared so that picking the same picture again still fires a change.
+    event.target.value = '';
+    const room = FILES_PER_MESSAGE - files.length;
+    if (chosen.length > room) {
+      toast.error(`A message carries at most ${FILES_PER_MESSAGE} pictures.`);
+    }
+    const take = chosen.slice(0, room);
+    if (take.length === 0) return;
+    const key = openKey.current;
+    setAttaching(true);
+    // All or none, as the Centre's composer does it: a part-failed batch
+    // would leave an admin guessing which of their pictures is attached. A
+    // token nothing claims is swept after a day, readable by nobody.
+    Promise.all(take.map(picture =>
+      api.uploadSupportFile(picture)
+        .then(up => ({ token: up.file_token, name: picture.name }))))
+      .then(ups => {
+        setAttaching(false);
+        // Onto the conversation they were picked for and no other: an upload
+        // landing after the admin moved on would otherwise attach their
+        // pictures to somebody else's message.
+        if (openKey.current !== key) return;
+        setFiles(was => [...was, ...ups].slice(0, FILES_PER_MESSAGE));
+      })
+      .catch(err => {
+        setAttaching(false);
+        toast.error(errorMessage(err, 'Could not attach that picture'));
+      });
+  };
+
+  /**
+   * Record an internal note, which no traveller is ever shown.
+   *
+   * Two routes, because a general thread has no conversation id to be
+   * addressed by. The general one is keyed server-side by the ACCOUNT the
+   * address resolves to -- an address can move to another account and a note
+   * must not follow it -- so a thread whose account is gone answers 404 "No
+   * account with that address". That is information, not a failure to retry:
+   * it is reported in the server's words and what the admin wrote is left
+   * exactly where it is, because nothing they could retype would fix it.
+   */
+  const addNote = () => {
+    const text = note.trim();
+    const row = openRow;
+    if (!text || !row || noting) return;
+    const conversation = row.kind === 'case' ? row.conversation_id ?? null : null;
+    if (row.kind === 'case' && conversation == null) return;
+    const key = rowKey(row);
+    setNoting(true);
+    const request = conversation != null
+      ? api.addConversationNote(conversation, text)
+      : api.addGeneralNote(row.email, text);
+    request
+      .then(() => {
+        toast.success('Note added');
+        // Re-asked rather than appended, so the list is the server's: a case
+        // conversation's notes belong to the case, which means the Centre
+        // can have added one since this pane loaded.
+        if (openKey.current === key) {
+          setNote('');
+          loadDetail(row);
+        }
+      })
+      .catch(err => toast.error(errorMessage(err, 'Could not add that note')))
+      .finally(() => setNoting(false));
+  };
+
   /**
    * Resolve, reopen or assign the open conversation.
    *
@@ -366,19 +584,42 @@ export default function Support() {
    * move with a status change, and the response is the only honest source for
    * the whole-table figures.
    *
-   * General threads only, for the same reason `send` is: this route is keyed
-   * by address, and a case conversation resolves and assigns through
-   * `updateConversation(id, …)` instead. Those controls are the next task;
-   * until then a case row renders none of them, and this returns early rather
-   * than resolve the wrong record.
+   * Which record is being changed depends on the row, and getting it wrong
+   * is the quiet kind of bug: `updateSupportThread` is keyed by the
+   * traveller's ADDRESS, so with a case conversation open it would not 404 --
+   * it would resolve or reassign that traveller's *general thread* and report
+   * success, leaving the conversation the admin was looking at untouched. A
+   * case conversation has its own status and its own assignee, and
+   * `updateConversation(id, …)` is the only route that moves them.
    */
   const patchThread = (
     patch: { status?: SupportStatus; assignee_email?: string | null },
     done: string,
   ) => {
     const row = openRow;
-    if (!row || row.kind === 'case' || saving) return;
+    if (!row || saving) return;
     const key = rowKey(row);
+    if (row.kind === 'case') {
+      const conversation = row.conversation_id;
+      // Nothing to address, and deliberately no fallback to the address-keyed
+      // route below: see the note above for what that would do.
+      if (conversation == null) return;
+      setSaving(true);
+      api.updateConversation(conversation, patch)
+        .then(view => {
+          // The whole conversation view, taken as it comes rather than
+          // merged into this page's copy: that is what the route answers
+          // with, and the case keeps a status of its own that moves its
+          // conversations when it is solved or reopened -- so a copy with
+          // one field written over it would be stale about the rest.
+          if (openKey.current === key) setDetail({ kind: 'case', detail: view });
+          toast.success(done);
+          load();
+        })
+        .catch(err => toast.error(errorMessage(err, 'Could not update this conversation')))
+        .finally(() => setSaving(false));
+      return;
+    }
     setSaving(true);
     api.updateSupportThread(row.email, patch)
       .then(thread => {
@@ -457,6 +698,126 @@ export default function Support() {
   const openCase = open?.kind === 'case' ? open.detail : null;
   const thread = openDetail?.thread ?? null;
   const resolved = thread?.status === 'Resolved';
+  // This conversation's own status, which is not the case's: a case can be
+  // solved with one party's conversation still open.
+  const caseResolved = openCase?.conversation.status === 'Resolved';
+
+  // Writing to a traveller and recording a note are the same permission, and
+  // it is the one the routes behind both require (`case.message`). A
+  // Read-only admin may read a case conversation, so the composer says why it
+  // is not there rather than leaving a gap where a control should be.
+  const mayWrite = can('case.message');
+  const showNotes = mayWrite && pane === 'notes';
+  // Neither words nor a picture is nothing to send, and a send or an upload
+  // in flight is not a moment to start another.
+  const sendable = !sending && !attaching && (reply.trim().length > 0 || files.length > 0);
+  const roomForMore = files.length < FILES_PER_MESSAGE;
+
+  /** The notes the open conversation has. A list for a case conversation,
+   *  which always carries one; see `generalNotes` for why a general thread's
+   *  may be null instead of empty. */
+  const notes = openCase ? openCase.notes : (openDetail ? generalNotes(openDetail) : null);
+
+  /**
+   * Messages or notes, for whichever conversation is open.
+   *
+   * Rendered only for an admin who may write a note: a strip whose second tab
+   * leads to a box the route answers 403 to is a worse pane than one tab.
+   */
+  // Indented to the panel's own 14px gutter, with air above it: the strip
+  // sits between a conversation's header and its body, and flush against the
+  // header it reads as part of it.
+  const tabStrip = mayWrite ? (
+    <div
+      className="seg"
+      role="group"
+      aria-label="Conversation view"
+      style={{ margin: '10px 14px 2px' }}
+    >
+      <button
+        type="button"
+        aria-pressed={pane === 'messages'}
+        className={pane === 'messages' ? 'active' : ''}
+        onClick={() => setPane('messages')}
+      >
+        Messages
+      </button>
+      <button
+        type="button"
+        aria-pressed={pane === 'notes'}
+        className={pane === 'notes' ? 'active' : ''}
+        onClick={() => setPane('notes')}
+      >
+        Notes
+      </button>
+    </div>
+  ) : null;
+
+  /** The notes half: what admins said to each other about this traveller,
+   *  and the box that adds to it. */
+  const notesPane = (
+    <>
+      <div className="panel-body panel-scroll-sm">
+        {notes === null ? (
+          /* Not an empty list, and the wording is careful about the
+             difference: see `generalNotes`. The box below still works --
+             posting a note is a route of its own. */
+          <div className="empty-state" style={{ padding: 16 }}>
+            This thread’s notes were not in the server’s answer. A note added
+            here is still recorded, against the traveller’s account.
+          </div>
+        ) : notes.length === 0 ? (
+          <div className="empty-state" style={{ padding: 16 }}>
+            Nothing has been noted on this conversation.
+          </div>
+        ) : notes.map(item => (
+          /* No bubble treatment, deliberately: a note is not something
+             anybody said to the traveller, and shaping it like the outgoing
+             messages above would invite reading it as one. */
+          <div
+            key={item.id}
+            style={{
+              padding: '9px 11px', borderRadius: 10, marginBottom: 8,
+              background: 'var(--surface-3)', color: 'var(--text)',
+            }}
+          >
+            <div style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{item.text}</div>
+            {/* An admin's address, not a traveller's -- the same kind of
+                address the assignee picker beside this pane already shows. */}
+            <div style={{ fontSize: 10, color: 'var(--faint)', marginTop: 4 }}>
+              {[item.author_email, timeAgo(item.created_at)].filter(Boolean).join(' · ')}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div style={{
+        display: 'grid', gap: 8, padding: 12, borderTop: '1px solid var(--border,#e5e7eb)',
+      }}>
+        <textarea
+          className="input"
+          aria-label="Internal note"
+          placeholder="A note only admins can see…"
+          rows={2}
+          maxLength={2000}
+          value={note}
+          onChange={e => setNote(e.target.value)}
+        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-ghost btn-sm"
+            onClick={addNote}
+            disabled={noting || !note.trim()}
+          >
+            <StickyNote size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
+            {noting ? 'Adding…' : 'Add note'}
+          </button>
+          <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+            Never shown to the traveller.
+          </span>
+        </div>
+      </div>
+    </>
+  );
 
   return (
     // No wrapper .page here: Layout already renders one, and nesting them
@@ -498,6 +859,11 @@ export default function Support() {
         </div>
       </div>
 
+      {/* Super Admins alone -- see `superAdmin` above for the whole argument,
+          and why it cannot be a `can(...)` check. Hidden rather than
+          disabled: a disabled broadcast composer would still be telling a
+          Moderator that reaching every traveller is part of their job. */}
+      {superAdmin && (
       <div className="panel" style={{ marginBottom: 16 }}>
         <div className="panel-head">
           <h2>
@@ -539,6 +905,7 @@ export default function Support() {
           </div>
         </div>
       </div>
+      )}
 
       <div className="list-detail-cols">
         {/* Thread list */}
@@ -724,8 +1091,9 @@ export default function Support() {
               onRetry={() => { if (openRow) loadDetail(openRow); }}
             />
           ) : openCase ? (
-            /* A case conversation. Read-only for now: see the note under the
-               transcript for why it has no composer. */
+            /* A case conversation. Everything on it is addressed by the
+               conversation's id -- see `send` and `patchThread` for what the
+               address-keyed routes beside them would quietly do instead. */
             <>
               <div className="panel-head">
                 <div style={{ minWidth: 0 }}>
@@ -755,8 +1123,62 @@ export default function Support() {
                     </span>
                   </div>
                 </div>
-                <span className="badge badge-neutral">{openCase.conversation.status}</span>
+                {/* This conversation's own status and assignee, changed
+                    through its own route. Gated on `case.manage`, which is
+                    what that PATCH requires: a Read-only admin may read a
+                    case conversation, and a Resolve they cannot send is a
+                    button that can only 403. */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="badge badge-neutral">{openCase.conversation.status}</span>
+                  {can('case.manage') && (
+                    <>
+                      <select
+                        className="input"
+                        style={{ width: 150 }}
+                        aria-label="Assign this conversation"
+                        disabled={saving}
+                        value={openCase.conversation.assignee_email ?? ''}
+                        onChange={e => {
+                          const next = e.target.value;
+                          patchThread(
+                            // null, not "": the server reads an explicit
+                            // null as "nobody", the same rule the general
+                            // thread's picker beside this one follows.
+                            { assignee_email: next || null },
+                            next ? `Assigned to ${assigneeNames.get(next) ?? next}` : 'Unassigned',
+                          );
+                        }}
+                      >
+                        <option value="">Nobody</option>
+                        {assigneeOptions(openCase.conversation.assignee_email ?? '').map(email => (
+                          <option key={email} value={email}>
+                            {assigneeNames.get(email) ?? email}
+                          </option>
+                        ))}
+                      </select>
+                      {/* Resolving does not close the composer: a traveller
+                          can be written to again afterwards, and the server
+                          keeps the two apart -- a message never changes a
+                          conversation's status. */}
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        disabled={saving}
+                        onClick={() => patchThread(
+                          { status: caseResolved ? 'Open' : 'Resolved' },
+                          caseResolved ? 'Reopened' : 'Marked resolved',
+                        )}
+                      >
+                        {caseResolved
+                          ? <><RotateCcw size={15} /> Reopen</>
+                          : <><CheckCircle2 size={15} /> Resolve</>}
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
+              {tabStrip}
+              {showNotes ? notesPane : (
+              <>
               <div className="panel-body panel-scroll-sm">
                 {openCase.messages.length === 0 ? (
                   <div className="empty-state" style={{ padding: 16 }}>
@@ -804,22 +1226,94 @@ export default function Support() {
                   </div>
                 )))}
               </div>
-              {/* No composer and no status controls here on purpose. Every
-                  control on the general thread below is keyed by the
-                  traveller's ADDRESS -- supportReply and updateSupportThread
-                  -- and this conversation is keyed by its id. Rendering them
-                  would not fail: a reply would quietly land in the
-                  traveller's general thread, and Resolve would finish that
-                  thread instead of this conversation. The id-keyed pair
-                  (sendConversationMessage, updateConversation) is the next
-                  two tasks. */}
-              <div style={{
-                padding: 12, borderTop: '1px solid var(--border,#e5e7eb)',
-                fontSize: 12, color: 'var(--muted)',
-              }}>
-                Writing back from a case conversation is not wired up yet —
-                answer this one from the Moderation Centre.
-              </div>
+              {!mayWrite ? (
+                /* A Read-only admin may read a case conversation. A composer
+                   here would be a control the route can only answer 403 to,
+                   so it says why rather than leaving a gap -- the same
+                   wording the Moderation Centre's composer uses, because it
+                   is the same rule. */
+                <div style={{
+                  padding: 12, borderTop: '1px solid var(--border,#e5e7eb)',
+                  fontSize: 12, color: 'var(--muted)',
+                }}>
+                  Your admin role may read this conversation but not write to it.
+                </div>
+              ) : (
+                <div style={{
+                  display: 'grid', gap: 8, padding: 12,
+                  borderTop: '1px solid var(--border,#e5e7eb)',
+                }}>
+                  <textarea
+                    className="input"
+                    value={reply}
+                    onChange={e => setReply(e.target.value)}
+                    placeholder="Write a reply…"
+                    rows={2}
+                    maxLength={2000}
+                  />
+                  {files.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {files.map(item => (
+                        <span key={item.token} className="chip">
+                          {item.name}
+                          <button
+                            type="button"
+                            aria-label={`Remove ${item.name}`}
+                            onClick={() => setFiles(was =>
+                              was.filter(held => held.token !== item.token))}
+                          >
+                            <X size={13} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{
+                    display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+                  }}>
+                    {/* The sender name, and only on this kind of row: see
+                        the general thread's composer below for why it has
+                        none. Hidden rather than empty when the identities
+                        have not landed -- a select with no options is a
+                        choice that cannot be made. */}
+                    {senders.length > 0 && (
+                      <select
+                        className="input"
+                        style={{ width: 190 }}
+                        aria-label="Send as"
+                        value={identity}
+                        onChange={e => setPicked(e.target.value)}
+                      >
+                        {senders.map(item => (
+                          <option key={item.key} value={item.key}>{item.display_name}</option>
+                        ))}
+                      </select>
+                    )}
+                    {roomForMore ? (
+                      /* Narrowed: `.file-drop` is a full-width drop zone and
+                         this one sits in a row of controls. */
+                      <label className="file-drop" style={{ padding: '8px 12px' }}>
+                        <Paperclip size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
+                        {attaching
+                          ? 'Attaching…'
+                          : `Attach a picture (${files.length} of ${FILES_PER_MESSAGE})`}
+                        <input type="file" accept="image/*" multiple
+                               disabled={attaching} onChange={attach} />
+                      </label>
+                    ) : (
+                      <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+                        {FILES_PER_MESSAGE} pictures — the most a message can carry.
+                      </span>
+                    )}
+                    <button className="btn btn-primary" onClick={send} disabled={!sendable}>
+                      <Send size={15} style={{ verticalAlign: -2, marginRight: 6 }} />
+                      {sending ? 'Sending…' : 'Send'}
+                    </button>
+                  </div>
+                </div>
+              )}
+              </>
+              )}
             </>
           ) : !openDetail || !thread ? (
             <div className="spinner" />
@@ -881,6 +1375,9 @@ export default function Support() {
                   </button>
                 </div>
               </div>
+              {tabStrip}
+              {showNotes ? notesPane : (
+              <>
               <div className="panel-body panel-scroll-sm">
                 {openDetail.messages.length === 0 ? (
                   /* Reachable, and not a failed load: a conversation whose
@@ -923,6 +1420,15 @@ export default function Support() {
                   </div>
                 ))}
               </div>
+              {/* No sender picker and no attach control, and not disabled
+                  ones either: `api.supportReply` posts an address and words
+                  and nothing else, so there is no wire here for either --
+                  whatever the route itself would accept. A disabled select
+                  would claim the reply goes out under a name this page chose,
+                  when the server picks its own default; a dead paperclip
+                  would promise an attachment that cannot be sent. The line
+                  below says what will happen instead. Give `api.supportReply`
+                  the two fields and this composer can grow both. */}
               <div style={{ display: 'flex', gap: 8, padding: 12, borderTop: '1px solid var(--border,#e5e7eb)' }}>
                 <textarea
                   className="input"
@@ -937,6 +1443,11 @@ export default function Support() {
                   {sending ? 'Sending…' : 'Send'}
                 </button>
               </div>
+              <div style={{ padding: '0 12px 12px', fontSize: 11, color: 'var(--muted)' }}>
+                Goes out under the default sender name, with no picture.
+              </div>
+              </>
+              )}
             </>
           )}
         </div>
