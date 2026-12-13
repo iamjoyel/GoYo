@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import Support from './Support';
 import type {
-  CaseMessage, CaseNote, SupportConversationDetail, SupportIdentity, SupportListResponse,
-  SupportThreadDetail, SupportThreadSummary,
+  CaseMessage, CaseNote, CasePriority, CaseStatus, SupportConversationDetail,
+  SupportIdentity, SupportListResponse, SupportThreadDetail, SupportThreadSummary,
 } from '../api';
 import { PermsContext } from '../components/perms-context';
 import type { PermsApi } from '../components/perms-context';
@@ -76,6 +77,13 @@ const caseRow = (
 /** One case conversation as `conversationDetail(id)` answers with it. */
 const convDetail = (id: number, text: string, caseOver: {
   case_ref?: string | null; case_id?: number; category_label?: string;
+  // The four the case panel reads. Defaulted rather than required, so every
+  // fixture above goes on describing a case nobody has picked up yet.
+  status?: CaseStatus; priority?: CasePriority;
+  assignee_email?: string | null; place_name?: string | null;
+  /** The report deleted under the conversation: `case` is then null, which
+   *  is a case that cannot be linked to rather than one with blank fields. */
+  gone?: boolean;
 } = {}): SupportConversationDetail => ({
   conversation: {
     id,
@@ -91,18 +99,18 @@ const convDetail = (id: number, text: string, caseOver: {
     user_name: 'Ana',
     user_status: 'Active',
   },
-  case: {
+  case: caseOver.gone ? null : {
     id: caseOver.case_id ?? 501,
     case_ref: caseOver.case_ref === undefined ? 'GY-000501' : caseOver.case_ref,
     label: 'Nudity report',
     // Not nullable on the case record itself, unlike the list row's copy:
     // the server resolves it to the reason key when the category is gone.
     category_label: caseOver.category_label ?? 'Nudity',
-    status: 'Under Review',
+    status: caseOver.status ?? 'Under Review',
     solved: false,
-    priority: 'Normal',
-    assignee_email: null,
-    place_name: 'Blue Lagoon',
+    priority: caseOver.priority ?? 'Normal',
+    assignee_email: caseOver.assignee_email ?? null,
+    place_name: caseOver.place_name === undefined ? 'Blue Lagoon' : caseOver.place_name,
   },
   messages: [{
     id: id * 10,
@@ -234,6 +242,17 @@ beforeEach(() => {
     Promise.resolve({ file_token: `tok-${picked.name}`, width: 90, height: 60, bytes: 16 }));
 });
 
+/**
+ * The page with a router and nothing else.
+ *
+ * Most tests here render no perms provider at all, on purpose -- `can()` is
+ * then false for everything, which is what lets them assert that a composer
+ * or a Resolve is absent. The router is not optional in the same way: the
+ * case panel links into the Moderation Centre, and react-router's `Link`
+ * throws outside a `Router` rather than rendering a plain anchor.
+ */
+const renderBare = () => render(<MemoryRouter><Support /></MemoryRouter>);
+
 const replyBox = () => screen.getByPlaceholderText(/reply/i);
 
 /**
@@ -341,7 +360,7 @@ describe('a late transcript', () => {
     });
 
     const press = userEvent.setup();
-    render(<Support />);
+    renderBare();
     await screen.findByText('Ben');
 
     await press.click(screen.getByText('Ben'));
@@ -378,7 +397,7 @@ const listOf = (threads: SupportThreadSummary[]): SupportListResponse => ({
 
 describe('the scope the inbox asks for', () => {
   it('asks for every kind by default', async () => {
-    render(<Support />);
+    renderBare();
     await waitFor(() => expect(mocks.supportThreads).toHaveBeenCalled());
     // The server's own default is `general`, so a panel that sends nothing
     // sees half its inbox. This page opts in.
@@ -388,7 +407,7 @@ describe('the scope the inbox asks for', () => {
 
   it('sends the kind the filter names', async () => {
     const press = userEvent.setup();
-    render(<Support />);
+    renderBare();
     await screen.findByText(/my booking is wrong/i);
 
     await press.selectOptions(screen.getByLabelText(/filter by kind/i), 'case');
@@ -417,7 +436,7 @@ describe('one traveller, three rows', () => {
 
   it('renders all three and opens the right one from each', async () => {
     const press = userEvent.setup();
-    render(<Support />);
+    renderBare();
 
     // The general thread is first, so it is the one that auto-opens.
     expect(await screen.findByText(/my booking is wrong/i)).toBeInTheDocument();
@@ -448,7 +467,7 @@ describe('one traveller, three rows', () => {
 
   it('opens the general thread again after a case row', async () => {
     const press = userEvent.setup();
-    render(<Support />);
+    renderBare();
     await screen.findByText(/my booking is wrong/i);
 
     await press.click(screen.getByText('Ana: about the first case'));
@@ -466,7 +485,7 @@ describe('one traveller, three rows', () => {
 describe('a case row on screen', () => {
   it('shows its case reference and category as chips', async () => {
     mocks.supportThreads.mockResolvedValue(listOf([ANA_CASE_A]));
-    render(<Support />);
+    renderBare();
     await screen.findByText(/about conversation 11/i);
 
     expect(screen.getAllByText('GY-000501').length).toBeGreaterThan(0);
@@ -485,7 +504,7 @@ describe('a case row on screen', () => {
       Promise.resolve(convDetail(id, `Ana: about conversation ${id}`,
         { case_id: 77, case_ref: null, category_label: 'other' })));
 
-    render(<Support />);
+    renderBare();
     await screen.findByText(/about conversation 33/i);
 
     expect(screen.getAllByText('#77').length).toBeGreaterThan(0);
@@ -512,7 +531,7 @@ describe('with a case conversation open', () => {
   });
 
   it('calls no by-address route and hides the general-thread controls', async () => {
-    render(<Support />);
+    renderBare();
     // The first row auto-opens, and it is a case conversation.
     expect(await screen.findByText(/about conversation 11/i)).toBeInTheDocument();
     expect(mocks.conversationDetail).toHaveBeenCalledWith(11);
@@ -531,7 +550,7 @@ describe('with a case conversation open', () => {
   });
 
   it('never shows the traveller’s address, which the case payload omits', async () => {
-    render(<Support />);
+    renderBare();
     await screen.findByText(/about conversation 11/i);
     expect(screen.queryByText(ANA.email)).not.toBeInTheDocument();
   });
@@ -565,11 +584,13 @@ const renderWith = (over: { permissions?: AdminPermission[]; role?: string | nul
     role: over.role ?? null,
   };
   const view = render(
-    <PermsContext.Provider value={perms}>
-      <ToastContext.Provider value={toasts}>
-        <Support />
-      </ToastContext.Provider>
-    </PermsContext.Provider>,
+    <MemoryRouter>
+      <PermsContext.Provider value={perms}>
+        <ToastContext.Provider value={toasts}>
+          <Support />
+        </ToastContext.Provider>
+      </PermsContext.Provider>
+    </MemoryRouter>,
   );
   return { ...view, toasts };
 };
@@ -888,5 +909,149 @@ describe('a general thread a Read-only admin opens', () => {
     // be a different and wrong change.
     renderWith(readOnly);
     expect(await screen.findByText(/my booking is wrong/i)).toBeInTheDocument();
+  });
+});
+
+// ── The case a conversation belongs to ──────────────────────────────────────
+
+/**
+ * The misreading this panel exists to prevent.
+ *
+ * A conversation keeps a status of its own and so does the case behind it,
+ * and the two move apart on purpose: resolving the reporter's conversation
+ * says nothing about whether the report has been decided. With only the
+ * conversation's badge on screen an admin could not see whether the case was
+ * still New, who was handling it or how urgent it was -- and the only way to
+ * the case itself was to go and find it by hand in the Centre.
+ */
+describe('the case a conversation belongs to', () => {
+  beforeEach(() => {
+    // A case row first, so it is the one that auto-opens.
+    mocks.supportThreads.mockResolvedValue(listOf([ANA_CASE_A, ANA]));
+  });
+
+  const casePanel = () => screen.getByRole('group', {
+    name: /the case this conversation belongs to/i,
+  });
+
+  it('shows the case’s own status, priority, assignee and spot', async () => {
+    mocks.feedbackAssignees.mockResolvedValue([{ email: 'mo@goyo.com', user_name: 'Mo' }]);
+    mocks.conversationDetail.mockImplementation((id: number) =>
+      Promise.resolve(convDetail(id, `Ana: about conversation ${id}`, {
+        status: 'Action Required', priority: 'High',
+        assignee_email: 'mo@goyo.com', place_name: 'Blue Lagoon',
+      })));
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+
+    expect(within(casePanel()).getByText('Action Required')).toBeInTheDocument();
+    expect(within(casePanel()).getByText('High')).toBeInTheDocument();
+    // The admin's name, as the picker beside the panel has it -- the response
+    // carries an address, and no admin surface shows one where a name exists.
+    await waitFor(() => expect(within(casePanel()).getByText('Mo')).toBeInTheDocument());
+    // What the report is about, which is the one thing here an admin cannot
+    // work out from the conversation at all.
+    expect(within(casePanel()).getByText('Blue Lagoon')).toBeInTheDocument();
+  });
+
+  it('says plainly when nobody is handling the case', async () => {
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+
+    // Not a blank line: "nobody has picked this up" is information, and the
+    // same unmeasured-as-zero trap as an empty assignee cell.
+    expect(within(casePanel()).getByText(/nobody yet/i)).toBeInTheDocument();
+  });
+
+  /**
+   * The test that matters.
+   *
+   * `resolvedConv` is the real shape of the divergence: the conversation comes
+   * back Resolved and the case behind it is still Under Review. Two bare
+   * badges on one screen, one saying Resolved and one saying Under Review,
+   * read as a contradiction about one thing instead of the truth about two --
+   * so each is attributed out loud to what it describes.
+   */
+  it('attributes a Resolved conversation and an Under Review case apart', async () => {
+    mocks.conversationDetail.mockImplementation((id: number) =>
+      Promise.resolve(resolvedConv(id)));
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+
+    // The conversation's badge says which thing it is the status of.
+    expect(screen.getByText('Conversation: Resolved')).toBeInTheDocument();
+    // The case's own status is in the case panel, and the case panel claims
+    // nothing about being resolved.
+    expect(within(casePanel()).getByText('Under Review')).toBeInTheDocument();
+    expect(within(casePanel()).queryByText(/resolved/i)).not.toBeInTheDocument();
+    // And the Reopen offered is the conversation's, where the status it flips
+    // is: nothing on this page offers to reopen the case.
+    expect(screen.getByRole('button', { name: /^reopen$/i })).toBeInTheDocument();
+  });
+
+  it('links to the case in the Moderation Centre, by case id', async () => {
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+
+    const link = within(casePanel()).getByRole('link', { name: /moderation centre/i });
+    // The CASE's id (501), not the conversation's (11) -- /moderation/11
+    // would open somebody else's case and look like it had worked.
+    expect(link).toHaveAttribute('href', '/moderation/501');
+    expect(link.textContent).toContain('GY-000501');
+  });
+
+  it('falls back to the case id when the report has no reference', async () => {
+    // A report filed before cases had references, named the same way the
+    // chips name it rather than through a second fallback.
+    mocks.conversationDetail.mockImplementation((id: number) =>
+      Promise.resolve(convDetail(id, `Ana: about conversation ${id}`,
+        { case_id: 77, case_ref: null })));
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+
+    const link = within(casePanel()).getByRole('link', { name: /#77/ });
+    expect(link).toHaveAttribute('href', '/moderation/77');
+    // Not the list row's reference, which is a different case's.
+    expect(within(casePanel()).queryByText(/GY-/)).not.toBeInTheDocument();
+  });
+
+  it('says the case is gone, and offers no link to it', async () => {
+    mocks.conversationDetail.mockImplementation((id: number) =>
+      Promise.resolve(convDetail(id, `Ana: about conversation ${id}`, { gone: true })));
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+
+    expect(within(casePanel()).getByText(/has been deleted/i)).toBeInTheDocument();
+    // Asserted as an absence on purpose: a link built from a missing id is
+    // /moderation/null, a dead end wearing the right label.
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(document.querySelector('a[href*="/moderation"]')).toBeNull();
+  });
+
+  /**
+   * Read-only here, and not by omission.
+   *
+   * Moving a case's status, priority or assignee belongs to the Centre, which
+   * has the photo, the timeline and both parties beside the controls. A
+   * second set of them on this page would be two screens able to disagree
+   * about one case, with an admin looking at whichever they opened first.
+   */
+  it('offers nothing here that would change the case itself', async () => {
+    renderWith();
+    await screen.findByText(/about conversation 11/i);
+    await senderReady();
+
+    // One link, and no control of any kind.
+    expect(within(casePanel()).getAllByRole('link')).toHaveLength(1);
+    expect(within(casePanel()).queryAllByRole('combobox')).toHaveLength(0);
+    expect(within(casePanel()).queryAllByRole('button')).toHaveLength(0);
+    expect(within(casePanel()).queryAllByRole('textbox')).toHaveLength(0);
+
+    // And no second status select anywhere on screen, with every permission
+    // granted: the one picker on the conversation assigns the CONVERSATION,
+    // and the other two narrow the list.
+    expect(screen.getAllByRole('combobox').map(el => el.getAttribute('aria-label')))
+      .toEqual(['Filter by kind', 'Filter by assignee', 'Assign this conversation',
+        'Send as']);
   });
 });

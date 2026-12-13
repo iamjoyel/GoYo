@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import {
-  CheckCircle2, Megaphone, MessageSquare, Paperclip, RotateCcw, Send, StickyNote, X,
+  ArrowUpRight, CheckCircle2, Megaphone, MessageSquare, Paperclip, RotateCcw, Send,
+  StickyNote, X,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { api, errorMessage, SUPPORT_STATUSES } from '../api';
 import type {
   CaseMessageBody, FeedbackAssignee, SupportConversationDetail, SupportIdentity,
@@ -55,6 +57,13 @@ type Pane = 'messages' | 'notes';
 const ONE_LINE = {
   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
 } as const;
+
+/** The two voices the case panel is written in: a quiet label and the value
+ *  beside it. Objects rather than classes, because the stylesheet has no rule
+ *  for a two-column reading like this one -- and a class with no rule styles
+ *  nothing, which is how `.card` came to exist. */
+const CASE_LABEL = { fontSize: 11, color: 'var(--faint)' } as const;
+const CASE_VALUE = { margin: 0, fontSize: 12, color: 'var(--text)' } as const;
 
 /** What the list is asking the server for; changing any of it refetches. */
 type ListQuery = {
@@ -683,6 +692,95 @@ export default function Support() {
   // solved with one party's conversation still open.
   const caseResolved = openCase?.conversation.status === 'Resolved';
 
+  /**
+   * The case the open conversation belongs to, as a reading and nothing else.
+   *
+   * A conversation keeps a status and an assignee, and so does the case
+   * behind it; they move apart on purpose, because resolving the reporter's
+   * conversation says nothing about whether the report has been decided. Both
+   * are now on one screen, so every line here names the CASE out loud and the
+   * badge in the header beside it names the conversation: two unattributed
+   * "Resolved"/"Under Review" badges read as a contradiction about one thing
+   * rather than the truth about two, which is the misreading this panel
+   * exists to prevent -- not one more place to make it.
+   *
+   * Read-only, deliberately. Moving a case's status, priority or assignee
+   * belongs to the Moderation Centre, which has the photo, the timeline and
+   * both parties beside the controls; a second set of them here would be two
+   * screens able to disagree about one case, with an admin trusting whichever
+   * they happened to open. The link is the whole of the affordance, and
+   * everything the panel reads comes from the nine fields
+   * `SupportConversationCase` carries -- nothing else is sent here.
+   */
+  const casePanel = openCase ? (
+    <div
+      role="group"
+      aria-label="The case this conversation belongs to"
+      style={{
+        margin: '10px 14px 0', padding: '10px 12px', borderRadius: 10,
+        background: 'var(--surface-3)',
+      }}
+    >
+      {!openCase.case ? (
+        /* `case` is null when the report was deleted under the conversation.
+           A panel of dashes would read as "nobody has set any of this" rather
+           than "there is nothing left to set", and a link built from an id we
+           do not have is /moderation/null -- a dead end wearing a working
+           link's label. */
+        <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+          The report behind this conversation has been deleted, so there is no
+          case left to open.
+        </span>
+      ) : (
+        <>
+          <dl style={{
+            display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '3px 10px', margin: 0,
+          }}>
+            <dt style={CASE_LABEL}>Case status</dt>
+            <dd style={CASE_VALUE}>{openCase.case.status}</dd>
+            <dt style={CASE_LABEL}>Case priority</dt>
+            <dd style={CASE_VALUE}>{openCase.case.priority}</dd>
+            <dt style={CASE_LABEL}>Case assigned to</dt>
+            <dd style={CASE_VALUE}>
+              {/* "Nobody yet" rather than a blank: an empty line claims
+                  nothing, and somebody reading one would take it for a name
+                  that had not loaded. The name comes through the same map the
+                  pickers use, so an admin reads a person and not an address
+                  wherever a name exists for one. */}
+              {openCase.case.assignee_email
+                ? assigneeNames.get(openCase.case.assignee_email)
+                  ?? openCase.case.assignee_email
+                : 'Nobody yet'}
+            </dd>
+            <dt style={CASE_LABEL}>Spot</dt>
+            <dd style={CASE_VALUE}>
+              {/* Copied onto the report when it was filed, so it outlives the
+                  spot -- and null for a report filed with no spot at all. */}
+              {openCase.case.place_name || 'No spot recorded'}
+            </dd>
+          </dl>
+          {/* Named for where it goes, because that is the point of it: the
+              Centre is the only place a case can actually be worked. The
+              reference goes through `caseRefLabel`, the same helper the chips
+              above use -- a report filed before references existed reads
+              "#<id>" there and must read it here too, rather than through a
+              second fallback that could drift from the first. */}
+          <Link
+            to={`/moderation/${openCase.case.id}`}
+            style={{ display: 'inline-block', marginTop: 7, fontSize: 12 }}
+          >
+            {/* An arrow and not ExternalLink's box: this stays inside the
+                panel, and the icon is the only thing on the line that could
+                suggest it opens somewhere else. */}
+            <ArrowUpRight size={13} style={{ verticalAlign: -2, marginRight: 5 }} />
+            Open {caseRefLabel(openCase.case.case_ref, openCase.case.id)} in the
+            {' '}Moderation Centre
+          </Link>
+        </>
+      )}
+    </div>
+  ) : null;
+
   // Writing to a traveller and recording a note are the same permission, and
   // it is the one the routes behind both require (`case.message`). A
   // Read-only admin may read a case conversation, so the composer says why it
@@ -1106,7 +1204,15 @@ export default function Support() {
                     case conversation, and a Resolve they cannot send is a
                     button that can only 403. */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span className="badge badge-neutral">{openCase.conversation.status}</span>
+                  {/* Prefixed, now that the case's own status is on the same
+                      screen: this badge and the panel below it can honestly
+                      read "Resolved" and "Under Review" at once, and an
+                      unlabelled badge between them would invite reading
+                      either for the other. The Resolve beside it moves THIS
+                      status and no other. */}
+                  <span className="badge badge-neutral">
+                    Conversation: {openCase.conversation.status}
+                  </span>
                   {can('case.manage') && (
                     <>
                       <select
@@ -1153,6 +1259,7 @@ export default function Support() {
                   )}
                 </div>
               </div>
+              {casePanel}
               {tabStrip}
               {showNotes ? notesPane : (
               <>
