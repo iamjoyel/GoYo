@@ -1,6 +1,7 @@
 import {
   MessageSquare, LayoutDashboard, BarChart3, Users, UserX, FileText,
   MapPin, Settings, Coins, Inbox, ShieldAlert, Images, ClipboardList,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { canEnter } from './lib/permissions';
@@ -61,6 +62,19 @@ export const NAV: NavItem[] = [
   // cases and must be able to reach them.
   { path: '/moderation', name: 'Moderation Centre', icon: <ClipboardList size={18} />, group: 'Content', area: 'casework', prefix: true },
   { path: '/settings', name: 'Settings', icon: <Settings size={18} />, group: 'System' },
+  // Casework, not moderation, however much `settings.moderation` sounds like
+  // the latter. The two answer different questions. The permission says who
+  // may CHANGE these lists, and that is a Super Admin alone -- the page gates
+  // its own controls on it with `can`. The area says which part of
+  // /api/admin a role may enter at all, and this page enters exactly two
+  // routes: GET /api/admin/report-categories and GET
+  // /api/admin/support-identities, both of which sit in `_CASEWORK` and are
+  // behind `case.view`. So a Moderator AND a Support Agent can both load
+  // this page in full and read it; 'moderation' would hide it from the
+  // Support Agent for no reason the server gives, and the `_MODERATION`
+  // regexes (photo-review, photo-reports, safety) are routes this page never
+  // calls. What they may do once inside is `can`'s business, not this gate's.
+  { path: '/settings/moderation', name: 'Moderation setup', icon: <SlidersHorizontal size={18} />, group: 'System', area: 'casework' },
 ];
 
 export const NAV_GROUPS: NavItem['group'][] = ['Overview', 'Content', 'System'];

@@ -52,17 +52,26 @@ const PANEL_ONLY = [
 ];
 
 describe('navFor', () => {
+  /**
+   * Moderation setup is in the list because its area is `casework`, not
+   * `moderation`: the page reads GET /api/admin/report-categories and
+   * /support-identities, both of which `_CASEWORK` opens to a Moderator. Its
+   * writes are a Super Admin's, which is `can`'s business inside the page --
+   * not this gate's, which only answers whether the page can load at all.
+   */
   it('lets a Moderator into casework and moderation, and nothing else', () => {
-    expect(paths('moderator')).toEqual(['/support', '/safety', '/photo-review', '/moderation']);
+    expect(paths('moderator')).toEqual([
+      '/support', '/safety', '/photo-review', '/moderation', '/settings/moderation',
+    ]);
   });
 
   it('lets a Support Agent into casework only', () => {
-    expect(paths('support_agent')).toEqual(['/support', '/moderation']);
+    expect(paths('support_agent')).toEqual(['/support', '/moderation', '/settings/moderation']);
   });
 
   it('lets a Super Admin into every page', () => {
     expect(navFor('super_admin')).toEqual(NAV);
-    expect(navFor('super_admin')).toHaveLength(13);
+    expect(navFor('super_admin')).toHaveLength(14);
   });
 
   /**
@@ -79,7 +88,7 @@ describe('navFor', () => {
 
   it('treats a role string this build does not know as read-only', () => {
     expect(navFor('incident_commander')).toEqual(navFor('read_only'));
-    expect(navFor('incident_commander')).toHaveLength(13);
+    expect(navFor('incident_commander')).toHaveLength(14);
   });
 });
 
@@ -90,6 +99,16 @@ describe('titleFor', () => {
 
   it('falls back to the sidebar label where the two should match', () => {
     expect(titleFor('/support')).toBe('Support');
+  });
+
+  /**
+   * Moderation setup sits under /settings, which carries no `prefix`, so the
+   * exact entry is what heads it. Were /settings ever given one, the exact
+   * match is still tried first and this would not change.
+   */
+  it('heads the moderation lists page itself, not the Settings page it sits under', () => {
+    expect(titleFor('/settings/moderation')).toBe('Moderation setup');
+    expect(titleFor('/settings')).toBe('Settings');
   });
 
   it('heads the Moderation Centre, and one case under it, the same way', () => {
@@ -130,13 +149,16 @@ describe('titleFor', () => {
 });
 
 describe('the sidebar', () => {
-  it('shows a Moderator their four pages and no others', () => {
+  it('shows a Moderator their five pages and no others', () => {
     renderSidebar('moderator');
 
     expect(screen.getByRole('link', { name: 'Support' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Safety' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Photo review' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Moderation Centre' })).toBeInTheDocument();
+    // The lists a Moderator may read but not change. Hiding the link would
+    // hide a page that loads perfectly well for them.
+    expect(screen.getByRole('link', { name: 'Moderation setup' })).toBeInTheDocument();
 
     for (const name of PANEL_ONLY) {
       expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
@@ -145,31 +167,33 @@ describe('the sidebar', () => {
 
   /**
    * The empty-group rule. A heading with nothing under it reads as a page
-   * that failed to load, which is worse than a shorter sidebar.
+   * that failed to load, which is worse than a shorter sidebar. Overview is
+   * the group a Moderator has nothing in; System is no longer one, since
+   * Moderation setup sits there.
    */
   it('prints no heading over a group a Moderator has nothing in', () => {
     renderSidebar('moderator');
 
     expect(screen.queryByText('Overview')).not.toBeInTheDocument();
-    expect(screen.queryByText('System')).not.toBeInTheDocument();
     expect(screen.getByText('Content')).toBeInTheDocument();
+    expect(screen.getByText('System')).toBeInTheDocument();
   });
 
-  it('shows a Support Agent their casework pages, under Content alone', () => {
+  it('shows a Support Agent their casework pages, under Content and System', () => {
     renderSidebar('support_agent');
 
     expect(screen.getAllByRole('link').map(a => a.textContent)).toEqual([
-      'Support', 'Moderation Centre',
+      'Support', 'Moderation Centre', 'Moderation setup',
     ]);
     expect(screen.queryByText('Overview')).not.toBeInTheDocument();
-    expect(screen.queryByText('System')).not.toBeInTheDocument();
     expect(screen.getByText('Content')).toBeInTheDocument();
+    expect(screen.getByText('System')).toBeInTheDocument();
   });
 
-  it('shows a Super Admin all thirteen entries and all three headings', () => {
+  it('shows a Super Admin all fourteen entries and all three headings', () => {
     renderSidebar('super_admin');
 
-    expect(screen.getAllByRole('link')).toHaveLength(13);
+    expect(screen.getAllByRole('link')).toHaveLength(14);
     expect(screen.getByText('Overview')).toBeInTheDocument();
     expect(screen.getByText('Content')).toBeInTheDocument();
     expect(screen.getByText('System')).toBeInTheDocument();

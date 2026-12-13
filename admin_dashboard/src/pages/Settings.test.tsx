@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { Settings } from './Settings';
 import { auth } from '../auth';
 import type { AdminSession } from '../auth';
@@ -58,7 +59,7 @@ beforeEach(() => {
  */
 describe('changing the password', () => {
   it('stores the token the change hands back', async () => {
-    render(<Settings />);
+    render(<MemoryRouter><Settings /></MemoryRouter>);
     fill(['old-pass', 'new-pass-1', 'new-pass-1']);
 
     fireEvent.click(screen.getByRole('button', { name: /update password/i }));
@@ -69,7 +70,7 @@ describe('changing the password', () => {
   });
 
   it('keeps the rest of the session as it was', async () => {
-    render(<Settings />);
+    render(<MemoryRouter><Settings /></MemoryRouter>);
     fill(['old-pass', 'new-pass-1', 'new-pass-1']);
     fireEvent.click(screen.getByRole('button', { name: /update password/i }));
 
@@ -81,7 +82,7 @@ describe('changing the password', () => {
     // A wrong current password is a 401 and revokes nothing, so the session
     // this tab is holding is still the live one.
     mocks.resetPassword.mockRejectedValue(new Error('nope'));
-    render(<Settings />);
+    render(<MemoryRouter><Settings /></MemoryRouter>);
     fill(['wrong', 'new-pass-1', 'new-pass-1']);
     fireEvent.click(screen.getByRole('button', { name: /update password/i }));
 
@@ -90,7 +91,7 @@ describe('changing the password', () => {
   });
 
   it('sends nothing when the two new passwords differ', () => {
-    render(<Settings />);
+    render(<MemoryRouter><Settings /></MemoryRouter>);
     fill(['old-pass', 'new-pass-1', 'new-pass-2']);
     fireEvent.click(screen.getByRole('button', { name: /update password/i }));
 
@@ -126,7 +127,7 @@ const press = (name: RegExp) => {
 
 /** Through the first two steps, to the code mailed to the new address. */
 const reachNewAddressStep = async () => {
-  render(<Settings />);
+  render(<MemoryRouter><Settings /></MemoryRouter>);
   openChange();
   typeInto(/new email address/i, 'new@goyo.com');
   press(/email a code/i);
@@ -179,7 +180,7 @@ describe('changing the login email', () => {
 
   it('shows a wrong code in the dialog and stays on that step', async () => {
     mocks.verifyLoginEmailCurrent.mockRejectedValue(http400('That code is wrong or has expired.'));
-    render(<Settings />);
+    render(<MemoryRouter><Settings /></MemoryRouter>);
     openChange();
     typeInto(/new email address/i, 'new@goyo.com');
     press(/email a code/i);
@@ -195,7 +196,7 @@ describe('changing the login email', () => {
 
   it('shows a refused address in the dialog and sends no code', async () => {
     mocks.startLoginEmailChange.mockRejectedValue(httpError(409, ADDRESS_UNAVAILABLE));
-    render(<Settings />);
+    render(<MemoryRouter><Settings /></MemoryRouter>);
     openChange();
     typeInto(/new email address/i, 'taken@goyo.com');
     press(/email a code/i);
@@ -231,7 +232,7 @@ describe('changing the login email', () => {
     // to say so.
     let finish: (v: unknown) => void = () => {};
     mocks.verifyLoginEmailCurrent.mockReturnValue(new Promise(resolve => { finish = resolve; }));
-    render(<Settings />);
+    render(<MemoryRouter><Settings /></MemoryRouter>);
     openChange();
     typeInto(/new email address/i, 'new@goyo.com');
     press(/email a code/i);
@@ -250,12 +251,40 @@ describe('changing the login email', () => {
     ['not an address', 'nope'],
     ['the current address', 'Admin@goyo.com'],
   ])('sends nothing for %s', (_why, typed) => {
-    render(<Settings />);
+    render(<MemoryRouter><Settings /></MemoryRouter>);
     openChange();
     typeInto(/new email address/i, typed);
     press(/email a code/i);
 
     expect(mocks.startLoginEmailChange).not.toHaveBeenCalled();
     expect(within(dialog()).getByRole('alert')).toBeInTheDocument();
+  });
+});
+
+/**
+ * The two moderation lists live on their own page, and this card is the way
+ * to it. A router Link and not an href: a plain anchor would be a full
+ * document navigation, which in a single-page panel means tearing the whole
+ * app down and re-fetching /me and every open page's data to cross between
+ * two screens already loaded.
+ */
+describe('the way to the moderation lists', () => {
+  it('links to the moderation setup page without reloading the panel', () => {
+    render(<MemoryRouter><Settings /></MemoryRouter>);
+
+    const link = screen.getByRole('link', { name: /open moderation setup/i });
+    expect(link).toHaveAttribute('href', '/settings/moderation');
+    // react-router renders a Link as an anchor too, so the href alone proves
+    // nothing about which it is. What distinguishes them is that a Link
+    // handles the click itself: it calls preventDefault and the browser never
+    // navigates. A plain anchor leaves the event alone.
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    link.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+  });
+
+  it('says who may change these lists', () => {
+    render(<MemoryRouter><Settings /></MemoryRouter>);
+    expect(screen.getByText(/needs a Super Admin/i)).toBeInTheDocument();
   });
 });

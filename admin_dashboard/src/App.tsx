@@ -17,6 +17,7 @@ import { Feedback } from './pages/Feedback';
 import Safety from './pages/Safety';
 import { PhotoReview } from './pages/PhotoReview';
 import { Moderation } from './pages/Moderation';
+import { ModerationSettings } from './pages/ModerationSettings';
 import { NotFound } from './pages/NotFound';
 import { auth } from './auth';
 
@@ -65,6 +66,11 @@ function App() {
               <Route path="moderation" element={<Moderation />} />
               <Route path="moderation/:id" element={<Moderation />} />
               <Route path="settings" element={<Settings />} />
+              {/* A page of its own under /settings, not a section of the
+                  Settings page: Settings is this admin's own account, while
+                  these are two lists the whole panel reads, and a Moderator
+                  may open them without being let into /settings at all. */}
+              <Route path="settings/moderation" element={<ModerationSettings />} />
               {/* Catch-all inside Layout, so an unknown path keeps the nav and
                   the admin can get back out. Without it the whole route branch
                   failed to match and the screen rendered empty. */}
