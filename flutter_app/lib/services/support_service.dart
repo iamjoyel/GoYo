@@ -12,7 +12,20 @@
 /// screen. A value the server sends that this build does not recognise is kept
 /// as it came, so a newer server's message kind renders as plain text instead
 /// of disappearing.
+///
+/// [SupportService] holds the calls that fetch and post them. It is the only
+/// thing here that talks to the network; the types above never do.
 library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
+import '../api_config.dart';
+import 'json_body.dart';
+import 'secure_http.dart' as http;
 
 /// A picture in a support conversation, named only by its `ref`.
 ///
@@ -266,6 +279,231 @@ class SupportConversationSummary {
     );
   }
 }
+
+/// A call to support that did not work, carrying the line to show for it.
+///
+/// One class, not an enum of cases: what a page does with a failure is show
+/// [message] and, for the two answers that mean the screen is simply out of
+/// date, check [status] -- a 409 on an appeal is "already appealed", a 404 is
+/// a conversation that is no longer theirs. Neither is an error worth a red
+/// snack, and neither can be told apart from the wording alone, because the
+/// wording is the admins' to edit.
+class SupportFailure implements Exception {
+  /// Written for a traveller to read. The server's own `detail` wherever it
+  /// sent one, so a rate limit explains itself in the words support chose.
+  final String message;
+
+  /// The status the answer carried, or null when no answer arrived at all --
+  /// the one case where retrying the same request is the sensible offer. A
+  /// refusal this call makes for the server, rather than waiting to be told,
+  /// carries the status the server would have answered with, so a page cannot
+  /// tell the two apart and does not have to.
+  final int? status;
+
+  const SupportFailure(this.message, {this.status});
+
+  /// What a dead zone is called. A constant because the pages assert on it:
+  /// "Check your connection" must never be said about a server that answered.
+  static const String offlineMessage = 'Check your connection and try again.';
+
+  /// Nothing came back: no answer, so nothing to quote.
+  bool get offline => status == null;
+
+  @override
+  String toString() => 'SupportFailure($status): $message';
+}
+
+/// What one conversation's screen is built from: the header the list row
+/// shows and the messages under it, as the messages route sends them
+/// together.
+typedef SupportThread = ({
+  SupportConversationSummary conversation,
+  List<SupportMessageItem> messages,
+});
+
+/// One reason a photo may be reported, as the admins have it. Only the key
+/// and the label travel: what each reason does stays on the server.
+typedef SupportCategory = ({String key, String label});
+
+/// The calls behind GoYo Chat Support.
+///
+/// Every one of them either answers with typed values or throws a
+/// [SupportFailure] -- never a SocketException, a TimeoutException or an
+/// http.ClientException, which are what a bus through a tunnel actually
+/// raises and what a page would otherwise have to catch five times over.
+///
+/// Const, and the methods are instance methods, so a page can hold one as a
+/// field and a test can hand it a stand-in.
+class SupportService {
+  const SupportService();
+
+  /// What every call is sent through. Swappable for tests; in production the
+  /// one pinned client, so the Bearer token, the TLS checks and the API
+  /// telemetry still apply. A static field is built on first read, so a test
+  /// that swaps it first never builds the real one.
+  ///
+  /// There is no header work anywhere below: secure_http attaches the session
+  /// token to every request to our own API itself.
+  @visibleForTesting
+  static http.Client client = http.pinnedClient;
+
+  /// The traveller's conversations, the general thread among them.
+  Future<List<SupportConversationSummary>> conversations() async {
+    final body = await _read(() => client
+        .get(_url('/api/app/support/conversations'))
+        .timeout(http.kRequestTimeout));
+    return [
+      for (final row in _rows(body, 'conversations'))
+        SupportConversationSummary.fromJson(row),
+    ];
+  }
+
+  /// One conversation and its last messages, oldest first. Asking is what
+  /// marks support's messages in it read -- the server does that, not a
+  /// second call from here.
+  ///
+  /// [ref] is `general` for the thread every account has, else the
+  /// conversation's opaque name. One that is not theirs is a 404, the same as
+  /// one that does not exist.
+  Future<SupportThread> messages(String ref) async {
+    final body = await _read(() => client
+        .get(_url('${_conversation(ref)}/messages'))
+        .timeout(http.kRequestTimeout));
+    return (
+      conversation:
+          SupportConversationSummary.fromJson(_one(body, 'conversation')),
+      messages: [
+        for (final row in _rows(body, 'messages'))
+          SupportMessageItem.fromJson(row),
+      ],
+    );
+  }
+
+  /// Write to support: words, files already uploaded, or both. Answers with
+  /// the message as it was stored, which is what the thread then shows.
+  ///
+  /// How long a message may be is the server's judgement, not this one's: it
+  /// knows SUPPORT_MAX_LEN and says so in its own words. An empty one is the
+  /// exception -- there is nothing to send, and a request made only to be
+  /// refused is a round trip spent to learn what we already knew.
+  Future<SupportMessageItem> send(String ref,
+      {String text = '', List<String> fileTokens = const []}) async {
+    final words = text.trim();
+    if (words.isEmpty && fileTokens.isEmpty) {
+      throw const SupportFailure('Message is empty', status: 400);
+    }
+    final body = await _read(() => client
+        .post(
+          _url('${_conversation(ref)}/messages'),
+          headers: const {'Content-Type': 'application/json'},
+          body: json.encode({
+            'text': words,
+            // Left out rather than sent empty: nothing is claimed that is not
+            // there, and the server reads an absent list as none.
+            if (fileTokens.isNotEmpty) 'file_tokens': fileTokens,
+          }),
+        )
+        .timeout(http.kRequestTimeout));
+    return SupportMessageItem.fromJson(_one(body, 'message'));
+  }
+
+  /// The photo's owner appeals what was done in their case, once, while it is
+  /// in force. The action is found on the server from the conversation, so no
+  /// id is ever sent, and the answer carries nothing the screen needs: the
+  /// refreshed thread does.
+  Future<void> appeal(String ref, String text) async {
+    await _answer(() => client
+        .post(
+          _url('${_conversation(ref)}/appeal'),
+          headers: const {'Content-Type': 'application/json'},
+          body: json.encode({'text': text}),
+        )
+        .timeout(http.kRequestTimeout));
+  }
+
+  /// The reasons a photo can be reported, in the order the admins set. The
+  /// only call here that needs no session: it is read before signing in
+  /// matters.
+  Future<List<SupportCategory>> reportCategories() async {
+    final body = await _read(() => client
+        .get(_url('/api/app/report-categories'))
+        .timeout(http.kRequestTimeout));
+    return [
+      for (final row in _rows(body, 'categories'))
+        if (_str(row['key']).isNotEmpty)
+          // A reason with no key cannot be reported under, so it is dropped
+          // rather than offered as a choice that can only fail -- the same
+          // rule a file with no ref gets.
+          (key: _str(row['key']), label: _str(row['label'])),
+    ];
+  }
+
+  Uri _url(String path) => Uri.parse('${ApiConfig.baseUrl}$path');
+
+  String _conversation(String ref) =>
+      '/api/app/support/conversations/${Uri.encodeComponent(ref)}';
+
+  /// The response, or a [SupportFailure] for anything else.
+  ///
+  /// Only a transport failure becomes the connection line. A server that
+  /// answers -- 502 with an HTML error page included -- is never called a dead
+  /// zone: that mistake is the one json_body.dart was written to stop, and it
+  /// cost a traveller a summit check-in that appeared and then vanished.
+  Future<http.Response> _answer(Future<http.Response> Function() send) async {
+    final http.Response res;
+    try {
+      res = await send();
+    } catch (e) {
+      if (e is TimeoutException ||
+          e is IOException ||
+          e is http.ClientException ||
+          e is http.CertificatePinException) {
+        throw const SupportFailure(SupportFailure.offlineMessage);
+      }
+      rethrow;
+    }
+    // Every one of these routes answers 200 or raises; anything else is a
+    // refusal, and FastAPI puts the reason in `detail`.
+    if (res.statusCode != 200) {
+      final detail = detailFrom(res.body);
+      throw SupportFailure(detail.isEmpty ? _serverLine : detail,
+          status: res.statusCode);
+    }
+    return res;
+  }
+
+  /// The answer's JSON object. A 200 that is not one is a failure the
+  /// traveller is told about, because the alternative is a blank screen that
+  /// reads as "there is nothing here".
+  Future<Map<String, dynamic>> _read(
+      Future<http.Response> Function() send) async {
+    final res = await _answer(send);
+    final body = decodeJsonMap(res.body);
+    if (body == null) throw const SupportFailure(_serverLine, status: 200);
+    return body;
+  }
+
+  /// The objects in the answer's [key] list. A key that is not a list is the
+  /// same kind of unusable 200 as a body that is not an object; a row that is
+  /// not an object is dropped, because the rest of the list still reads.
+  List<Map<String, dynamic>> _rows(Map<String, dynamic> body, String key) {
+    final raw = body[key];
+    if (raw is! List) throw const SupportFailure(_serverLine, status: 200);
+    return [for (final row in raw) ?_object(row)];
+  }
+
+  /// The one object under [key], or an unusable-200 failure.
+  Map<String, dynamic> _one(Map<String, dynamic> body, String key) {
+    final found = _object(body[key]);
+    if (found == null) throw const SupportFailure(_serverLine, status: 200);
+    return found;
+  }
+}
+
+/// What is said when the server answered but there is nothing to quote: an
+/// HTML error page, or a 200 nothing could be read from. Deliberately not the
+/// connection line -- the connection was fine.
+const String _serverLine = 'Something went wrong at our end. Please try again.';
 
 /// A string field that is always shown, empty when the server sent nothing a
 /// string could be read from.

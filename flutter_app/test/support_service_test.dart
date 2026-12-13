@@ -1,5 +1,12 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_app/api_config.dart';
 import 'package:flutter_app/services/support_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 /// The wire types behind GoYo Chat Support: GET /api/app/support/conversations
 /// and .../conversations/{ref}/messages, as backend/main.py sends them.
@@ -426,6 +433,313 @@ void main() {
 
       expect(m.files, hasLength(1));
       expect(m.files.first.ref, 'abc123');
+    });
+  });
+
+  /// The calls themselves: what each one puts on the wire, and what the
+  /// traveller is told when the answer is not a 200. The whole point of
+  /// [SupportFailure] is that the server's own wording -- a rate limit, an
+  /// appeal already filed -- reaches the person who needs to read it, so these
+  /// pin the message as well as the status the page branches on.
+  group('SupportService calls', () {
+    const service = SupportService();
+
+    /// Every request the service sent, in order, so a test can read the
+    /// method, the path and the body it put on the wire.
+    late List<http.Request> sent;
+
+    setUp(() => sent = []);
+
+    /// Every test here installs its own client, so there is nothing to put
+    /// back: reading the shipped field even once would build the real
+    /// `IOClient` that the lazy seam exists to avoid. What is left behind
+    /// refuses instead, so a test added later that forgets `serve` fails
+    /// loudly rather than reaching api.goyonders.com.
+    tearDown(() => SupportService.client =
+        MockClient((_) async => http.Response('no client in this test', 503)));
+
+    /// Answer every request with [body] and [status].
+    void serve(String body, {int status = 200}) {
+      SupportService.client = MockClient((req) async {
+        sent.add(req);
+        return http.Response(body, status,
+            headers: {'content-type': 'application/json; charset=utf-8'});
+      });
+    }
+
+    /// Fail every request the way a dead zone does.
+    void breakDown(Object error) {
+      SupportService.client = MockClient((req) async {
+        sent.add(req);
+        throw error;
+      });
+    }
+
+    Map<String, dynamic> bodyOf(http.Request req) =>
+        jsonDecode(req.body) as Map<String, dynamic>;
+
+    test('conversations() reads the list the server sends', () async {
+      serve(jsonEncode({
+        'conversations': [generalItem(), caseItem()],
+      }));
+
+      final rows = await service.conversations();
+
+      expect(sent.single.method, 'GET');
+      expect(sent.single.url,
+          Uri.parse('${ApiConfig.baseUrl}/api/app/support/conversations'));
+      expect(rows.map((c) => c.ref), ['general', 'qK3n8dX1yR0bTfU7sPzLm2A']);
+      expect(rows.last.caseHeader?.caseRef, 'GY-7K2M4Q');
+    });
+
+    test('messages() asks for one conversation and reads both halves',
+        () async {
+      serve(jsonEncode({
+        'conversation': caseItem(),
+        'messages': [supportMessage()],
+      }));
+
+      final thread = await service.messages('qK3n8dX1yR0bTfU7sPzLm2A');
+
+      expect(sent.single.method, 'GET');
+      expect(sent.single.url.path,
+          '/api/app/support/conversations/qK3n8dX1yR0bTfU7sPzLm2A/messages');
+      expect(thread.conversation.caseHeader?.placeName, 'Old Harbour');
+      expect(thread.messages.single.text, 'Hello');
+      expect(thread.messages.single.files.single.ref, 'abc123');
+    });
+
+    test("send() posts the words and the tokens under the server's own keys",
+        () async {
+      serve(jsonEncode({'message': supportMessage()}));
+
+      final msg = await service.send('general',
+          text: 'Hello', fileTokens: ['tok1', 'tok2']);
+
+      expect(sent.single.method, 'POST');
+      expect(sent.single.url.path,
+          '/api/app/support/conversations/general/messages');
+      expect(bodyOf(sent.single), {
+        'text': 'Hello',
+        'file_tokens': ['tok1', 'tok2'],
+      });
+      expect(msg.key, 'a1b2c3d4e5f6a7b8c9d0');
+    });
+
+    test('a message with no attachment sends no file_tokens', () async {
+      serve(jsonEncode({'message': supportMessage()}));
+
+      await service.send('general', text: 'Hello');
+
+      expect(bodyOf(sent.single), {'text': 'Hello'});
+    });
+
+    test('a message with neither words nor files never leaves the phone',
+        () async {
+      serve(jsonEncode({'message': supportMessage()}));
+
+      await expectLater(
+        service.send('general', text: '   '),
+        throwsA(isA<SupportFailure>().having((f) => f.status, 'status', 400)),
+      );
+      expect(sent, isEmpty, reason: 'the server would only 400 it');
+    });
+
+    test("appeal() posts the owner's words to the appeal route", () async {
+      serve(jsonEncode({'status': 'Open'}));
+
+      await service.appeal('qK3n8dX1yR0bTfU7sPzLm2A', 'It was my own photo.');
+
+      expect(sent.single.method, 'POST');
+      expect(sent.single.url.path,
+          '/api/app/support/conversations/qK3n8dX1yR0bTfU7sPzLm2A/appeal');
+      expect(bodyOf(sent.single), {'text': 'It was my own photo.'});
+    });
+
+    test('reportCategories() reads the reasons as the admins set them',
+        () async {
+      serve(jsonEncode({
+        'categories': [
+          {'key': 'spam', 'label': 'Spam'},
+          {'key': 'dangerous', 'label': 'Dangerous activity'},
+        ],
+      }));
+
+      final categories = await service.reportCategories();
+
+      expect(sent.single.method, 'GET');
+      expect(sent.single.url.path, '/api/app/report-categories');
+      expect(categories.map((c) => c.key), ['spam', 'dangerous']);
+      expect(categories.last.label, 'Dangerous activity');
+    });
+
+    test("a 429 surfaces the rate limit in the server's own words", () async {
+      serve(jsonEncode({'detail': 'Too many messages. Try again in a bit.'}),
+          status: 429);
+
+      await expectLater(
+        service.send('general', text: 'Hello'),
+        throwsA(isA<SupportFailure>()
+            .having((f) => f.message, 'message',
+                'Too many messages. Try again in a bit.')
+            .having((f) => f.status, 'status', 429)),
+      );
+    });
+
+    test('a 404 carries its status, so the page can tell the thread is gone',
+        () async {
+      serve(jsonEncode({'detail': 'Conversation not found'}), status: 404);
+
+      await expectLater(
+        service.messages('qK3n8dX1yR0bTfU7sPzLm2A'),
+        throwsA(isA<SupportFailure>()
+            .having((f) => f.message, 'message', 'Conversation not found')
+            .having((f) => f.status, 'status', 404)),
+      );
+    });
+
+    test('a 409 on an appeal carries both the wording and the status',
+        () async {
+      serve(jsonEncode({'detail': "You've already appealed this."}),
+          status: 409);
+
+      await expectLater(
+        service.appeal('qK3n8dX1yR0bTfU7sPzLm2A', 'Please look again.'),
+        throwsA(isA<SupportFailure>()
+            .having(
+                (f) => f.message, 'message', "You've already appealed this.")
+            .having((f) => f.status, 'status', 409)),
+      );
+    });
+
+    test('a dead zone reads as one, and no SocketException escapes', () async {
+      breakDown(const SocketException('Failed host lookup'));
+
+      await expectLater(
+        service.conversations(),
+        throwsA(isA<SupportFailure>()
+            .having((f) => f.message, 'message', SupportFailure.offlineMessage)
+            .having((f) => f.status, 'status', isNull)),
+      );
+    });
+
+    test('a request that never answered reads as a dead zone too', () async {
+      breakDown(TimeoutException('no answer'));
+
+      await expectLater(
+        service.messages('general'),
+        throwsA(isA<SupportFailure>().having(
+            (f) => f.message, 'message', SupportFailure.offlineMessage)),
+      );
+    });
+
+    test('a server that answers is never read as a dead zone', () async {
+      // An error page is not JSON, so there is no detail to show -- but the
+      // server DID answer, and reading that as a connection problem is the
+      // bug json_body.dart exists to prevent.
+      serve('<html><body>502 Bad Gateway</body></html>', status: 502);
+
+      await expectLater(
+        service.conversations(),
+        throwsA(isA<SupportFailure>()
+            .having((f) => f.message, 'message',
+                isNot(SupportFailure.offlineMessage))
+            .having((f) => f.status, 'status', 502)),
+      );
+    });
+
+    test('a 200 nothing can be read from is a failure, not an empty list',
+        () async {
+      // An empty list here would read as "you have no conversations", which
+      // is a different thing entirely from "we could not read the answer".
+      serve('[]');
+
+      await expectLater(
+        service.conversations(),
+        throwsA(isA<SupportFailure>().having((f) => f.status, 'status', 200)),
+      );
+
+      // Readable as an object, but with no list where the rows belong, which
+      // is the same unusable answer one step further in.
+      serve(jsonEncode({'ok': true}));
+
+      await expectLater(
+        service.conversations(),
+        throwsA(isA<SupportFailure>().having((f) => f.status, 'status', 200)),
+      );
+    });
+
+    test('a message of nothing but pictures still sends', () async {
+      // The case conversation's own action: answering support with a photo
+      // and no words at all. The server accepts it (SupportPostSchema's text
+      // defaults to empty), so a guard on the words alone would refuse the
+      // one message a traveller most often has to send.
+      serve(jsonEncode({'message': supportMessage()}));
+
+      await service.send('general', fileTokens: ['tok1']);
+
+      expect(jsonDecode(sent.single.body), {
+        'text': '',
+        'file_tokens': ['tok1'],
+      });
+    });
+
+    test('a 200 with no conversation in it is a failure, not a blank thread',
+        () async {
+      // The messages route answers with the header and the messages together.
+      // Reading a missing header as an empty one would paint a thread with no
+      // case above it, which is how an owner loses sight of the action they
+      // are answering about.
+      serve(jsonEncode({'messages': <dynamic>[]}));
+
+      await expectLater(
+        service.messages('general'),
+        throwsA(isA<SupportFailure>().having((f) => f.status, 'status', 200)),
+      );
+    });
+
+    test('a reason with no key is not offered as a choice', () async {
+      // Reporting under it could only ever be refused: the key is the whole
+      // of what the server is told.
+      serve(jsonEncode({
+        'categories': [
+          {'label': 'No key at all'},
+          {'key': 'spam', 'label': 'Spam'},
+        ],
+      }));
+
+      expect(await service.reportCategories(), [(key: 'spam', label: 'Spam')]);
+    });
+  });
+
+  group('SupportService deadlines', () {
+    /// A half-open socket answers nothing and never will. Without the
+    /// deadline the support screen spins for as long as the traveller is
+    /// willing to watch it -- which secure_http's own header records as
+    /// having happened, and is why kRequestTimeout exists.
+    ///
+    /// testWidgets, in a file of plain tests, only for its fake clock: the
+    /// thirty seconds have to pass somehow.
+    testWidgets('a request nothing ever answers gives up, and says so',
+        (tester) async {
+      SupportService.client =
+          MockClient((_) => Completer<http.Response>().future);
+      addTearDown(() => SupportService.client = MockClient(
+          (_) async => http.Response('no client in this test', 503)));
+
+      Object? caught;
+      unawaited(const SupportService()
+          .conversations()
+          .then((_) {}, onError: (Object e) => caught = e));
+
+      await tester.pump(const Duration(seconds: 31));
+
+      expect(
+        caught,
+        isA<SupportFailure>()
+            .having((f) => f.offline, 'offline', isTrue)
+            .having((f) => f.message, 'message', SupportFailure.offlineMessage),
+      );
     });
   });
 }
