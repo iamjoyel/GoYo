@@ -5,9 +5,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { Moderation } from './Moderation';
 import { CASE_STATUSES } from '../api';
 import type {
-  CaseConversation, CaseDetail, CaseFileMeta, CaseListResponse, CaseMessage, CasePhoto,
-  CaseQuery, CaseRecord, CaseRow, CaseStatus, FeedbackAssignee, ReportCategory,
-  SupportIdentity,
+  CaseConversation, CaseDetail, CaseEventRow, CaseFileMeta, CaseListResponse, CaseMessage,
+  CaseNote, CasePhoto, CaseQuery, CaseRecord, CaseRow, CaseStatus, FeedbackAssignee,
+  ReportCategory, SupportIdentity,
 } from '../api';
 import { PermsContext } from '../components/perms-context';
 import type { PermsApi } from '../components/perms-context';
@@ -28,6 +28,9 @@ const mocks = vi.hoisted(() => ({
   supportIdentities: vi.fn(),
   uploadSupportFile: vi.fn(),
   sendCaseMessage: vi.fn(),
+  // The notes' own call. It is the one case mutation that does not answer
+  // with the whole case, which is why the tests below watch what it returns.
+  addCaseNote: vi.fn(),
   navigate: vi.fn(),
   params: vi.fn(),
 }));
@@ -198,6 +201,22 @@ const conversation = (over: Partial<CaseConversation> & { id: number }): CaseCon
 /** An image to attach, which jsdom is happy to hold as a File. */
 const png = (name: string) => new File(['not really a png'], name, { type: 'image/png' });
 
+/** An internal note, as the server answers one. */
+const note = (over: Partial<CaseNote> & { id: number }): CaseNote => ({
+  author_email: 'dana@goyo.com',
+  text: 'Spoke to the owner; giving them a day before we hide it.',
+  created_at: '2026-12-02T11:00:00',
+  ...over,
+});
+
+/** One timeline line. Every member differs by kind, so each is spelled out
+ *  by the test that cares and this only fills in the rest. */
+const event = (over: Partial<CaseEventRow> & { event: string }): CaseEventRow => ({
+  at: '2026-12-02T12:00:00', actor: 'dana@goyo.com',
+  from: null, to: null, note: null, detail: null,
+  ...over,
+});
+
 /** Every figure distinct, so a panel's number cannot be read off the other. */
 const detail = (over: Partial<CaseDetail> = {}): CaseDetail => ({
   case: record({ id: OPEN_ID }),
@@ -259,6 +278,20 @@ const renderCase = (id: string = String(OPEN_ID), permissions?: AdminPermission[
 const caseView = () => within(screen.getByRole('region', { name: 'Open case' }));
 
 /**
+ * The open case, waited for by something only the LOADED case prints.
+ *
+ * The `<section>` the queries above reach for is in the tree the moment an
+ * `:id` is in the address, while the column is still a spinner, so waiting on
+ * the region alone races the fetch -- it passes whenever the answer happens to
+ * land in the same flush and fails when a loaded suite makes it land later.
+ * `GY-ABC55` is the open case's reference and no row's.
+ */
+const openCase = async () => {
+  await screen.findByText(`GY-ABC${OPEN_ID}`);
+  return caseView();
+};
+
+/**
  * Everything the page prints, with its text nodes kept apart.
  *
  * `document.body.textContent` welds the whole page into one string, which
@@ -295,6 +328,11 @@ beforeEach(() => {
     message: message({ id: 100, text: 'Sent.' }),
     conversation: { id: 1, ref: 'SUP-1' },
   });
+  // The note the server made, carrying back the words it was given: the page
+  // appends what it is handed, so a test can tell an appended note from one
+  // the box merely left on screen.
+  mocks.addCaseNote.mockImplementation((_id: number, text: string) =>
+    Promise.resolve(note({ id: 900, text, created_at: '2026-12-03T16:20:00' })));
   // No `:id` unless a test asks for one: every list test below renders the
   // page exactly as `/moderation` mounts it.
   mocks.params.mockReturnValue({});
@@ -1108,5 +1146,322 @@ describe('the case conversations', () => {
 
     expect(mocks.sendCaseMessage).toHaveBeenCalledTimes(1);
     expect(caseView().getByText('Noted, thank you.')).toBeInTheDocument();
+  });
+});
+
+/**
+ * The internal notes: what admins write to each other about a case.
+ *
+ * Never to a traveller, which is the whole reason the panel labels the box --
+ * the message composer that DOES reach a traveller is on the same screen,
+ * and the difference between the two is one wrong click.
+ */
+describe("the case's internal notes", () => {
+  const NOTED = 'Reporter has nine filed and two upheld; weighing it that way.';
+  const noteBox = () => screen.getByLabelText('Internal note');
+  const addButton = () => caseView().getByRole('button', { name: /Add note/ });
+
+  it('shows each note, who wrote it and when, and says they stay internal', async () => {
+    mocks.caseDetail.mockResolvedValue(detail({
+      notes: [
+        note({ id: 1, text: NOTED }),
+        // A stamp of its own, so the author line looked up below is one note's.
+        note({ id: 2, text: 'Owner replied.', created_at: '2026-12-02T15:00:00' }),
+      ],
+    }));
+    renderCase();
+    await openCase();
+
+    const view = caseView();
+    expect(view.getByText(NOTED)).toBeInTheDocument();
+    expect(view.getByText('Owner replied.')).toBeInTheDocument();
+    // The author and the time are on the same line; the exact stamp is the
+    // title, because "2d ago" moves with the clock the suite runs under.
+    expect(view.getByTitle('2026-12-02T11:00:00').textContent)
+      .toMatch(/dana@goyo\.com/);
+    // An admin has to be able to tell this box from the one that reaches a
+    // traveller without reading the code.
+    expect(view.getByText(/never shown to a traveller/i)).toBeInTheDocument();
+  });
+
+  it('says so rather than showing an empty list when there are no notes', async () => {
+    renderCase();
+    await openCase();
+
+    expect(caseView().getByText(/no notes on this case yet/i)).toBeInTheDocument();
+  });
+
+  /** The server requires case.message for a note, so a Read-only admin's box
+   *  could only ever be answered with a 403. */
+  it('offers no note box to an admin who may not write, but shows the notes', async () => {
+    mocks.caseDetail.mockResolvedValue(detail({ notes: [note({ id: 1, text: NOTED })] }));
+    renderCase(String(OPEN_ID), ['case.view']);
+    await openCase();
+
+    expect(caseView().getByText(NOTED)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Internal note')).not.toBeInTheDocument();
+    expect(caseView().queryByRole('button', { name: /Add note/ })).not.toBeInTheDocument();
+  });
+
+  /**
+   * `addCaseNote` is the one case mutation that does not answer with the
+   * whole case -- it sends `{note}` alone -- so the note it made is appended
+   * here. A page that re-fetched the case instead would throw away both
+   * composers' drafts and whichever transcript was open.
+   */
+  it('posts the note, appends what came back, and clears the box', async () => {
+    const press = userEvent.setup();
+    mocks.caseDetail.mockResolvedValue(detail({ notes: [note({ id: 1, text: NOTED })] }));
+    renderCase();
+    await openCase();
+
+    await press.type(noteBox(), 'Holding the photo while they answer.');
+    await press.click(addButton());
+
+    await waitFor(() => expect(mocks.addCaseNote)
+      .toHaveBeenCalledWith(OPEN_ID, 'Holding the photo while they answer.'));
+    expect(await caseView().findByText('Holding the photo while they answer.'))
+      .toBeInTheDocument();
+    // The one that was already there is still there: appended, not replaced.
+    expect(caseView().getByText(NOTED)).toBeInTheDocument();
+    expect(noteBox()).toHaveValue('');
+    // And the case was never asked for again.
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(1);
+  });
+
+  /** The route answers an empty note with 400 "Note is empty", and it trims
+   *  before it decides, so whitespace is not a note. */
+  it('cannot add a note of nothing but whitespace', async () => {
+    const press = userEvent.setup();
+    renderCase();
+    await openCase();
+
+    expect(addButton()).toBeDisabled();
+
+    await press.type(noteBox(), '   ');
+    expect(addButton()).toBeDisabled();
+
+    await press.type(noteBox(), 'Words.');
+    expect(addButton()).toBeEnabled();
+    expect(mocks.addCaseNote).not.toHaveBeenCalled();
+  });
+
+  /** CASE_NOTE_MAX is 2000 and a longer note is a 400 after it has been
+   *  written, so the box stops taking characters instead. */
+  it('mirrors the length the server will take', async () => {
+    renderCase();
+    await openCase();
+
+    expect(noteBox()).toHaveAttribute('maxlength', '2000');
+  });
+
+  it('keeps the words in the box when the note cannot be saved', async () => {
+    const press = userEvent.setup();
+    mocks.addCaseNote.mockRejectedValue(Object.assign(
+      new Error('Request failed with status code 500'),
+      { isAxiosError: true, response: { status: 500, data: { detail: 'Note not saved' } } }));
+    const { toasts } = renderCase();
+    await openCase();
+
+    await press.type(noteBox(), 'Worth keeping.');
+    await press.click(addButton());
+
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith('Note not saved'));
+    expect(noteBox()).toHaveValue('Worth keeping.');
+  });
+});
+
+/**
+ * The timeline: how a case got to where it is.
+ *
+ * `CaseEventRow.event` is a plain string on purpose -- the server can add a
+ * kind, and a case older than this panel may already hold one -- so these
+ * tests are driven from a list of every kind main.py writes today, and from
+ * one it does not, rather than from whatever the renderer happens to know.
+ */
+describe("the case's timeline", () => {
+  /**
+   * Every kind of line the server writes, gathered by grepping `_case_event(`
+   * and `CaseEvent(` in main.py, with the members each one actually fills.
+   *
+   * Four of these are not string literals anywhere in main.py:
+   * `_case_event(db, report, actor, f"photo_{data.action}", ...)` at
+   * main.py:14682 builds the name from the request, so a renderer assembled
+   * by grepping for strings misses `photo_keep`, `photo_hide`,
+   * `photo_restore` and `photo_remove` -- every decision an admin makes about
+   * the photo the case is about. Two more are easy to miss the other way:
+   * `duplicate_added` is written onto the OTHER case (main.py:14790) and
+   * `evidence_deleted` by the sweep (main.py:12683).
+   */
+  const EVERY_EVENT: CaseEventRow[] = [
+    event({ event: 'created', actor: 'reporter', to: 'New',
+            detail: JSON.stringify({ files: 2 }) }),
+    event({ event: 'status', from: 'New', to: 'Under Review' }),
+    event({ event: 'escalated', from: 'New', to: 'Action Required',
+            detail: 'priority Normal → Urgent' }),
+    event({ event: 'priority', from: 'Normal', to: 'Urgent' }),
+    event({ event: 'assigned', from: 'raj@goyo.com', to: 'dana@goyo.com' }),
+    event({ event: 'message', to: 'reporter', detail: 'goyo_support' }),
+    event({ event: 'note_added' }),
+    event({ event: 'account_action', to: 'suspended', detail: '7 days',
+            note: 'Third report upheld.' }),
+    event({ event: 'duplicate', to: 'GY-ABC12' }),
+    event({ event: 'duplicate_added', to: 'GY-ABC99' }),
+    event({ event: 'evidence_viewed', to: 'ev-7' }),
+    event({ event: 'evidence_deleted', actor: 'system', detail: '3 files' }),
+    event({ event: 'photo_held', actor: 'system', detail: '5 reports' }),
+    event({ event: 'appeal_filed', actor: 'owner', to: 'photos_restricted' }),
+    event({ event: 'photo_keep', from: 'pending', to: 'approved' }),
+    event({ event: 'photo_hide', from: 'approved', to: 'hidden' }),
+    event({ event: 'photo_restore', from: 'hidden', to: 'approved' }),
+    event({ event: 'photo_remove', from: 'approved', to: 'removed' }),
+  ];
+
+  const panel = () => screen.getByRole('region', { name: 'Open case' });
+  /** One whole line: the actor, what they did, and when. */
+  const line = (kind: string) => panel().querySelector<HTMLElement>(`[data-event="${kind}"]`);
+  /**
+   * Just the sentence, without the actor or the time.
+   *
+   * Those two are printed whatever happens, so a check on the whole line
+   * would pass on a line whose sentence came out empty -- which is exactly
+   * the blank row an unhandled kind produces.
+   */
+  const said = (kind: string) =>
+    panel().querySelector<HTMLElement>(`[data-event="${kind}"] [data-said]`);
+
+  it('says so rather than showing an empty list when nothing has happened', async () => {
+    renderCase();
+    await openCase();
+
+    expect(caseView().getByText(/nothing has happened on this case yet/i))
+      .toBeInTheDocument();
+  });
+
+  /**
+   * The guard that matters: a kind the server adds without a renderer here
+   * has to fail this test rather than reach an admin as a blank row.
+   */
+  it('renders a readable sentence for every kind of line the server writes', async () => {
+    mocks.caseDetail.mockResolvedValue(detail({ events: EVERY_EVENT }));
+    renderCase();
+    await openCase();
+
+    for (const e of EVERY_EVENT) {
+      const sentence = said(e.event);
+      expect(sentence, `${e.event} rendered no sentence at all`).not.toBeNull();
+      // Two words at least. An actor and a timestamp either side of nothing
+      // is the row this test exists to catch.
+      expect(sentence?.textContent?.trim(), `${e.event} rendered a blank sentence`)
+        .toMatch(/[A-Za-z]{2,}\s+\S+/);
+    }
+    expect(panel().querySelectorAll('[data-event]')).toHaveLength(EVERY_EVENT.length);
+  });
+
+  /**
+   * `created` is the one line whose `detail` is not prose: main.py:13750
+   * writes `pyjson.dumps({"files": N})`. Printed as it arrives it puts
+   * `{"files": 2}` on the first line of every case that came with evidence.
+   */
+  it('says how many files a report arrived with, and never the raw JSON', async () => {
+    mocks.caseDetail.mockResolvedValue(detail({
+      events: [event({ event: 'created', actor: 'reporter', to: 'New',
+                       detail: JSON.stringify({ files: 2 }) })],
+    }));
+    renderCase();
+    await openCase();
+
+    expect(said('created')?.textContent).toMatch(/2 files/);
+    const printed = printedText();
+    expect(printed).not.toContain('{"files"');
+    expect(printed).not.toContain('{');
+  });
+
+  /** A `detail` the parse cannot make sense of must not take the case view
+   *  down with it, and must not be printed at an admin either. */
+  it('still renders a created line whose detail it cannot parse', async () => {
+    mocks.caseDetail.mockResolvedValue(detail({
+      events: [
+        event({ event: 'created', actor: 'reporter', to: 'New', detail: '{files: 2' }),
+      ],
+    }));
+    renderCase();
+    await openCase();
+
+    expect(said('created')?.textContent?.trim()).toMatch(/[A-Za-z]{2,}\s+\S+/);
+    expect(printedText()).not.toContain('{files');
+  });
+
+  /**
+   * `actor` is not always an admin. The server writes "reporter" and "owner"
+   * for the travellers' own actions and "system" for the ones nobody took, so
+   * calling any of the three an admin would put a colleague's name on
+   * something no colleague did.
+   */
+  it('names the reporter, the owner and the system as what they are', async () => {
+    mocks.caseDetail.mockResolvedValue(detail({
+      events: [
+        event({ event: 'created', actor: 'reporter', to: 'New' }),
+        event({ event: 'photo_held', actor: 'system', detail: '5 reports' }),
+        event({ event: 'appeal_filed', actor: 'owner', to: 'warning' }),
+      ],
+    }));
+    renderCase();
+    await openCase();
+
+    expect(line('created')?.textContent).toMatch(/reporter/i);
+    expect(line('created')?.textContent).not.toMatch(/admin/i);
+    expect(line('appeal_filed')?.textContent).toMatch(/owner/i);
+    expect(line('appeal_filed')?.textContent).not.toMatch(/admin/i);
+    // The server's word for "nobody did this" is not a word an admin reads.
+    expect(line('photo_held')?.textContent).toMatch(/GoYo/);
+    expect(line('photo_held')?.textContent).not.toMatch(/admin/i);
+    expect(line('photo_held')?.textContent).not.toMatch(/\bsystem\b/);
+  });
+
+  /** The server is free to add a kind, and a case from before this panel may
+   *  already hold one. It has to read as a change nobody has worded yet. */
+  it('names an event kind it has never seen rather than leaving a blank row', async () => {
+    mocks.caseDetail.mockResolvedValue(detail({
+      events: [event({ event: 'sentiment_scored', to: 'calm' })],
+    }));
+    renderCase();
+    await openCase();
+
+    const sentence = said('sentiment_scored');
+    expect(sentence?.textContent).toContain('sentiment_scored');
+    // And what little it knows, rather than the name alone.
+    expect(sentence?.textContent).toContain('calm');
+  });
+
+  /**
+   * The audit line the whole no-eager-fetch rule exists to keep meaningful:
+   * who looked at which of a traveller's files, and when.
+   */
+  it('says who looked at which evidence file, and when', async () => {
+    const AT = '2026-12-02T14:30:00';
+    mocks.caseDetail.mockResolvedValue(detail({
+      events: [event({ event: 'evidence_viewed', actor: 'raj@goyo.com', to: 'ev-7', at: AT })],
+    }));
+    renderCase();
+    await openCase();
+
+    const viewed = line('evidence_viewed')!;
+    expect(viewed.textContent).toContain('raj@goyo.com');
+    expect(viewed.textContent).toContain('ev-7');
+    expect(within(viewed).getByTitle(AT)).toBeInTheDocument();
+  });
+
+  /** The internal note an admin recorded against a change is on the line
+   *  that change wrote, and is as internal as the notes above. */
+  it('shows the note an admin recorded against a change', async () => {
+    mocks.caseDetail.mockResolvedValue(detail({
+      events: [event({ event: 'status', from: 'New', to: 'Resolved',
+                       note: 'Photo was fine after all.' })],
+    }));
+    renderCase();
+    await openCase();
+
+    expect(line('status')?.textContent).toContain('Photo was fine after all.');
   });
 });

@@ -4,9 +4,9 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ClipboardList, ImageOff, Paperclip, Search, Send, X } from 'lucide-react';
 import { api, CASE_SOLVED, CASE_PAGE_SIZE, CASE_STATUSES, errorMessage, imageUrl } from '../api';
 import type {
-  CaseBrief, CaseConversation, CaseDetail, CaseFileMeta, CaseListResponse, CaseMessage,
-  CaseMessageBody, CaseParty, CasePriority, CaseQuery, CaseRow, CaseStatus, FeedbackAssignee,
-  ReportCategory, SupportIdentity,
+  CaseBrief, CaseConversation, CaseDetail, CaseEventRow, CaseFileMeta, CaseListResponse,
+  CaseMessage, CaseMessageBody, CaseNote, CaseParty, CasePriority, CaseQuery, CaseRow,
+  CaseStatus, FeedbackAssignee, ReportCategory, SupportIdentity,
 } from '../api';
 import { AuthedImage } from '../components/AuthedImage';
 import { Lightbox } from '../components/Lightbox';
@@ -26,9 +26,9 @@ import { clampPage } from '../lib/pager';
  *
  * The case view here is the overview an admin reads -- the reported photo,
  * the spot, the two travellers' records and the evidence that came with the
- * report -- and the two conversations beneath it, one per party. The notes
- * and timeline, and every control that changes a case, land in later
- * changes.
+ * report -- the two conversations beneath it, one per party, and under those
+ * the internal notes and the timeline. Every control that CHANGES a case
+ * lands in a later change.
  *
  * The filters mirror `admin_cases` in main.py exactly, because every one of
  * them is validated server-side and a value the route does not know is a 400,
@@ -154,6 +154,15 @@ const SOLVED: readonly CaseStatus[] = CASE_SOLVED;
  * and "that one was wasted".
  */
 const FILES_PER_MESSAGE = 3;
+
+/**
+ * `CASE_NOTE_MAX`, mirrored from the server.
+ *
+ * `_case_note_text` refuses a longer note with a 400 -- after the admin has
+ * written the whole thing. The box stopping at the cap is the difference
+ * between "that is as long as a note goes" and a paragraph lost to a toast.
+ */
+const NOTE_MAX = 2000;
 
 /** Both conversations, in the order an admin reads them. */
 const PARTIES: readonly CaseParty[] = ['reporter', 'owner'];
@@ -599,7 +608,8 @@ function CaseView({ detail, identities, onOpen }: {
 }) {
   const [viewing, setViewing] = useState<Viewing | null>(null);
   const {
-    case: record, photo, place, reporter, owner, evidence, conversations, duplicates, related,
+    case: record, photo, place, reporter, owner, evidence, conversations, events, notes,
+    duplicates, related,
   } = detail;
 
   // A public URL, so a plain <img> is the right thing -- and `imageUrl` is
@@ -786,6 +796,10 @@ function CaseView({ detail, identities, onOpen }: {
              lifecycle right. */
           onView={item => setViewing({ kind: 'evidence', file: item })}
         />
+
+        <Notes caseId={record.id} notes={notes} />
+
+        <Timeline events={events} />
 
         {duplicates.length > 0 && (
           <Briefs title="Closed as duplicates of this" items={duplicates} onOpen={onOpen} />
@@ -1212,6 +1226,332 @@ function Briefs({ title, items, onOpen }: {
           <span style={QUIET}> · {brief.status} · {timeAgo(brief.created_at)}</span>
         </div>
       ))}
+    </div>
+  );
+}
+
+/**
+ * What admins have written to each other about this case.
+ *
+ * Internal, always, and said so on screen: the message composer that DOES
+ * reach a traveller is a few lines up the same panel, and the difference
+ * between the two boxes is one wrong click and a traveller reading an admin's
+ * working notes about them.
+ */
+function Notes({ caseId, notes }: { caseId: number; notes: CaseNote[] }) {
+  const toast = useToast();
+  const { can } = usePerms();
+  /** What this page has added, kept beside what came with the case. */
+  const [added, setAdded] = useState<CaseNote[]>([]);
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const all = [...notes, ...added];
+  // Mirrors the route's own "Note is empty", which trims before it decides.
+  const words = text.trim();
+
+  const add = () => {
+    setSaving(true);
+    api.addCaseNote(caseId, words)
+      .then(made => {
+        setSaving(false);
+        // Appended, not re-fetched. This is the one case mutation that does
+        // not answer with the whole case -- it sends `{note}` alone -- and
+        // asking for the case again to learn what we have just been handed
+        // would throw away both composers' drafts and whichever party's
+        // transcript was open.
+        setAdded(was => [...was, made]);
+        setText('');
+      })
+      .catch(err => {
+        setSaving(false);
+        // The words stay in the box: they are the only copy of them.
+        toast.error(errorMessage(err, 'Could not add that note'));
+      });
+  };
+
+  return (
+    <div style={{ marginTop: 18 }}>
+      <div className="metric-label">Internal notes</div>
+      <p style={{ ...QUIET, margin: '4px 0 0' }}>
+        For admins only — never shown to a traveller. The composer above is the
+        one that writes to them.
+      </p>
+
+      {all.length === 0 ? (
+        <p style={{ ...QUIET, marginTop: 8 }}>No notes on this case yet.</p>
+      ) : (
+        <div className="panel-scroll-sm" style={{ marginTop: 8 }}>
+          {all.map(item => (
+            <div key={item.id} style={{ marginBottom: 10 }}>
+              <div style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{item.text}</div>
+              {/* An ADMIN's address, as the assignee's is. A note carries no
+                  other name of its author. */}
+              <span style={QUIET} title={item.created_at}>
+                {item.author_email} · {timeAgo(item.created_at)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* The server wants case.message for a note, the same permission as a
+          message to a traveller, so a Read-only admin's box could only ever be
+          answered with a 403. Nothing is said in its place: the composer above
+          has already told them their role is read-only, and saying it twice on
+          one screen is noise. */}
+      {can('case.message') && (
+        <div style={{
+          marginTop: 10, display: 'flex', flexDirection: 'column',
+          gap: 8, alignItems: 'flex-start',
+        }}>
+          <textarea
+            className="input"
+            rows={2}
+            maxLength={NOTE_MAX}
+            aria-label="Internal note"
+            placeholder="A note for the other admins…"
+            value={text}
+            onChange={e => setText(e.target.value)}
+          />
+          <button type="button" className="btn btn-ghost"
+                  disabled={saving || words.length === 0} onClick={add}>
+            {saving ? 'Adding…' : 'Add note'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Who did it, in the panel's own words.
+ *
+ * `actor` is not always an admin. The server writes "reporter" and "owner"
+ * for the travellers' own actions -- a report filed, an appeal -- and
+ * "system" for the ones nobody took: a photo held by its report count, the
+ * evidence swept a week after the case was solved. Describing any of those
+ * three as an admin would put a colleague's name on something no colleague
+ * did. Anything else IS an admin's address, which is one of ours and the only
+ * kind of address this panel prints.
+ */
+const ACTOR_WORD: Record<string, string> = {
+  reporter: 'The reporter',
+  owner: "The photo's owner",
+  system: 'GoYo itself',
+};
+
+/**
+ * The four photo decisions, keyed by the ACTION rather than the event name.
+ *
+ * None of those four names exists as a string anywhere on the server:
+ * `_case_event(db, report, actor, f"photo_{data.action}", ...)` (main.py:14682)
+ * builds each one from the request, so a lookup table assembled by grepping
+ * main.py for literals finds none of them -- and they are every decision an
+ * admin makes about the photo the case is about. `CASE_PHOTO_ACTIONS` beside
+ * that line is the list these keys mirror.
+ */
+const PHOTO_DECISION: Record<string, string> = {
+  keep: 'kept the reported photo as it is',
+  hide: 'hid the reported photo',
+  restore: 'restored the reported photo',
+  remove: 'removed the reported photo for good',
+};
+
+/**
+ * A `detail` fit to print, or nothing.
+ *
+ * `detail` is prose on nearly every line -- "7 days", "5 reports",
+ * "priority Normal → Urgent" -- but `created` carries
+ * `pyjson.dumps({"files": N})` (main.py:13750), and nothing stops a kind
+ * added later from carrying a structure of its own. A value that is plainly
+ * one is held back rather than shown to an admin as raw JSON; `createdFiles`
+ * below is how the one we know about is read instead.
+ */
+const prose = (detail: string | null) =>
+  !detail || detail.startsWith('{') || detail.startsWith('[') ? null : detail;
+
+/** The same, as the parenthesis three of the lines below end with. */
+const aside = (detail: string | null) => {
+  const said = prose(detail);
+  return said ? ` (${said})` : '';
+};
+
+/**
+ * How many files came with the report, out of `created`'s JSON `detail`.
+ *
+ * Parsed defensively on purpose: the member is absent when the reporter
+ * attached nothing, the string may not be JSON at all on an older line, and a
+ * throw in here would take the whole case view down with it. Anything that is
+ * not a plain positive count reads as "no files were mentioned" -- a NaN or
+ * an Infinity would otherwise sail through a `> 0` test and be printed.
+ */
+const createdFiles = (detail: string | null): number | null => {
+  if (!detail) return null;
+  try {
+    const parsed: unknown = JSON.parse(detail);
+    if (parsed !== null && typeof parsed === 'object' && 'files' in parsed) {
+      const files = (parsed as { files: unknown }).files;
+      if (typeof files === 'number' && Number.isInteger(files) && files > 0) return files;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+/** The party a `message` line was addressed to, named as the tabs name it. */
+const partyWord = (party: string | null) =>
+  party === 'reporter' || party === 'owner' ? PARTY_WORD[party] : (party ?? 'traveller');
+
+/** Whatever a line we have no sentence for still knows about itself. */
+const knownOf = (e: CaseEventRow) => {
+  const bits: string[] = [];
+  if (e.from && e.to) bits.push(`${e.from} → ${e.to}`);
+  else if (e.to) bits.push(e.to);
+  else if (e.from) bits.push(`was ${e.from}`);
+  const extra = prose(e.detail);
+  if (extra) bits.push(extra);
+  return bits.join(' · ');
+};
+
+/**
+ * One line of the timeline, as the sentence that follows the actor's name.
+ *
+ * Every kind main.py writes today is worded here, and anything else falls
+ * through to the last line of the function -- which is the point of the
+ * default, not an oversight. `event` is a plain string in the response
+ * because the server is free to add a kind, and a case older than this panel
+ * may already hold one; an unrecognised name has to read as a change nobody
+ * has worded yet, naming itself and whatever it came with, rather than as an
+ * empty row in the record of how a case was decided.
+ *
+ * `from`, `to`, `note` and `detail` mean something different on nearly every
+ * kind -- `status` is from→to, `assigned` puts the PREVIOUS assignee in
+ * `from`, `duplicate` puts the other case's label in `to`, `message` puts the
+ * sender name in `detail`, `evidence_viewed` puts a file reference in `to` --
+ * so there is no generic sentence to factor these into. Read main.py's
+ * `_case_event(` calls before changing any of them.
+ */
+const eventLine = (e: CaseEventRow): string => {
+  switch (e.event) {
+    case 'created': {
+      const files = createdFiles(e.detail);
+      return files === null
+        ? 'reported this photo'
+        : `reported this photo, with ${files} ${files === 1 ? 'file' : 'files'}`;
+    }
+    case 'status':
+      return e.from
+        ? `moved the case from ${e.from} to ${e.to ?? '—'}`
+        : `set the status to ${e.to ?? '—'}`;
+    case 'escalated':
+      // `detail` here is already a sentence fragment: "priority Normal → Urgent".
+      return `escalated the case to ${e.to ?? 'Action Required'}${aside(e.detail)}`;
+    case 'priority':
+      return `changed the priority from ${e.from ?? '—'} to ${e.to ?? '—'}`;
+    case 'assigned':
+      // Either end can be empty: nobody had it, or nobody has it now.
+      if (!e.to) return `took the case off ${e.from ?? 'its assignee'}`;
+      return e.from
+        ? `moved the case from ${e.from} to ${e.to}`
+        : `assigned the case to ${e.to}`;
+    case 'message': {
+      // `to` is the party, and `detail` the sender name it went out under.
+      const sender = prose(e.detail);
+      return `wrote to the ${partyWord(e.to)}${sender ? ` as ${sender}` : ''}`;
+    }
+    case 'note_added':
+      // The words are in `notes` above, against the case rather than the line.
+      return 'added an internal note';
+    case 'account_action':
+      return `acted on the photo owner's account: ${e.to ?? 'a restriction'}`
+        + aside(e.detail);
+    case 'duplicate':
+      return `closed this case as a duplicate of ${e.to ?? 'another case'}`;
+    case 'duplicate_added':
+      // The mirror of the line above, written onto the OTHER case.
+      return `closed ${e.to ?? 'another case'} as a duplicate of this one`;
+    case 'evidence_viewed':
+      // The audit line the whole no-eager-fetch rule exists to keep
+      // meaningful: who looked at which of a traveller's files, and when.
+      return `looked at evidence file ${e.to ?? '(none named)'}`;
+    case 'evidence_deleted':
+      return "deleted this case's evidence a week after it was solved"
+        + aside(e.detail);
+    case 'photo_held': {
+      // NOT one of the four decisions below, and matched here before the
+      // `photo_` prefix can claim it: this is the report count passing
+      // VISIT_PHOTO_REPORTS_TO_HIDE with no admin involved. "held" is not a
+      // member of CASE_PHOTO_ACTIONS, so the two families cannot collide --
+      // but only as long as this case stays above that fallthrough.
+      const why = prose(e.detail);
+      return `held the reported photo${why ? ` after ${why}` : ''}`;
+    }
+    case 'appeal_filed':
+      return `appealed the ${e.to ?? 'action'} on their account`;
+    default:
+      break;
+  }
+  // The dynamic family: four names built from the action, plus whatever a
+  // fifth action the server grows would be called.
+  if (e.event.startsWith('photo_')) {
+    const action = e.event.slice('photo_'.length);
+    return (PHOTO_DECISION[action] ?? `took the "${action}" decision on the reported photo`)
+      + (e.from && e.to ? ` (${e.from} → ${e.to})` : '');
+  }
+  const known = knownOf(e);
+  return `recorded "${e.event}"${known ? ` — ${known}` : ''}`;
+};
+
+/**
+ * How this case got to where it is, oldest first, as the server sends it.
+ *
+ * `CaseEventRow` carries no id -- the server sends none deliberately, because
+ * a line is never addressed, only read in order -- so these are keyed by
+ * position. That is safe for this one list and would not be for a table: it
+ * only ever grows at the end, nothing reorders it, and no line holds state of
+ * its own that could follow the wrong row.
+ */
+function Timeline({ events }: { events: CaseEventRow[] }) {
+  return (
+    <div style={{ marginTop: 18 }}>
+      <div className="metric-label">How this case got here</div>
+      {events.length === 0 ? (
+        /* A case that has had nothing done to it, not a timeline that failed
+           to load: the difference decides whether an admin goes looking. */
+        <p style={{ ...QUIET, marginTop: 4 }}>Nothing has happened on this case yet.</p>
+      ) : (
+        <ol className="panel-scroll-sm"
+            style={{ listStyle: 'none', margin: '8px 0 0', padding: 0,
+                     display: 'grid', gap: 8 }}>
+          {events.map((e, at) => (
+            <li key={`${e.at}-${e.event}-${at}`} data-event={e.event}
+                style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 10px',
+                         justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 13 }}>
+                {/* The actor and the sentence are separate elements so that a
+                    kind nobody worded shows as a line with nothing said in
+                    it, which the tests can see. A sentence welded to the name
+                    would hide an empty one behind an address. */}
+                <strong style={{ fontWeight: 600 }}>{ACTOR_WORD[e.actor] ?? e.actor}</strong>{' '}
+                <span data-said="">{eventLine(e)}</span>
+              </span>
+              <span style={{ ...QUIET, whiteSpace: 'nowrap' }} title={e.at}>
+                {timeAgo(e.at)}
+              </span>
+              {e.note && (
+                /* The internal note an admin recorded against this change,
+                   which the route keeps on the line rather than in `notes`.
+                   As internal as those: never shown to a traveller. */
+                <div style={{ ...QUIET, flexBasis: '100%', whiteSpace: 'pre-wrap' }}>
+                  “{e.note}”
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
 }
