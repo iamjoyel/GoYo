@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
+} from 'react';
 import type { ChangeEvent, CSSProperties, ReactNode } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ClipboardList, ImageOff, Paperclip, Search, Send, X } from 'lucide-react';
 import {
   api, CASE_ACCOUNT_KINDS, CASE_SOLVED, CASE_PAGE_SIZE, CASE_PRIORITIES, CASE_STATUSES,
@@ -21,6 +23,7 @@ import { Pagination } from '../components/Pagination';
 import { usePerms } from '../components/perms-context';
 import { useToast } from '../components/toast-context';
 import { clampPage } from '../lib/pager';
+import { pollWhileVisible } from '../lib/poll';
 
 /**
  * The Moderation Centre: the reports travellers send about each other's spot
@@ -43,19 +46,44 @@ import { clampPage } from '../lib/pager';
  * The filters mirror `admin_cases` in main.py exactly, because every one of
  * them is validated server-side and a value the route does not know is a 400,
  * not an empty list. Three of them contradict each other and are handled
- * below.
+ * below. Two of them -- the status and the priority -- live in the address
+ * rather than in this page's state, because the notification bell links
+ * straight to `?status=New` and `?priority=Urgent`.
+ *
+ * Both halves refresh themselves. The thing to keep in mind when touching
+ * anything below is that this panel holds more unsent work than any other in
+ * the dashboard -- two message drafts, four note boxes, the words a traveller
+ * will be sent, a duration, a case reference -- and a refresh that cost an
+ * admin any of it would be worse than being ten seconds stale. See the two
+ * polling effects, `CaseHold`, and `loadDetail`'s `refresh`.
  */
 
 /** A value that can be typed in but is not yet a date the server will take. */
 const WHOLE_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+/**
+ * How long the open case and the queue go between refreshes.
+ *
+ * Two admins work this panel at once, so a case moves while somebody is
+ * reading it: a colleague takes it, answers the reporter, or decides the
+ * photo. The open case is the one being acted on and the one worth asking
+ * about often; the queue is a list, and thirty seconds is the figure the
+ * Support inbox settled on for the same question.
+ */
+const CASE_REFRESH_MS = 10_000;
+const LIST_REFRESH_MS = 30_000;
+
 /** `'all'` is this page's own word for "send no status at all". */
 type StatusFilter = CaseStatus | 'open' | 'all';
 
+/**
+ * Every filter except the two the address carries.
+ *
+ * The status and the priority are deliberately absent: they are read from the
+ * query string in render (see `statusAsked`), so there is no second copy of
+ * them here to disagree with the link an admin arrived on.
+ */
 interface Filters {
-  status: StatusFilter;
-  /** The High-priority quick filter; the server takes one priority at a time. */
-  high: boolean;
   unassigned: boolean;
   mine: boolean;
   assignee: string;
@@ -67,9 +95,41 @@ interface Filters {
 }
 
 const EMPTY: Filters = {
-  status: 'all', high: false, unassigned: false, mine: false, assignee: '',
+  unassigned: false, mine: false, assignee: '',
   category: '', dateFrom: '', dateTo: '', q: '',
 };
+
+/**
+ * The status and the priority as the address gives them, or no filter at all.
+ *
+ * These two are in the query string because the notification bell links to
+ * `/moderation?status=New` and `/moderation?priority=Urgent`: a link that
+ * landed on an unfiltered queue would be a control that looked like it had
+ * filtered and had not.
+ *
+ * A value the route does not know is a 400 and not an empty list, so anything
+ * else is ignored here rather than sent -- silently, because a hand-typed
+ * address is not a thing to interrupt an admin about. `find` rather than a
+ * cast, so an unknown string cannot be typed into a union it is not in, which
+ * is exactly how a `?status=Pending` would otherwise reach the route.
+ */
+const statusAsked = (asked: string | null): StatusFilter =>
+  asked === 'open' ? 'open' : (CASE_STATUSES.find(s => s === asked) ?? 'all');
+
+const priorityAsked = (asked: string | null): CasePriority | '' =>
+  CASE_PRIORITIES.find(p => p === asked) ?? '';
+
+/**
+ * How a change in flight holds the open case's refresh.
+ *
+ * A context rather than a prop threaded down through `CaseView`: five
+ * controls in this file write to the case, they sit two and three components
+ * deep, and `usePerms` and `useToast` already reach them this way. The
+ * default hands the promise straight back, so a control rendered without this
+ * page around it still works.
+ */
+type Hold = <T>(work: Promise<T>) => Promise<T>;
+const CaseHold = createContext<Hold>(work => work);
 
 const timeAgo = (iso: string | null | undefined) => {
   if (!iso) return '—';
@@ -255,6 +315,15 @@ export function Moderation() {
   const toast = useToast();
   const navigate = useNavigate();
   const { id: routeId } = useParams();
+  const [params, setParams] = useSearchParams();
+  // Read in render rather than copied into state. The address is the only
+  // copy of these two, so there is nothing to keep in step with it -- and
+  // state seeded from the URL would need an effect to re-seed it when the
+  // bell linked here again, which is a setState in an effect body and a
+  // filter that outlives the link that set it.
+  const status = statusAsked(params.get('status'));
+  const priority = priorityAsked(params.get('priority'));
+  /** Every other filter, which the address does not carry. */
   const [filters, setFilters] = useState<Filters>(EMPTY);
   const [page, setPage] = useState(1);
   /** What is in the search box, before the pause that turns it into a filter. */
@@ -271,6 +340,8 @@ export function Moderation() {
   const [loading, setLoading] = useState(false);
   /** Only the newest request may write: see `load`. */
   const requestSeq = useRef(0);
+  /** How many changes to the open case are in flight; see `CaseHold`. */
+  const changing = useRef(0);
   const [opened, setOpened] = useState<Opened | null>(null);
   /**
    * The detail column's own guard, deliberately not the list's.
@@ -295,8 +366,8 @@ export function Moderation() {
     // is absent from the URL instead of present and empty. The three
     // contradictory ones cannot all be set -- the handlers below see to that.
     const built: CaseQuery = { page };
-    if (filters.status !== 'all') built.status = filters.status;
-    if (filters.high) built.priority = 'High';
+    if (status !== 'all') built.status = status;
+    if (priority) built.priority = priority;
     if (filters.category) built.category = filters.category;
     if (filters.assignee) built.assignee = filters.assignee;
     if (filters.unassigned) built.unassigned = true;
@@ -309,7 +380,7 @@ export function Moderation() {
     if (WHOLE_DAY.test(filters.dateTo)) built.date_to = filters.dateTo;
     if (filters.q) built.q = filters.q;
     return built;
-  }, [filters, page]);
+  }, [filters, page, priority, status]);
 
   /**
    * One load, which only the newest request is allowed to finish.
@@ -320,7 +391,7 @@ export function Moderation() {
    * -- with the box showing the newer text, so nothing on screen says why.
    * The same applies to a filter click while a slower one is still out.
    */
-  const load = useCallback(() => {
+  const load = useCallback((refresh = false) => {
     const seq = ++requestSeq.current;
     return api.cases(query)
       .then(res => {
@@ -339,11 +410,21 @@ export function Moderation() {
         // Remembered, not only toasted: the toast fades, and an empty table
         // left behind would state a network failure as a fact about the queue.
         setError(errorMessage(err, 'Could not load the cases'));
-        toast.error(errorMessage(err, 'Could not load the cases'));
+        // A refresh says nothing: this list reloads itself every thirty
+        // seconds, so one toast per failure would be two a minute for the
+        // length of an outage -- the same call the Support inbox makes. The
+        // remembered error above is on screen for as long as it is true.
+        if (!refresh) toast.error(errorMessage(err, 'Could not load the cases'));
       });
   }, [query, toast]);
 
-  useEffect(() => { load(); }, [load]);
+  // Refreshed rather than loaded once: a queue an admin leaves open is a
+  // queue they expect to be looking at now. The first ask of each query is
+  // the loud one; see `load`.
+  useEffect(() => {
+    let asked = false;
+    return pollWhileVisible(() => { load(asked); asked = true; }, LIST_REFRESH_MS);
+  }, [load]);
 
   /**
    * One case, which only the newest request is allowed to finish.
@@ -355,7 +436,7 @@ export function Moderation() {
    * case outstanding, and only the counter can tell the stale answer from
    * the fresh one.
    */
-  const loadDetail = useCallback((which: number) => {
+  const loadDetail = useCallback((which: number, refresh = false) => {
     const seq = ++detailSeq.current;
     return api.caseDetail(which)
       .then(found => {
@@ -364,13 +445,55 @@ export function Moderation() {
       })
       .catch(err => {
         if (seq !== detailSeq.current) return;
+        // A REFRESH that failed changes nothing on screen. There is a case
+        // here already, and replacing it with a load error over one dropped
+        // request would state a network failure as a fact about the case --
+        // and it would unmount `CaseView`, which is where every unsent word
+        // on this panel lives.
+        if (refresh) return;
         // Remembered rather than only toasted, as the list's failure is: a
         // column left empty behind a faded toast says the case is empty.
         setOpened({ id: which, phase: 'failed', message: errorMessage(err, 'Could not load this case') });
       });
   }, []);
 
-  useEffect(() => { if (caseId !== null) loadDetail(caseId); }, [caseId, loadDetail]);
+  /**
+   * The open case, refreshed, and never over what the admin is doing.
+   *
+   * A tick that LANDS is safe by construction: `CaseView` is keyed by
+   * `case.id`, which a refresh of the same case cannot change, so React keeps
+   * the component and every draft inside it and only the data it renders is
+   * replaced. Nothing in there derives a draft from the case.
+   *
+   * Nothing is asked for while a change is in flight. That change answers
+   * with the whole case itself, and a refresh sent before it would answer
+   * with the case as it was -- `replaceCase` bumps `detailSeq` so such an
+   * answer is dropped either way, but a request that can only be stale is a
+   * request not worth making.
+   */
+  useEffect(() => {
+    if (caseId === null) return undefined;
+    let asked = false;
+    return pollWhileVisible(() => {
+      const refresh = asked;
+      asked = true;
+      if (refresh && changing.current > 0) return;
+      loadDetail(caseId, refresh);
+    }, CASE_REFRESH_MS);
+  }, [caseId, loadDetail]);
+
+  /**
+   * One change held, so the refresh above leaves it alone.
+   *
+   * `finally` rather than `then`: a refused change releases the refresh too,
+   * and the control's own `.then` still runs after this one -- a timer cannot
+   * fire between two microtasks, so the counter is back at nought before the
+   * next tick can read it.
+   */
+  const hold = useCallback(<T,>(work: Promise<T>): Promise<T> => {
+    changing.current += 1;
+    return work.finally(() => { changing.current -= 1; });
+  }, []);
 
   /**
    * The case as a change left it, which is the whole case.
@@ -422,6 +545,35 @@ export function Moderation() {
     return () => clearTimeout(timer);
   }, [typed]);
 
+  /**
+   * The two filters the address carries.
+   *
+   * A status or priority chosen on the page is written BACK to the address, so
+   * a filtered queue is a link an admin can send a colleague and the bell's
+   * own links are addresses this page makes itself. `replace` and not a push:
+   * four clicks down the status row would otherwise be four entries to walk
+   * back out through before Back left the page at all.
+   *
+   * The search box, the dates, the category, the assignee and the two
+   * assignment toggles stay out of it. An address rewritten on every keystroke
+   * is the version of this nobody wants, and none of those five is worth
+   * sending to anybody: a half-typed reference belongs to whoever typed it.
+   */
+  const narrow = (patch: { status?: StatusFilter; priority?: CasePriority | '' }) => {
+    const next = new URLSearchParams(params);
+    // Absent rather than empty: the query string says what is filtered, and
+    // `?status=all` is a filter the route has never heard of. Anything else
+    // already in there is left alone, including a value `statusAsked`
+    // ignored -- the address is what somebody typed, not ours to tidy.
+    if (patch.status === 'all') next.delete('status');
+    else if (patch.status !== undefined) next.set('status', patch.status);
+    if (patch.priority === '') next.delete('priority');
+    else if (patch.priority !== undefined) next.set('priority', patch.priority);
+    setLoading(true);
+    setPage(1);
+    setParams(next, { replace: true });
+  };
+
   /** Any filter change starts again at page 1; the old page may not exist. */
   const filterBy = (patch: Partial<Filters>) => {
     setLoading(true);
@@ -454,8 +606,15 @@ export function Moderation() {
     ? CASE_STATUSES.reduce((n, s) => (SOLVED.includes(s) ? n : n + counts[s]), 0)
     : 0;
 
-  // `which`, not `id`: `id` is the open case's address in this scope.
-  const open = (which: number) => navigate(`/moderation/${which}`);
+  // `which`, not `id`: `id` is the open case's address in this scope. The
+  // query string goes with it: the status and the priority live in the
+  // address now, so a case opened from a filtered queue that dropped it would
+  // leave the queue behind the case reloading unfiltered. A page the bell
+  // landed on from outside is not carried -- `load`'s own `clampPage` brings
+  // a page that no longer exists back to one that does.
+  const search = params.toString();
+  const open = (which: number) =>
+    navigate(`/moderation/${which}${search ? `?${search}` : ''}`);
 
   /** A result, and only for the case the address names. */
   const shown = opened?.id === caseId ? opened : null;
@@ -483,19 +642,19 @@ export function Moderation() {
         <div className="panel">
           <div className="panel-head" style={{ justifyContent: 'flex-start' }}>
             <div className="seg" role="group" aria-label="Filter by status">
-              <button className={filters.status === 'all' ? 'active' : ''}
-                      onClick={() => filterBy({ status: 'all' })}>
+              <button className={status === 'all' ? 'active' : ''}
+                      onClick={() => narrow({ status: 'all' })}>
                 All ({allCount})
               </button>
               {/* "Open" is the route's own pseudo-status: every case that is not
                   Resolved, Rejected or Closed, in one filter. */}
-              <button className={filters.status === 'open' ? 'active' : ''}
-                      onClick={() => filterBy({ status: 'open' })}>
+              <button className={status === 'open' ? 'active' : ''}
+                      onClick={() => narrow({ status: 'open' })}>
                 Open ({openCount})
               </button>
               {CASE_STATUSES.map(s => (
-                <button key={s} className={filters.status === s ? 'active' : ''}
-                        onClick={() => filterBy({ status: s })}>
+                <button key={s} className={status === s ? 'active' : ''}
+                        onClick={() => narrow({ status: s })}>
                   {s} ({counts?.[s] ?? 0})
                 </button>
               ))}
@@ -504,10 +663,21 @@ export function Moderation() {
 
           <div className="panel-head" style={{ justifyContent: 'flex-start' }}>
             <div className="seg" role="group" aria-label="Quick filters">
-              <button className={filters.high ? 'active' : ''} aria-pressed={filters.high}
-                      onClick={() => filterBy({ high: !filters.high })}>
+              <button className={priority === 'High' ? 'active' : ''}
+                      aria-pressed={priority === 'High'}
+                      onClick={() => narrow({ priority: priority === 'High' ? '' : 'High' })}>
                 High priority
               </button>
+              {priority !== '' && priority !== 'High' && (
+                /* The bell links to `?priority=Urgent`, and the other three
+                   priorities are ones the button above cannot say -- a filter
+                   in force with nothing on screen saying so. This appears
+                   only for them, and clears like its neighbour. */
+                <button className="active" aria-pressed
+                        onClick={() => narrow({ priority: '' })}>
+                  {priority} priority
+                </button>
+              )}
               <button className={filters.unassigned ? 'active' : ''} aria-pressed={filters.unassigned}
                       onClick={toggleUnassigned}>
                 Unassigned
@@ -543,7 +713,10 @@ export function Moderation() {
                    value={filters.dateTo} onChange={e => filterBy({ dateTo: e.target.value })} />
           </div>
 
-          {error ? <LoadError message={error} onRetry={load} />
+          {/* Wrapped, not passed: `onRetry` is a click handler, and the event
+              it would hand `load` reads as the `refresh` flag -- which would
+              make the one ask an admin made by hand the quiet one. */}
+          {error ? <LoadError message={error} onRetry={() => load()} />
             : !list ? <div className="spinner" />
             : list.cases.length === 0 ? (
               <div className="empty-state">
@@ -590,9 +763,11 @@ export function Moderation() {
                  message is addressed to the people in one particular case.
                  Carrying it into another is one Send away from telling the
                  wrong travellers something about themselves. */
-              <CaseView key={shown.detail.case.id} detail={shown.detail}
-                        identities={identities} assignees={assignees}
-                        onChanged={replaceCase} onOpen={open} />
+              <CaseHold.Provider value={hold}>
+                <CaseView key={shown.detail.case.id} detail={shown.detail}
+                          identities={identities} assignees={assignees}
+                          onChanged={replaceCase} onOpen={open} />
+              </CaseHold.Provider>
             )}
           </section>
         )}
@@ -1003,6 +1178,7 @@ function PhotoDecision({ caseId, photo, onChanged }: {
 }) {
   const toast = useToast();
   const { can } = usePerms();
+  const hold = useContext(CaseHold);
   /** Which decision is in flight, so only the button that was pressed says
    *  it is working while all of them are held. */
   const [deciding, setDeciding] = useState<CasePhotoAction | null>(null);
@@ -1063,7 +1239,8 @@ function PhotoDecision({ caseId, photo, onChanged }: {
     if (words) body.note = words;
     if (said) body.owner_message = said;
     setDeciding(action);
-    api.casePhotoAction(caseId, body)
+    // Held: the answer is the whole case, and a refresh must not race it.
+    hold(api.casePhotoAction(caseId, body))
       .then(fresh => {
         setDeciding(null);
         setNote('');
@@ -1227,6 +1404,7 @@ function AccountActions({ caseId, owner, onChanged }: {
 }) {
   const toast = useToast();
   const { can } = usePerms();
+  const hold = useContext(CaseHold);
   /** Which action is in flight, so only the button that was pressed says it
    *  is working while all of them are held. */
   const [acting, setActing] = useState<CaseAccountKind | null>(null);
@@ -1307,7 +1485,8 @@ function AccountActions({ caseId, owner, onChanged }: {
     if (words) body.note = words;
     if (duration !== null && kind !== 'warning') body.days = duration;
     setActing(kind);
-    api.caseAccountAction(caseId, body)
+    // Held, as the photo decision is: the answer is the whole case.
+    hold(api.caseAccountAction(caseId, body))
       .then(fresh => {
         setActing(null);
         setReason('');
@@ -1473,6 +1652,7 @@ function CaseControls({ record, assignees, onChanged }: {
 }) {
   const toast = useToast();
   const { can } = usePerms();
+  const hold = useContext(CaseHold);
   const [changing, setChanging] = useState<Changing>(null);
   /** The internal note recorded against whichever change is made next. */
   const [note, setNote] = useState('');
@@ -1498,7 +1678,8 @@ function CaseControls({ record, assignees, onChanged }: {
     which: Changing, send: () => Promise<CaseDetail>, failed: string, clear: () => void,
   ) => {
     setChanging(which);
-    send()
+    // Held for all three of them: each answers with the whole case.
+    hold(send())
       .then(fresh => {
         setChanging(null);
         clear();
@@ -1735,6 +1916,7 @@ function Conversations({ caseId, sensitive, conversations, names, identities, on
 }) {
   const toast = useToast();
   const { can } = usePerms();
+  const hold = useContext(CaseHold);
   const [party, setParty] = useState<CaseParty>('reporter');
   const [sent, setSent] = useState<Partial<Record<CaseParty, Started>>>({});
   const [drafts, setDrafts] = useState<Record<CaseParty, Draft>>(EMPTY_DRAFTS);
@@ -1762,8 +1944,15 @@ function Conversations({ caseId, sensitive, conversations, names, identities, on
 
   const conv = conversations[party];
   const started = sent[party];
-  // The loaded stretch of the transcript, then what we have added to it.
-  const messages = [...(conv?.messages ?? []), ...(started?.messages ?? [])];
+  // The loaded stretch of the transcript, then whatever we have added to it
+  // that it does not already carry. The case refreshes every ten seconds, so
+  // it comes back holding a message this page sent moments ago -- and both
+  // halves would then hold one message, printed twice under one React key.
+  const loaded = conv?.messages ?? [];
+  const already = new Set(loaded.map(item => item.id));
+  const messages = [
+    ...loaded, ...(started?.messages ?? []).filter(item => !already.has(item.id)),
+  ];
   const ref = conv?.ref ?? started?.conversation.ref;
   const exists = conv !== null || started !== undefined;
   const full = draft.files.length >= FILES_PER_MESSAGE;
@@ -1809,7 +1998,12 @@ function Conversations({ caseId, sensitive, conversations, names, identities, on
     if (draft.files.length > 0) body.file_tokens = draft.files.map(item => item.token);
     const to = party;
     setSending(true);
-    api.sendCaseMessage(caseId, body)
+    // Held, though the answer is one message rather than the case: the send
+    // writes a timeline line and may open a conversation, and a refresh that
+    // crossed it would describe a case the message had not reached yet. The
+    // upload above is NOT held -- it changes nothing about the case, and a
+    // picture can take a while.
+    hold(api.sendCaseMessage(caseId, body))
       .then(answer => {
         setSending(false);
         setSent(all => ({
@@ -2078,18 +2272,25 @@ function Briefs({ title, items, onOpen }: {
 function Notes({ caseId, notes }: { caseId: number; notes: CaseNote[] }) {
   const toast = useToast();
   const { can } = usePerms();
+  const hold = useContext(CaseHold);
   /** What this page has added, kept beside what came with the case. */
   const [added, setAdded] = useState<CaseNote[]>([]);
   const [text, setText] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const all = [...notes, ...added];
+  // What came with the case, then what we have added that it does not
+  // already carry: the refresh catches up with a note this page appended, and
+  // both halves holding it would print it twice under one React key.
+  const already = new Set(notes.map(item => item.id));
+  const all = [...notes, ...added.filter(item => !already.has(item.id))];
   // Mirrors the route's own "Note is empty", which trims before it decides.
   const words = text.trim();
 
   const add = () => {
     setSaving(true);
-    api.addCaseNote(caseId, words)
+    // Held, as the message send is, and for the same reason: a note is a
+    // write to the case and leaves a line on its timeline.
+    hold(api.addCaseNote(caseId, words))
       .then(made => {
         setSaving(false);
         // Appended, not re-fetched. This is the one case mutation that does

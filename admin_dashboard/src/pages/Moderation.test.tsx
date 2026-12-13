@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { Moderation } from './Moderation';
 import { CASE_STATUSES } from '../api';
 import type {
@@ -281,7 +281,23 @@ function deferred<T>() {
  */
 const CASEWORK: AdminPermission[] = ['case.view', 'case.message'];
 
-const renderPage = (permissions: AdminPermission[] = CASEWORK) => {
+/**
+ * The address bar, printed where a test can read it back.
+ *
+ * The page keeps the status and priority filters in the query string, and
+ * `useSearchParams` here is the REAL hook inside the real `MemoryRouter`.
+ * `useParams` is mocked because `:id` is an input the tests have to change
+ * mid-render; mocking `useSearchParams` the same way would have made
+ * `setSearchParams` a no-op, and the filter tests above press the status
+ * buttons and assert on the request that follows.
+ */
+function Address() {
+  return <span data-testid="address">{useLocation().search}</span>;
+}
+
+/** `search` is the query string the page is entered at, as the bell's own
+ *  links arrive: `?status=New`. */
+const renderPage = (permissions: AdminPermission[] = CASEWORK, search = '') => {
   const toasts = { success: vi.fn(), error: vi.fn() };
   const perms: PermsApi = {
     me: null, permissions, can: perm => permissions.includes(perm), role: null,
@@ -289,7 +305,10 @@ const renderPage = (permissions: AdminPermission[] = CASEWORK) => {
   const view = render(
     <PermsContext.Provider value={perms}>
       <ToastContext.Provider value={toasts}>
-        <MemoryRouter><Moderation /></MemoryRouter>
+        <MemoryRouter initialEntries={[`/moderation${search}`]}>
+          <Moderation />
+          <Address />
+        </MemoryRouter>
       </ToastContext.Provider>
     </PermsContext.Provider>,
   );
@@ -336,6 +355,9 @@ const printedText = () => {
 
 /** The filters the page last asked the server for. */
 const lastQuery = () => mocks.cases.mock.calls.at(-1)?.[0] as CaseQuery | undefined;
+
+/** What the page has written to the address, as `?status=New`. */
+const address = () => screen.getByTestId('address').textContent;
 
 /** One named control group, so the seg buttons are not confused with the rows. */
 const group = (name: string) => within(screen.getByRole('group', { name }));
@@ -2405,5 +2427,492 @@ describe("the action on the photo owner's account", () => {
     expect(mocks.caseAccountAction).toHaveBeenCalledTimes(1);
     expect(absent('Suspending…')).not.toBeInTheDocument();
     expect(reasonBox()).toBeEnabled();
+  });
+});
+
+/**
+ * The page refreshing itself: the open case every ten seconds, the queue every
+ * thirty.
+ *
+ * Two admins work this panel at once, so a case moves while somebody is
+ * reading it -- a colleague takes it, answers the reporter, or decides the
+ * photo. The whole of the difficulty is that an admin is also WRITING while
+ * that happens, and this panel holds more unsent work than any other: two
+ * message drafts, four note boxes, the words a traveller will be sent, a
+ * duration and a case reference. A refresh that cost any of them would be
+ * worse than being ten seconds stale, which is why half of these tests are
+ * about the boxes rather than the requests.
+ *
+ * Fake timers throughout, so a tick is something a test asks for rather than
+ * waits out. `waitFor` is deliberately not used in here: vitest's clock is not
+ * the one @testing-library reaches for, and its polling would never fire.
+ * `settle` and `tick` do the flushing instead, inside `act`.
+ */
+describe('the refresh', () => {
+  /** Everything already in flight, with React caught up on it. */
+  const settle = async () => { await act(async () => {}); };
+
+  /** The clock moved on, with whatever that started caught up on. */
+  const tick = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms); }); };
+
+  /**
+   * Words into a box, and a press, as a stopped clock allows them.
+   *
+   * `fireEvent` and not user-event in this block: user-event waits out its own
+   * delay through `setTimeout` between keystrokes, and with vitest holding the
+   * clock those awaits never come back -- every test in here that typed hung
+   * for the full thirty seconds and died. One change event is what React sees
+   * at the end of a keystroke anyway, and what these tests ask is whether a
+   * draft survives a tick, not how the draft got there.
+   */
+  const typeInto = (box: HTMLElement, value: string) => {
+    fireEvent.change(box, { target: { value } });
+  };
+  const press = (button: HTMLElement) => { fireEvent.click(button); };
+
+  /** A case open on a role that may do everything to it, so every draft box
+   *  on the panel is on screen at once. */
+  const EVERYTHING: AdminPermission[] = [
+    'case.view', 'case.message', 'case.manage', 'photo.moderate', 'account.restrict',
+  ];
+
+  const composer = () => screen.getByLabelText(/^Message to the/);
+  const escalateButton = () => caseView().getByRole('button', { name: /Escalat/ });
+
+  /** The same case, with one thing changed that is printed nowhere else: the
+   *  reporter's own words, which no select and no badge repeats. */
+  const changed = (said: string, over: Partial<CaseDetail> = {}) =>
+    detail({ case: record({ id: OPEN_ID, description: said }), ...over });
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  // Real timers again before the next test, or every file-level helper that
+  // waits for anything would be waiting on a clock nobody winds.
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('asks for the open case again every ten seconds, and the queue every thirty', async () => {
+    renderCase();
+    await settle();
+    expect(caseView().getByText(/changing room/)).toBeInTheDocument();
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(1);
+    expect(mocks.cases).toHaveBeenCalledTimes(1);
+
+    await tick(10_000);
+
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(2);
+    // The case it is open at, not whatever the list last asked about.
+    expect(mocks.caseDetail).toHaveBeenLastCalledWith(OPEN_ID);
+    // Ten seconds is the case's figure and not the queue's.
+    expect(mocks.cases).toHaveBeenCalledTimes(1);
+
+    await tick(20_000);
+
+    expect(mocks.cases).toHaveBeenCalledTimes(2);
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(4);
+  });
+
+  it('refreshes the queue with the filter still on it', async () => {
+    renderPage(CASEWORK, '?status=New');
+    await settle();
+    expect(lastQuery()?.status).toBe('New');
+
+    await tick(30_000);
+
+    expect(mocks.cases).toHaveBeenCalledTimes(2);
+    // A refresh that dropped the filter would quietly fill the table with
+    // every case there is, under filter buttons that say otherwise.
+    expect(lastQuery()?.status).toBe('New');
+    expect(lastQuery()?.page).toBe(1);
+  });
+
+  /** A dashboard left open in a background tab kept the server counting all
+   *  day, which is the whole reason `pollWhileVisible` exists. */
+  it('asks for nothing while the tab is hidden, and catches up when it comes back', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    renderCase();
+    await settle();
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(1);
+    expect(mocks.cases).toHaveBeenCalledTimes(1);
+
+    hidden.mockReturnValue(true);
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    await tick(60_000);
+
+    // Six ticks of the case's clock and two of the queue's, and not one of
+    // them asked the server anything.
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(1);
+    expect(mocks.cases).toHaveBeenCalledTimes(1);
+
+    hidden.mockReturnValue(false);
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+
+    // Back at once, rather than up to thirty seconds after the admin has
+    // returned to a panel they are looking straight at.
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(2);
+    expect(mocks.cases).toHaveBeenCalledTimes(2);
+  });
+
+  /**
+   * The central test of the lot.
+   *
+   * `CaseView` is keyed by `case.id`, and a refresh of the same case cannot
+   * change that key -- so a tick that lands replaces the case's data without
+   * remounting anything, and the composer keeps its draft. This test is what
+   * says so, because the alternative is an assertion in a comment.
+   */
+  it('leaves a half-written message alone when the case refreshes', async () => {
+    const HALF = 'We have looked at your photo and we';
+    mocks.caseDetail.mockResolvedValue(detail({
+      conversations: { reporter: conversation({ id: 1 }), owner: null },
+    }));
+    renderCase();
+    await settle();
+
+    typeInto(composer(), HALF);
+    expect(composer()).toHaveValue(HALF);
+
+    // The case moves under them: a colleague has written to the reporter.
+    mocks.caseDetail.mockResolvedValue(changed('A colleague rewrote this.', {
+      conversations: {
+        reporter: conversation({ id: 1, messages: [message({ id: 61, text: 'Looking now.' })] }),
+        owner: null,
+      },
+    }));
+    await tick(10_000);
+
+    // The refresh did land -- both halves of it -- or the assertion below
+    // would pass on a page that never refreshed at all.
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(2);
+    expect(caseView().getByText('A colleague rewrote this.')).toBeInTheDocument();
+    expect(caseView().getByText('Looking now.')).toBeInTheDocument();
+    // And the words are still where they were typed.
+    expect(composer()).toHaveValue(HALF);
+  });
+
+  /** Every other box that holds words nobody has sent yet. One test, because
+   *  they are one question: does a tick remount anything in the case view. */
+  it('leaves every other draft on the panel alone too', async () => {
+    const boxes: [string, string][] = [
+      ['Internal note', 'Owner answered on the phone.'],
+      ['Note on this decision', 'The face is unmistakable.'],
+      ["What the photo's owner is told", 'Your photo is off the wall.'],
+      ['The reason the owner is shown', 'A stranger is undressed in it.'],
+      ['Note on this action', 'Second report on the same photo.'],
+      ['Days it lasts', '14'],
+      ['Note on this change', 'Escalating after the second report.'],
+      ['Duplicate of case', 'GY-ABC12'],
+    ];
+    renderCase(String(OPEN_ID), EVERYTHING);
+    await settle();
+
+    for (const [name, typed] of boxes) typeInto(screen.getByLabelText(name), typed);
+
+    mocks.caseDetail.mockResolvedValue(changed('A colleague rewrote this.'));
+    await tick(10_000);
+
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(2);
+    expect(caseView().getByText('A colleague rewrote this.')).toBeInTheDocument();
+    for (const [name, typed] of boxes) expect(screen.getByLabelText(name)).toHaveValue(typed);
+  });
+
+  /**
+   * A refresh that fails changes nothing on screen.
+   *
+   * This is the one that was actually broken. A failed FETCH has to show its
+   * error -- a column left empty behind a faded toast says the case is empty
+   * -- but a failed REFRESH has a case on screen already, and putting the load
+   * error there instead would state one dropped request as a fact about the
+   * case AND unmount `CaseView`, taking every draft above with it.
+   */
+  it('keeps the case, and the draft, when a refresh fails', async () => {
+    const HALF = 'We are still looking at';
+    const { toasts } = renderCase();
+    await settle();
+    typeInto(composer(), HALF);
+
+    mocks.caseDetail.mockRejectedValue(new Error('the case timed out'));
+    await tick(10_000);
+
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(2);
+    expect(caseView().getByText(/changing room/)).toBeInTheDocument();
+    expect(screen.queryByText('the case timed out')).not.toBeInTheDocument();
+    expect(composer()).toHaveValue(HALF);
+    // And not even a toast: at six a minute for the length of an outage, the
+    // news would be the fault rather than the network.
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  /** The same for the queue: a refresh that fails is not news every thirty
+   *  seconds, though the panel still says so once the first ask fails. */
+  it('does not toast a failed refresh of the queue', async () => {
+    const { toasts } = renderPage();
+    await settle();
+    expect(toasts.error).not.toHaveBeenCalled();
+
+    mocks.cases.mockRejectedValue(new Error('network down'));
+    await tick(30_000);
+
+    expect(mocks.cases).toHaveBeenCalledTimes(2);
+    expect(toasts.error).not.toHaveBeenCalled();
+    // Remembered all the same: an empty table would state the failure as a
+    // fact about the queue.
+    expect(screen.getByText(/could not be loaded/i)).toBeInTheDocument();
+  });
+
+  /**
+   * A refresh sent before a change must not land on top of its answer.
+   *
+   * The change answers with the whole case; a tick that went out before it
+   * answers with the case as it was. `replaceCase` bumps `detailSeq`, which is
+   * what makes the stale answer unusable -- the existing guard, under the new
+   * poll.
+   */
+  it('drops a refresh that answers after a change has been made', async () => {
+    const stale = deferred<CaseDetail>();
+    renderCase(String(OPEN_ID), EVERYTHING);
+    await settle();
+
+    // A refresh goes out and does not answer.
+    mocks.caseDetail.mockReturnValueOnce(stale.promise);
+    await tick(10_000);
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(2);
+
+    // The admin escalates meanwhile, and that answer lands first.
+    mocks.updateCase.mockResolvedValue(changed('Escalated by this admin.'));
+    press(escalateButton());
+    await settle();
+    expect(caseView().getByText('Escalated by this admin.')).toBeInTheDocument();
+
+    await act(async () => { stale.resolve(changed('The case before the change.')); });
+
+    expect(caseView().getByText('Escalated by this admin.')).toBeInTheDocument();
+    expect(screen.queryByText('The case before the change.')).not.toBeInTheDocument();
+  });
+
+  /** And nothing is asked for at all while a change is out: there is nothing
+   *  to learn about a case somebody is in the middle of changing. */
+  it('does not refresh the case while a change is in flight', async () => {
+    const inFlight = deferred<CaseDetail>();
+    mocks.updateCase.mockReturnValue(inFlight.promise);
+    renderCase(String(OPEN_ID), EVERYTHING);
+    await settle();
+
+    press(escalateButton());
+    expect(mocks.updateCase).toHaveBeenCalledTimes(1);
+
+    await tick(30_000);
+
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(1);
+    // The queue is not the case and holds no answer of the change's, so it
+    // keeps refreshing behind it.
+    expect(mocks.cases).toHaveBeenCalledTimes(2);
+
+    await act(async () => { inFlight.resolve(changed('Escalated.')); });
+    await tick(10_000);
+
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(2);
+  });
+
+  /** The list's own guard, which is not the case's, under the same poll. */
+  it('drops a refresh of the queue that answers after a newer filter', async () => {
+    const stale = deferred<CaseListResponse>();
+    renderPage();
+    await settle();
+
+    mocks.cases.mockReturnValueOnce(stale.promise);
+    await tick(30_000);
+    expect(mocks.cases).toHaveBeenCalledTimes(2);
+
+    mocks.cases.mockResolvedValue(list([row({ id: 99, status: 'Resolved' })]));
+    press(group('Filter by status').getByRole('button', { name: /^Resolved/ }));
+    await settle();
+    expect(screen.getByText('GY-ABC99')).toBeInTheDocument();
+
+    await act(async () => { stale.resolve(list([row({ id: 1, status: 'New' })])); });
+
+    expect(screen.getByText('GY-ABC99')).toBeInTheDocument();
+    expect(screen.queryByText('GY-ABC1')).not.toBeInTheDocument();
+  });
+
+  /**
+   * The refresh catching up with what this page already added.
+   *
+   * A send answers with the message and nothing else, so the transcript holds
+   * it beside the stretch the case came with -- and ten seconds later the case
+   * comes back carrying it as well. Both halves then hold one message, under
+   * one React key: the same sentence twice on screen.
+   */
+  it('does not print a message twice once the refresh has caught up with it', async () => {
+    const SAID = 'We have taken your photo down while we look at it.';
+    mocks.caseDetail.mockResolvedValue(detail({
+      conversations: { reporter: conversation({ id: 1 }), owner: null },
+    }));
+    mocks.sendCaseMessage.mockResolvedValue({
+      message: message({ id: 77, text: SAID }),
+      conversation: { id: 1, ref: 'SUP-1' },
+    });
+    renderCase();
+    await settle();
+
+    typeInto(composer(), SAID);
+    press(caseView().getByRole('button', { name: 'Send' }));
+    await settle();
+    expect(caseView().getAllByText(SAID)).toHaveLength(1);
+
+    mocks.caseDetail.mockResolvedValue(detail({
+      conversations: {
+        reporter: conversation({ id: 1, messages: [message({ id: 77, text: SAID })] }),
+        owner: null,
+      },
+    }));
+    await tick(10_000);
+
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(2);
+    expect(caseView().getAllByText(SAID)).toHaveLength(1);
+  });
+
+  /** The same for a note, which is the other mutation that answers with one
+   *  row rather than the whole case. */
+  it('does not print a note twice once the refresh has caught up with it', async () => {
+    const NOTED = 'Giving them a day before we hide it.';
+    renderCase();
+    await settle();
+
+    typeInto(screen.getByLabelText('Internal note'), NOTED);
+    press(caseView().getByRole('button', { name: /Add note/ }));
+    await settle();
+    expect(caseView().getAllByText(NOTED)).toHaveLength(1);
+
+    // `addCaseNote` is stubbed to answer with id 900, which is the row the
+    // case itself now carries.
+    mocks.caseDetail.mockResolvedValue(detail({ notes: [note({ id: 900, text: NOTED })] }));
+    await tick(10_000);
+
+    expect(mocks.caseDetail).toHaveBeenCalledTimes(2);
+    expect(caseView().getAllByText(NOTED)).toHaveLength(1);
+  });
+});
+
+/**
+ * The filter in the address.
+ *
+ * The notification bell links straight to `/moderation?status=New` and
+ * `/moderation?priority=Urgent`, so those two filters are read from the query
+ * string rather than kept in this page's own state. Everything else -- the
+ * search box, the dates, the category, the assignee, the two assignment
+ * toggles -- stays the page's own and is never written to the address.
+ */
+describe('the filter in the address', () => {
+  it('starts on the status the address names', async () => {
+    renderPage(CASEWORK, '?status=New');
+    await screen.findByText('GY-ABC7');
+
+    expect(lastQuery()?.status).toBe('New');
+    // And says so, rather than filtering with every button looking unpressed.
+    expect(group('Filter by status').getByRole('button', { name: /^New/ }))
+      .toHaveClass('active');
+  });
+
+  it('starts on the priority the address names', async () => {
+    renderPage(CASEWORK, '?priority=Urgent');
+    await screen.findByText('GY-ABC7');
+
+    expect(lastQuery()?.priority).toBe('Urgent');
+    // The quick row can only say "High" by itself, so a priority it cannot
+    // say gets a pressed button of its own -- or the filter would be in force
+    // with nothing on screen saying so.
+    expect(group('Quick filters').getByRole('button', { name: 'Urgent priority' }))
+      .toHaveAttribute('aria-pressed', 'true');
+  });
+
+  /** A status the route does not know is a 400, not an empty list, so a
+   *  hand-typed address must not reach the server at all. */
+  it('ignores a status or a priority it does not know', async () => {
+    renderPage(CASEWORK, '?status=Pending&priority=Critical&nonsense=1');
+    await screen.findByText('GY-ABC7');
+
+    expect(lastQuery()).not.toHaveProperty('status');
+    expect(lastQuery()).not.toHaveProperty('priority');
+    // Ignored silently: the page is the queue, not a complaint about a URL.
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(group('Filter by status').getByRole('button', { name: /^All/ }))
+      .toHaveClass('active');
+  });
+
+  it('sends no status and no priority when the address carries none', async () => {
+    renderPage();
+    await screen.findByText('GY-ABC7');
+
+    expect(lastQuery()).not.toHaveProperty('status');
+    expect(lastQuery()).not.toHaveProperty('priority');
+  });
+
+  /**
+   * The decision, pinned.
+   *
+   * A status chosen on the page IS written back, so a filtered queue is a link
+   * an admin can send a colleague and the bell's own links are addresses the
+   * page itself makes. `replace` rather than a push: four clicks down the
+   * status row would otherwise be four entries to walk back out through.
+   */
+  it('writes a status chosen on the page into the address', async () => {
+    const press = userEvent.setup();
+    renderPage();
+    await screen.findByText('GY-ABC7');
+    expect(address()).toBe('');
+
+    await press.click(group('Filter by status')
+      .getByRole('button', { name: /^Under Review/ }));
+
+    await waitFor(() => expect(lastQuery()?.status).toBe('Under Review'));
+    expect(new URLSearchParams(address() ?? '').get('status')).toBe('Under Review');
+
+    await press.click(group('Quick filters').getByRole('button', { name: 'High priority' }));
+
+    await waitFor(() => expect(lastQuery()?.priority).toBe('High'));
+    const written = new URLSearchParams(address() ?? '');
+    expect(written.get('priority')).toBe('High');
+    // The status it was already on is still in there beside it.
+    expect(written.get('status')).toBe('Under Review');
+  });
+
+  /** Back to All is no status at all, and the address says so rather than
+   *  carrying a word the route has never heard of. */
+  it('takes the status back out of the address', async () => {
+    const press = userEvent.setup();
+    renderPage(CASEWORK, '?status=New');
+    await screen.findByText('GY-ABC7');
+
+    await press.click(group('Filter by status').getByRole('button', { name: /^All/ }));
+
+    await waitFor(() => expect(lastQuery()).not.toHaveProperty('status'));
+    expect(new URLSearchParams(address() ?? '').has('status')).toBe(false);
+  });
+
+  /** The other half of the decision: a keystroke is not an address. */
+  it('keeps the search box and the dates out of the address', async () => {
+    const press = userEvent.setup();
+    renderPage();
+    await screen.findByText('GY-ABC7');
+
+    await press.type(screen.getByLabelText('Search cases'), 'GY-ABC7');
+    await waitFor(() => expect(lastQuery()?.q).toBe('GY-ABC7'));
+
+    await press.type(screen.getByLabelText('Cases from'), '2026-12-01');
+    await waitFor(() => expect(lastQuery()?.date_from).toBe('2026-12-01'));
+
+    expect(address()).toBe('');
+  });
+
+  /** Opening a case is a navigation, and the filter the queue is under lives
+   *  in the address now -- so it has to go with it or the queue behind the
+   *  case would reload unfiltered. */
+  it('keeps the filter when a case is opened', async () => {
+    const press = userEvent.setup();
+    renderPage(CASEWORK, '?status=New');
+    await screen.findByText('GY-ABC7');
+
+    await press.click(screen.getByRole('button', { name: /^Open case GY-ABC7/ }));
+
+    expect(mocks.navigate).toHaveBeenCalledWith('/moderation/7?status=New');
   });
 });
