@@ -615,13 +615,13 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   `navFor` is deliberate: for an *action* unknown means no (a gated button is
   never shown and then withdrawn), for *navigation* unknown means everything
   (the common case must not watch its sidebar appear).
-- `api.ts` (2031) — **all** backend calls + TS interfaces; `imageUrl()` helper
+- `api.ts` (2003) — **all** backend calls + TS interfaces; `imageUrl()` helper
   (plain URL, **no** Authorization header — case evidence and held photos are
   behind `case.view`, so they go through `AuthedImage`, not `imageUrl`); axios
   interceptor attaches the token and auto-logs-out on 401. `CasePatch` is a
   union whose branches carry `escalate?: never` / `status?: never`, because the
   server 400s if `escalate` arrives beside a status or priority.
-- `pages/`: `Moderation.tsx` 2595 (**the Moderation Centre**: one component for
+- `pages/`: `Moderation.tsx` 2604 (**the Moderation Centre**: one component for
   both the list and one case, so opening a case does not unmount the list;
   9-button status segment with whole-table counts, quick filters, search,
   category/assignee filters, the filter mirrored in the query string; the case
@@ -630,7 +630,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   on a failed tick), `Feedback.tsx` 1475 (**server-driven triage board**: the
   server filters, sorts, counts and pages, the browser holds one page; filter
   bar, sortable headers, bulk bar, detail sheet, CSV export fetched as a blob
-  with the Authorization header), `Support.tsx` 1557 (**paginated inbox** with
+  with the Authorization header), `Support.tsx` 1567 (**paginated inbox** with
   resolve/assign, now `kind=all` so case conversations list beside the general
   threads; rows are tagged keys, `general:<email>` / `conv:<id>`; a case
   conversation shows the case it belongs to and writes back to it; Notes tab;
@@ -645,7 +645,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   appeals**: evidence words only through an audited POST with a written reason,
   rendered as plain text; the action form says when a restriction can reach an
   offline phone; appeals flag self-review), `ContentManager.tsx` 597,
-  `ModerationSettings.tsx` 589 (`/settings/moderation`: the report-reason list
+  `ModerationSettings.tsx` 608 (`/settings/moderation`: the report-reason list
   and the sender names — two lists the whole panel reads, so a page of its own
   rather than a section of Settings; keys are read-only, editing needs
   `settings.moderation`), `Users.tsx` 455 (+ the panel-role `<select>`; an
@@ -661,7 +661,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   entry is hidden prints no heading), Topbar (the bell counts cases waiting as
   well as deletion requests), Modal, ConfirmDialog, Toast
   (+ `toast-context.ts`), Charts (+ `chart-colors.ts`), Pagination, Thumb,
-  TravellerPhotosPanel, `AuthedImage` (246 — fetches a blob **with** the
+  TravellerPhotosPanel, `AuthedImage` (280 — fetches a blob **with** the
   Authorization header, and **never** before it is activated, because the
   server writes an `evidence_viewed` audit line per file ref; `ref_`, not
   `ref`), `Lightbox` (one picture, big enough to judge), `LoadError` (what a
@@ -683,7 +683,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   `.btn`, weaker than the ghost Reject beside it. The panel classes are
   `.panel` / `.panel-head` / `.panel-body`, and the only approve-coloured
   button is `.btn-success`.
-- Tests: Vitest + Testing Library, 29 files / 466 tests. `userEvent` deadlocks
+- Tests: Vitest + Testing Library, 29 files / 474 tests. `userEvent` deadlocks
   under fake timers (its inter-keystroke `setTimeout` never resolves) — use
   `fireEvent`, and `act`-based settling rather than `waitFor`, which does not
   recognise vitest's clock.
