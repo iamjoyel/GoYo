@@ -131,8 +131,14 @@ function PhotoQueue() {
                     {item.pending ? ' · hidden' : ' · visible'}
                   </span>
                   <div style={{ display: 'flex', gap: 8 }}>
+                    {/* btn-success, not the btn-secondary this carried:
+                        there is no .btn-secondary rule in the stylesheet, so
+                        Approve has been rendering as a bare .btn -- less
+                        weight than the ghost Reject beside it, on the
+                        affirmative one of the two. The same fault as the
+                        .card classes this page was carrying. */}
                     <button
-                      className="btn btn-secondary btn-sm"
+                      className="btn btn-success btn-sm"
                       aria-label={`Approve photo #${item.id}`}
                       disabled={working}
                       onClick={() => approve(item)}
