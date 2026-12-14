@@ -11,6 +11,7 @@ import 'services/photo_crop.dart';
 import 'services/report_categories.dart';
 import 'services/support_service.dart';
 import 'services/visit_photos.dart';
+import 'support_chat_page.dart';
 import 'widgets/action_popover.dart';
 import 'widgets/place_image.dart';
 import 'widgets/soft.dart';
@@ -48,8 +49,10 @@ const double _thumbSize = 64;
 /// they can never reach. Making it per attempt would be worse than sending
 /// none at all.
 ///
-/// The page pops the [PhotoReportReceipt] the server gave back, or nothing
-/// when the traveller left. B6 turns that into an in-page receipt.
+/// Once the report is in, the page becomes the receipt for it rather than
+/// popping: see [_receipt] for the three shapes one arrives in. Back still
+/// hands the receipt to whoever opened the page, so the photo viewer behind
+/// it learns the report went through however the traveller leaves.
 class PhotoReportPage extends StatefulWidget {
   const PhotoReportPage({
     super.key,
@@ -110,6 +113,20 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
   final List<_Picked> _files = [];
 
   bool _sending = false;
+
+  /// The server's answer, once it has one, which turns this page from the
+  /// form into the receipt for it. Null while there is still a form.
+  ///
+  /// Every field of a [PhotoReportReceipt] is nullable and two real paths
+  /// deliver nulls, so the receipt below is three screens, not one: the
+  /// ordinary 200 carries a case, a status and a conversation; a case with
+  /// no conversation yet carries no `conversation_ref`
+  /// (visit_photos.dart:256); and a photo already reported is a report that
+  /// is in with nothing said about the case holding it, which
+  /// `reportVisitPhoto` returns as an empty receipt
+  /// (visit_photos.dart:330). None of the three may show a control that
+  /// cannot work.
+  PhotoReportReceipt? _receipt;
 
   /// How many of [_files] are up, counted and not estimated: the bar below
   /// reads this, and `uploadFile` offers nothing finer than "this one
@@ -374,103 +391,182 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
       clientRef: _clientRef,
     );
     if (!mounted) return;
-    setState(() => _sending = false);
-    if (receipt != null) Navigator.pop(context, receipt);
+    setState(() {
+      _sending = false;
+      // A null receipt is a failure that was already said in its own words,
+      // and the form stays up so the same attempt can be sent again.
+      _receipt = receipt;
+    });
   }
+
+  /// Leave, handing the receipt -- or null, if they left before sending --
+  /// to whoever opened the page, so the photo viewer behind this one knows
+  /// the photo was reported however the traveller got out.
+  void _leave() => Navigator.pop(context, _receipt);
+
+  /// Open the conversation the case opened, replacing this page: the form
+  /// has been sent, so Back out of the chat belongs to the photo they
+  /// reported and not to a form they can no longer use.
+  ///
+  /// Nothing is posted into the thread from here. The server already wrote
+  /// the receipt line into it -- `CASE_RECEIVED_TEXT`
+  /// (backend/main.py:13583) -- so a message of our own would open the chat
+  /// saying the same thing twice.
+  void _openConversation(String ref) => Navigator.pushReplacement(
+        context,
+        MaterialPageRoute<void>(builder: (_) => SupportChatPage(ref: ref)),
+      );
 
   @override
   Widget build(BuildContext context) {
     final reason = _reason;
     final note = _note;
     final slots = kCaseFilesPerReport - _files.length;
-    return Scaffold(
-      backgroundColor: GoYo.ground,
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(
-              GoYoSpace.xl, GoYoSpace.md, GoYoSpace.xl, GoYoSpace.xxl),
-          children: [
-            // Back keeps working while a send is out: nothing here is worth
-            // holding someone on the page for.
-            const SoftPageHeader(title: 'Report photo'),
-            const SizedBox(height: GoYoSpace.xxl),
-            // The photo and the reason share one card: the reason describes
-            // the picture beside it, and reads as belonging to it.
-            SoftGroup(
-              children: [
-                _photo(),
-                SoftListRow(
-                  key: _categoryKey,
-                  icon: reason?.icon ?? Icons.flag_outlined,
-                  title: reason?.label ?? 'Choose a reason',
-                  subtitle: 'Reason for the report',
-                  chevron: false,
-                  trailing: Icon(Icons.unfold_more_rounded,
-                      size: GoYoIconSize.regular, color: GoYo.textMuted),
-                  onTap: _sending ? null : _chooseReason,
-                ),
-              ],
-            ),
-            const SizedBox(height: GoYoSpace.section),
-            SoftField(
-              controller: _description,
-              label: 'Add a note (optional)',
-              hint: 'What should an admin look for?',
-              helperText: 'A line or two helps us see what you see.',
-              maxLines: 5,
-              // The field's own counter is the live count, so the number
-              // shown and the number enforced are one thing. It counts
-              // grapheme clusters and the server counts code points, which
-              // agree on everything but long runs of flags and other
-              // multi-code-point characters; the server stays the judge and
-              // says so in its own words if it ever disagrees.
-              maxLength: kCaseDescriptionMax,
-              enabled: !_sending,
-              textCapitalization: TextCapitalization.sentences,
-            ),
-            if (!_sending) ...[
-              const SizedBox(height: GoYoSpace.section),
+    final receipt = _receipt;
+    // The header's Back and the system's have to agree about what they hand
+    // back, so the gesture is intercepted for exactly as long as there is a
+    // receipt to hand over -- while there is a form, an ordinary pop already
+    // answers null and the swipe is left alone.
+    return PopScope(
+      canPop: receipt == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leave();
+      },
+      child: Scaffold(
+        backgroundColor: GoYo.ground,
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(
+                GoYoSpace.xl, GoYoSpace.md, GoYoSpace.xl, GoYoSpace.xxl),
+            children: receipt != null ? _sent(receipt) : [
+              // Back keeps working while a send is out: nothing here is worth
+              // holding someone on the page for.
+              const SoftPageHeader(title: 'Report photo'),
+              const SizedBox(height: GoYoSpace.xxl),
+              // The photo and the reason share one card: the reason describes
+              // the picture beside it, and reads as belonging to it.
               SoftGroup(
                 children: [
-                  if (_files.isNotEmpty) _strip(),
+                  _photo(),
                   SoftListRow(
-                    key: _addFileKey,
-                    icon: Icons.add_photo_alternate_outlined,
-                    title: _files.isEmpty
-                        ? 'Add a picture'
-                        : 'Add another picture',
-                    // A full strip is a disabled row that says why, not a
-                    // row that quietly does nothing when pressed.
-                    subtitle: slots == 0
-                        ? 'Five pictures is all a report carries.'
-                        : '$slots ${slots == 1 ? 'picture' : 'pictures'} can '
-                            'still go with this report.',
+                    key: _categoryKey,
+                    icon: reason?.icon ?? Icons.flag_outlined,
+                    title: reason?.label ?? 'Choose a reason',
+                    subtitle: 'Reason for the report',
                     chevron: false,
-                    enabled: slots > 0,
-                    onTap: slots > 0 ? _addFile : null,
+                    trailing: Icon(Icons.unfold_more_rounded,
+                        size: GoYoIconSize.regular, color: GoYo.textMuted),
+                    onTap: _sending ? null : _chooseReason,
                   ),
                 ],
               ),
-            ],
-            if (_sending && _files.isNotEmpty) ...[
               const SizedBox(height: GoYoSpace.section),
-              _progress(),
+              SoftField(
+                controller: _description,
+                label: 'Add a note (optional)',
+                hint: 'What should an admin look for?',
+                helperText: 'A line or two helps us see what you see.',
+                maxLines: 5,
+                // The field's own counter is the live count, so the number
+                // shown and the number enforced are one thing. It counts
+                // grapheme clusters and the server counts code points, which
+                // agree on everything but long runs of flags and other
+                // multi-code-point characters; the server stays the judge and
+                // says so in its own words if it ever disagrees.
+                maxLength: kCaseDescriptionMax,
+                enabled: !_sending,
+                textCapitalization: TextCapitalization.sentences,
+              ),
+              if (!_sending) ...[
+                const SizedBox(height: GoYoSpace.section),
+                SoftGroup(
+                  children: [
+                    if (_files.isNotEmpty) _strip(),
+                    SoftListRow(
+                      key: _addFileKey,
+                      icon: Icons.add_photo_alternate_outlined,
+                      title: _files.isEmpty
+                          ? 'Add a picture'
+                          : 'Add another picture',
+                      // A full strip is a disabled row that says why, not a
+                      // row that quietly does nothing when pressed.
+                      subtitle: slots == 0
+                          ? 'Five pictures is all a report carries.'
+                          : '$slots ${slots == 1 ? 'picture' : 'pictures'} can '
+                              'still go with this report.',
+                      chevron: false,
+                      enabled: slots > 0,
+                      onTap: slots > 0 ? _addFile : null,
+                    ),
+                  ],
+                ),
+              ],
+              if (_sending && _files.isNotEmpty) ...[
+                const SizedBox(height: GoYoSpace.section),
+                _progress(),
+              ],
+              const SizedBox(height: GoYoSpace.xl),
+              SoftButton.primary(
+                label: 'Send report',
+                expand: true,
+                loading: _sending,
+                onPressed: reason == null ? null : () => _send(reason),
+              ),
+              if (note != null) ...[
+                const SizedBox(height: GoYoSpace.sm),
+                Text(note, style: GoYoType.caption, textAlign: TextAlign.center),
+              ],
             ],
-            const SizedBox(height: GoYoSpace.xl),
-            SoftButton.primary(
-              label: 'Send report',
-              expand: true,
-              loading: _sending,
-              onPressed: reason == null ? null : () => _send(reason),
-            ),
-            if (note != null) ...[
-              const SizedBox(height: GoYoSpace.sm),
-              Text(note, style: GoYoType.caption, textAlign: TextAlign.center),
-            ],
-          ],
+          ),
         ),
       ),
     );
+  }
+
+  /// The receipt the page becomes once the report is in.
+  ///
+  /// Written off what the server actually said rather than off what the
+  /// ordinary 200 says: a case number is shown only when there is one, and
+  /// Open conversation only when there is a conversation to open. The
+  /// alternative is "Case null" and a button that leads nowhere on the one
+  /// path a traveller reaches by reporting the same photo twice.
+  ///
+  /// All three shapes end on where an answer arrives, because none of them
+  /// may read as a dead end: the empty one has no case to follow, and a case
+  /// with no conversation yet has nothing to open.
+  List<Widget> _sent(PhotoReportReceipt receipt) {
+    final caseRef = receipt.caseRef;
+    final statusLabel = receipt.statusLabel;
+    final conversationRef = receipt.conversationRef;
+    return [
+      SoftPageHeader(title: 'Report sent', onBack: _leave),
+      const SizedBox(height: GoYoSpace.xxl),
+      SoftEmptyState(
+        icon: Icons.check_rounded,
+        tone: SoftTone.success,
+        title: caseRef == null ? 'Your report is in' : 'Case $caseRef',
+        message: caseRef == null
+            ? 'GoYo has this photo to look at. An answer arrives in your '
+                'notifications and in GoYo Chat Support.'
+            : conversationRef == null
+                ? 'Quote this number if you get in touch. An answer arrives '
+                    'in your notifications and in GoYo Chat Support.'
+                : 'Quote this number if you get in touch about this photo.',
+        // The server's own word for where the case stands ('Received'), not
+        // this build's guess at it -- and absent when the server named none.
+        action: statusLabel == null
+            ? null
+            : SoftPill(label: statusLabel, tone: SoftTone.success),
+      ),
+      if (conversationRef != null) ...[
+        const SizedBox(height: GoYoSpace.xl),
+        SoftButton.primary(
+          label: 'Open conversation',
+          expand: true,
+          onPressed: () => _openConversation(conversationRef),
+        ),
+      ],
+    ];
   }
 
   /// How far the pictures have got, as a count of the ones that have landed

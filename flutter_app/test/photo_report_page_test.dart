@@ -10,6 +10,7 @@ import 'package:flutter_app/services/photo_crop.dart';
 import 'package:flutter_app/services/photo_safety.dart';
 import 'package:flutter_app/services/support_service.dart';
 import 'package:flutter_app/services/visit_photos.dart';
+import 'package:flutter_app/support_chat_page.dart';
 import 'package:flutter_app/widgets/place_image.dart';
 import 'package:flutter_app/widgets/soft.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +51,11 @@ void main() {
   /// Every picture that went up, in order.
   late List<http.Request> uploads;
 
+  /// Every call SupportService made, in order -- the categories, the
+  /// pictures, and anything written into a conversation, which is what lets
+  /// [expectNoMessagePosted] assert on the last of those never happening.
+  late List<http.Request> supportCalls;
+
   /// 'upload' or 'report', in the order each call left the page. Two counts
   /// cannot tell "both pictures, then the report" from the other way round.
   late List<String> calls;
@@ -57,6 +63,7 @@ void main() {
   setUp(() {
     reports = [];
     uploads = [];
+    supportCalls = [];
     calls = [];
   });
 
@@ -97,7 +104,12 @@ void main() {
 
   /// The categories an admin has set, as the server sends them.
   void serveCategories(List<List<String>> rows) {
-    SupportService.client = MockClient((_) async => _categories(rows));
+    SupportService.client = MockClient((req) async {
+      supportCalls.add(req);
+      return req.url.path.endsWith('/messages')
+          ? _thread()
+          : _categories(rows);
+    });
   }
 
   /// Both of the page's SupportService calls, from the one client: the
@@ -111,6 +123,8 @@ void main() {
         ['wrong_place', 'Wrong place'],
       ]}) {
     SupportService.client = MockClient((req) async {
+      supportCalls.add(req);
+      if (req.url.path.endsWith('/messages')) return _thread();
       if (!req.url.path.endsWith('/api/app/support/files')) {
         return _categories(categories);
       }
@@ -366,7 +380,22 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('the receipt goes back to whoever opened the page',
+  // -- The receipt, in all three shapes the server sends one ---------------
+
+  /// The one thing this page may never do, whatever the receipt holds: the
+  /// server already wrote the receipt line into the reporter's thread
+  /// (`CASE_RECEIVED_TEXT`, main.py:13583), so a message of the page's own
+  /// would open the chat saying it twice.
+  void expectNoMessagePosted() {
+    expect(
+      [...supportCalls, ...reports].where(
+          (r) => r.method == 'POST' && r.url.path.endsWith('/messages')),
+      isEmpty,
+      reason: 'the server posts the receipt line itself',
+    );
+  }
+
+  testWidgets('the case and the status the server sent become the page',
       (tester) async {
     serveCategories([
       ['wrong_place', 'Wrong place'],
@@ -377,9 +406,138 @@ void main() {
     await tapSend(tester);
     await tester.pumpAndSettle();
 
+    expect(find.text('Case GY-7K2M4Q'), findsOneWidget);
+    // The server's own word for where it stands, not this build's.
+    expect(find.text('Received'), findsOneWidget);
+    // The form is gone: a sent report is not a thing to edit and send again.
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Send report'), findsNothing);
+    expectNoMessagePosted();
+  });
+
+  testWidgets('Open conversation opens the thread the server named',
+      (tester) async {
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+
+    await open(tester, reason: wrongPlace);
+    await tapSend(tester);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open conversation'));
+    await tester.pumpAndSettle();
+
+    // The ref itself, not merely that something was pushed: a chat opened on
+    // the general thread would satisfy the weaker assertion and show the
+    // traveller somebody else's conversation.
+    expect(tester.widget<SupportChatPage>(find.byType(SupportChatPage)).ref,
+        'c-9');
+    // Replaced, not stacked: Back out of the chat belongs to the photo they
+    // reported, never to a form that has already been sent.
+    //
+    // skipOffstage: false is the whole assertion. A route under an opaque
+    // one is offstage, so the ordinary finder answers "nothing" for a page
+    // that is still sitting in the stack -- it cannot tell pushReplacement
+    // from push, which is exactly what this is here to tell.
+    expect(find.byType(PhotoReportPage, skipOffstage: false), findsNothing);
+    expectNoMessagePosted();
+  });
+
+  testWidgets('a case with no conversation yet offers nothing to open',
+      (tester) async {
+    // conversation_ref is null for a case that has none (visit_photos.dart:
+    // 256). The case still stands, so the page says where the answer will
+    // arrive rather than showing a button that leads nowhere.
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    // A status in words this build never shipped, so a hard-coded
+    // 'Received' cannot pass for the server's own answer.
+    serveReports((_) => http.Response(
+        '{"status":"reported","case_ref":"GY-7K2M4Q",'
+        '"status_label":"Under review"}',
+        200));
+
+    await open(tester, reason: wrongPlace);
+    await tapSend(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Case GY-7K2M4Q'), findsOneWidget);
+    expect(find.text('Under review'), findsOneWidget);
+    expect(find.text('Open conversation'), findsNothing,
+        reason: 'there is no conversation to open');
+    expect(find.textContaining('GoYo Chat Support'), findsOneWidget,
+        reason: 'not a dead end: it says where the answer arrives');
+    expectNoMessagePosted();
+  });
+
+  testWidgets('a photo already reported reads as done, not as a blank page',
+      (tester) async {
+    // The 409: the report is in, and the server says nothing about the case
+    // holding it, so every ref is null (visit_photos.dart:330). The page a
+    // traveller reaches by reporting the same photo twice must not show
+    // "Case null" or an action that cannot work.
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(
+        '{"detail":"You have already reported this photo."}', 409));
+
+    await open(tester, reason: wrongPlace);
+    await tapSend(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Your report is in'), findsOneWidget);
+    expect(find.textContaining('Case'), findsNothing,
+        reason: 'there is no case number to show, so none is invented');
+    expect(find.text('Open conversation'), findsNothing);
+    expect(find.text('Send report'), findsNothing,
+        reason: 'the report is in: this is a receipt, not a form to retry');
+    expectNoMessagePosted();
+  });
+
+  testWidgets('Back from the receipt hands it to whoever opened the page',
+      (tester) async {
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+
+    await open(tester, reason: wrongPlace);
+    await tapSend(tester);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.bySemanticsLabel('Back'));
+    await tester.pumpAndSettle();
+
     expect(find.byType(PhotoReportPage), findsNothing);
+    expect(closed, isTrue);
     expect(popped?.caseRef, 'GY-7K2M4Q');
     expect(popped?.conversationRef, 'c-9');
+    expectNoMessagePosted();
+  });
+
+  testWidgets('a swipe back hands the receipt over too', (tester) async {
+    // The system's own Back, which on a phone is most of them. A page whose
+    // header hands the receipt over and whose gesture hands back null is two
+    // different pages depending on how the traveller leaves.
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+
+    await open(tester, reason: wrongPlace);
+    await tapSend(tester);
+    await tester.pumpAndSettle();
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PhotoReportPage), findsNothing);
+    expect(popped?.caseRef, 'GY-7K2M4Q');
+    expectNoMessagePosted();
   });
 
   testWidgets('the admins\' own wording replaces what this build shipped with',
@@ -964,6 +1122,21 @@ http.Response _categories(List<List<String>> rows) => http.Response(
       'categories': [
         for (final row in rows) {'key': row[0], 'label': row[1]},
       ],
+    }),
+    200,
+    headers: {'content-type': 'application/json; charset=utf-8'});
+
+/// One conversation with nothing said in it yet, as the messages route
+/// answers: enough for the page the receipt opens to build on.
+http.Response _thread() => http.Response(
+    json.encode({
+      'conversation': {
+        'ref': 'c-9',
+        'kind': 'case',
+        'title': 'Case GY-7K2M4Q',
+        'unread': 0,
+      },
+      'messages': <Object>[],
     }),
     200,
     headers: {'content-type': 'application/json; charset=utf-8'});
