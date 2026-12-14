@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_app/api_config.dart';
 import 'package:flutter_app/services/support_service.dart';
@@ -710,9 +711,176 @@ void main() {
 
       expect(await service.reportCategories(), [(key: 'spam', label: 'Spam')]);
     });
+
+    test('a body that is not the text it claims to be is still a failure',
+        () async {
+      // Bytes that are not UTF-8 under a header that says they are: a page
+      // from something in the middle, not from us. Reading them throws, and
+      // thrown from in here it would leave this class altogether -- past the
+      // report sheet's fallback, which catches a SupportFailure and nothing
+      // else, straight into the builder painting the screen.
+      SupportService.client = MockClient((req) async {
+        sent.add(req);
+        return http.Response.bytes([0xFF, 0xFE, 0xFF], 502,
+            headers: {'content-type': 'application/json; charset=utf-8'});
+      });
+
+      await expectLater(
+        service.conversations(),
+        throwsA(isA<SupportFailure>()
+            .having((f) => f.status, 'status', 502)
+            .having((f) => f.offline, 'offline', isFalse)),
+      );
+    });
+
+    /// The first eight bytes of a PNG, used as the picture throughout the
+    /// upload tests: short enough to look for in the payload byte for byte,
+    /// and recognisable in a failure message when it is not there.
+    final picture = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]);
+
+    /// The multipart payload as written, read back as text. latin1 maps every
+    /// byte to the code unit of the same value, so the part headers read as
+    /// themselves and the picture's own bytes can still be looked for.
+    String payloadOf(http.Request req) => latin1.decode(req.bodyBytes);
+
+    test('uploadFile() posts the picture as one part named file', () async {
+      serve(jsonEncode({
+        'file_token': 'HhY2nQ',
+        'width': 1200,
+        'height': 900,
+        'bytes': 348112,
+      }));
+
+      final file = await service.uploadFile(picture);
+
+      expect(sent.single.method, 'POST');
+      expect(sent.single.url,
+          Uri.parse('${ApiConfig.baseUrl}/api/app/support/files'));
+      expect(sent.single.headers['content-type'],
+          startsWith('multipart/form-data'));
+
+      final payload = payloadOf(sent.single);
+      // The field name the route binds its UploadFile to. Any other name is
+      // a 422 the traveller can do nothing about.
+      expect(payload, contains('name="file"'));
+      expect(payload, contains(String.fromCharCodes(picture)));
+      // And nothing else: one part, so no thumbnail, no stray field and no
+      // second copy of the picture goes up with it. Counted by the part
+      // headers rather than by `name="`, which `filename="` also contains.
+      expect('content-disposition'.allMatches(payload.toLowerCase()),
+          hasLength(1));
+      // Only metadata -- the server reads the real type from the bytes -- but
+      // it is what an admin sees in the case's file list.
+      expect(payload, contains('filename="photo.jpg"'));
+
+      expect(file.token, 'HhY2nQ');
+      expect(file.width, 1200);
+      expect(file.height, 900);
+      expect(file.bytes, 348112);
+    });
+
+    test('a filename the caller chose travels as given', () async {
+      serve(jsonEncode({'file_token': 'HhY2nQ', 'bytes': 12}));
+
+      await service.uploadFile(picture, filename: 'screenshot.png');
+
+      expect(payloadOf(sent.single), contains('filename="screenshot.png"'));
+    });
+
+    test('a size the server could not measure is null, never zero', () async {
+      // The CaseFile columns are nullable, so an unmeasured picture arrives
+      // as null -- and a thumbnail laid out at zero is a tile that is not
+      // there at all, which is why this is not read as a size.
+      serve(jsonEncode({
+        'file_token': 'HhY2nQ',
+        'width': null,
+        'height': null,
+        'bytes': 348112,
+      }));
+
+      final file = await service.uploadFile(picture);
+
+      expect(file.width, isNull);
+      expect(file.height, isNull);
+      expect(file.bytes, 348112);
+    });
+
+    test("a picture past the size cap surfaces the server's 413", () async {
+      serve(jsonEncode({'detail': 'That image is too large'}), status: 413);
+
+      await expectLater(
+        service.uploadFile(picture),
+        throwsA(isA<SupportFailure>()
+            .having((f) => f.message, 'message', 'That image is too large')
+            .having((f) => f.status, 'status', 413)),
+      );
+    });
+
+    test('too many uploads in an hour surfaces the 429 as support worded it',
+        () async {
+      serve(jsonEncode({'detail': 'Too many uploads. Try again in a bit.'}),
+          status: 429);
+
+      await expectLater(
+        service.uploadFile(picture),
+        throwsA(isA<SupportFailure>()
+            .having((f) => f.message, 'message',
+                'Too many uploads. Try again in a bit.')
+            .having((f) => f.status, 'status', 429)),
+      );
+    });
+
+    test('an upload in a dead zone reads as one', () async {
+      breakDown(const SocketException('Connection reset by peer'));
+
+      await expectLater(
+        service.uploadFile(picture),
+        throwsA(isA<SupportFailure>()
+            .having((f) => f.message, 'message', SupportFailure.offlineMessage)
+            .having((f) => f.status, 'status', isNull)),
+      );
+    });
+
+    test('a 200 with no token is a failure, not a sent attachment', () async {
+      // The picture is on the server and nothing can ever claim it. Painting
+      // that as an attachment would put a tile in the report that the report
+      // does not carry.
+      serve(jsonEncode({'width': 1200, 'height': 900, 'bytes': 348112}));
+
+      await expectLater(
+        service.uploadFile(picture),
+        throwsA(isA<SupportFailure>().having((f) => f.status, 'status', 200)),
+      );
+    });
   });
 
   group('SupportService deadlines', () {
+    /// The upload's second half: the picture went up, the server accepted it
+    /// and then stopped talking. A plain MockClient cannot reach this -- it
+    /// hands back bytes that are already complete, so only the deadline on
+    /// the send is ever exercised -- which is how the one the spec warned
+    /// about came to be written and never checked.
+    testWidgets('an answer whose body never finishes arriving gives up too',
+        (tester) async {
+      SupportService.client = MockClient.streaming((_, _) async =>
+          http.StreamedResponse(StreamController<List<int>>().stream, 200));
+      addTearDown(() => SupportService.client = MockClient(
+          (_) async => http.Response('no client in this test', 503)));
+
+      Object? caught;
+      unawaited(const SupportService()
+          .uploadFile(Uint8List.fromList([137, 80, 78, 71]))
+          .then((_) {}, onError: (Object e) => caught = e));
+
+      await tester.pump(const Duration(seconds: 61));
+
+      expect(
+        caught,
+        isA<SupportFailure>().having((f) => f.offline, 'offline', isTrue),
+        reason: 'a body that stops arriving must not hang for ever',
+      );
+    });
+
     /// A half-open socket answers nothing and never will. Without the
     /// deadline the support screen spins for as long as the traveller is
     /// willing to watch it -- which secure_http's own header records as
@@ -734,6 +902,34 @@ void main() {
 
       await tester.pump(const Duration(seconds: 31));
 
+      expect(
+        caught,
+        isA<SupportFailure>()
+            .having((f) => f.offline, 'offline', isTrue)
+            .having((f) => f.message, 'message', SupportFailure.offlineMessage),
+      );
+    });
+
+    /// An upload is given twice as long as a plain request, because what goes
+    /// up is a phone photo on a phone connection. Both halves of the figure
+    /// are asserted: still waiting past the thirty seconds a request gets,
+    /// and given up by sixty.
+    testWidgets('an upload is waited on longer than a request', (tester) async {
+      SupportService.client =
+          MockClient((_) => Completer<http.Response>().future);
+      addTearDown(() => SupportService.client = MockClient(
+          (_) async => http.Response('no client in this test', 503)));
+
+      Object? caught;
+      unawaited(const SupportService()
+          .uploadFile(Uint8List.fromList([137, 80, 78, 71]))
+          .then((_) {}, onError: (Object e) => caught = e));
+
+      await tester.pump(const Duration(seconds: 31));
+      expect(caught, isNull,
+          reason: 'kRequestTimeout is too short a deadline for a photo');
+
+      await tester.pump(const Duration(seconds: 30));
       expect(
         caught,
         isA<SupportFailure>()

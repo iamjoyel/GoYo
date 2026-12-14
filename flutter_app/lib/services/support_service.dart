@@ -21,7 +21,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show Uint8List, visibleForTesting;
 
 import '../api_config.dart';
 import 'json_body.dart';
@@ -325,6 +325,25 @@ typedef SupportThread = ({
 /// and the label travel: what each reason does stays on the server.
 typedef SupportCategory = ({String key, String label});
 
+/// A picture that is up but not yet claimed: the token a report or a message
+/// then names, and the size the server measured of the image it stored.
+///
+/// The size is the cleaned image's, not the file the phone picked -- the
+/// server rotates it, caps its long edge and writes it again -- so a
+/// thumbnail laid out from this matches what will come back. [width] and
+/// [height] are null when it measured none: unknown, not zero.
+typedef SupportUpload = ({String token, int? width, int? height, int bytes});
+
+/// How long each half of an upload may take. Sixty seconds rather than the
+/// thirty of [http.kRequestTimeout], for the reason visit_photos.dart gives
+/// beside the same figure: a phone photo on a weak connection is several
+/// hundred kilobytes going up, and a deadline that fits a JSON request calls
+/// a slow hillside a dead zone.
+///
+/// Sending and then reading the answer are deadlined separately, as they are
+/// there, so the whole call can take twice this before it gives up.
+const Duration _uploadTimeout = Duration(seconds: 60);
+
 /// The calls behind GoYo Chat Support.
 ///
 /// Every one of them either answers with typed values or throws a
@@ -438,6 +457,55 @@ class SupportService {
     ];
   }
 
+  /// Send one picture ahead of the report or message that will claim it.
+  ///
+  /// The token the answer carries is what that report or message then names.
+  /// Nothing is attached by uploading: a token nothing claims is swept after
+  /// a day, so a traveller who picks a photo and then changes their mind
+  /// leaves nothing behind.
+  ///
+  /// [filename] is metadata and nothing else -- the server reads the real
+  /// type from the bytes -- so the default is simply a name that reads
+  /// sensibly in the admins' file list.
+  ///
+  /// What may be sent is the server's judgement, as everywhere else here: it
+  /// answers 400 for anything that is not a JPEG, PNG or WebP and for an
+  /// image past its 10 MB cap, 413 when the whole request body passes the
+  /// slightly larger limit the upload routes are given, and 429 past the
+  /// hourly count. Each arrives as a [SupportFailure] carrying the words it
+  /// chose.
+  Future<SupportUpload> uploadFile(Uint8List bytes,
+      {String filename = 'photo.jpg'}) async {
+    final request =
+        http.MultipartRequest('POST', _url('/api/app/support/files'))
+          // The name the route's own `file` parameter binds to. Any other
+          // name is a 422 the traveller can do nothing about.
+          ..files.add(
+              http.MultipartFile.fromBytes('file', bytes, filename: filename));
+    // Multipart has to go through send(), which answers with a streamed
+    // response rather than the http.Response the other five calls get. Both
+    // halves are awaited inside one closure that hands back the whole
+    // Response, so _read applies the same two rules as everywhere else -- a
+    // transport failure becomes the connection line, a non-200 quotes the
+    // server's detail -- with no second copy of either and no new helper.
+    final body = await _read(() async {
+      final streamed = await client.send(request).timeout(_uploadTimeout);
+      return http.Response.fromStream(streamed).timeout(_uploadTimeout);
+    });
+    final token = _str(body['file_token']);
+    // A 200 with no token is an unusable answer, not a sent picture: the
+    // image is on the server and no report can ever claim it. Refusing says
+    // so; drawing a tile for it would put a picture in the report that the
+    // report does not carry.
+    if (token.isEmpty) throw const SupportFailure(_serverLine, status: 200);
+    return (
+      token: token,
+      width: _size(body['width']),
+      height: _size(body['height']),
+      bytes: _count(body['bytes']),
+    );
+  }
+
   Uri _url(String path) => Uri.parse('${ApiConfig.baseUrl}$path');
 
   String _conversation(String ref) =>
@@ -465,7 +533,7 @@ class SupportService {
     // Every one of these routes answers 200 or raises; anything else is a
     // refusal, and FastAPI puts the reason in `detail`.
     if (res.statusCode != 200) {
-      final detail = detailFrom(res.body);
+      final detail = detailFrom(_text(res));
       throw SupportFailure(detail.isEmpty ? _serverLine : detail,
           status: res.statusCode);
     }
@@ -478,9 +546,25 @@ class SupportService {
   Future<Map<String, dynamic>> _read(
       Future<http.Response> Function() send) async {
     final res = await _answer(send);
-    final body = decodeJsonMap(res.body);
+    final body = decodeJsonMap(_text(res));
     if (body == null) throw const SupportFailure(_serverLine, status: 200);
     return body;
+  }
+
+  /// The answer's body as text, or empty when it cannot be read as any.
+  ///
+  /// `Response.body` decodes the bytes by the charset the answer claimed, and
+  /// throws on bytes that are not that charset -- a mis-encoded page from
+  /// something in the middle. Thrown from here it would leave this class, and
+  /// every caller is written against "either typed values or a
+  /// SupportFailure": the report sheet's fallback to the shipped reasons, for
+  /// one, is reached by catching that and nothing else.
+  static String _text(http.Response res) {
+    try {
+      return res.body;
+    } on FormatException {
+      return '';
+    }
   }
 
   /// The objects in the answer's [key] list. A key that is not a list is the
