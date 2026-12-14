@@ -1,10 +1,13 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'models/photo_report_reason.dart';
+import 'services/photo_crop.dart';
 import 'services/report_categories.dart';
 import 'services/visit_photos.dart';
 import 'widgets/action_popover.dart';
@@ -16,6 +19,17 @@ import 'widgets/soft.dart';
 /// limit while they are still writing, rather than losing the end of what
 /// they wrote to a 400 after they pressed Send.
 const int kCaseDescriptionMax = 1000;
+
+/// How many pictures one report may carry, matching `CASE_FILES_PER_REPORT`
+/// (backend/main.py:13579). `_claim_case_files` takes that many and no more,
+/// so the sixth is refused here rather than silently dropped there.
+const int kCaseFilesPerReport = 5;
+
+/// The most one picture may weigh, matching `CASE_FILE_MAX_BYTES`
+/// (backend/main.py:364). Checked while picking, where it can be said as
+/// "that one was too big" beside the others that went in -- at send time it
+/// would arrive as a 400 against a report the traveller has finished writing.
+const int kCaseFileMaxBytes = 10 * 1024 * 1024;
 
 /// How big the reported photo is shown: enough to be sure it is the right
 /// one, which is all it is here for -- they have just come from the full
@@ -71,6 +85,9 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
   /// grow from the thing it changes.
   final _categoryKey = GlobalKey();
 
+  /// The row the gallery-or-camera choice comes out of, for the same reason.
+  final _addFileKey = GlobalKey();
+
   /// Made once for the life of this page -- on first read, which is the
   /// first Send; see the class comment for why that matters more than when.
   late final String _clientRef = _newClientRef();
@@ -81,6 +98,14 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
   /// chooser with nothing in it is a dead end, and these are the keys the
   /// server accepts when no admin has changed anything.
   List<PhotoReportReason> _reasons = kPhotoReportReasons;
+
+  /// The pictures picked as evidence, as bytes.
+  ///
+  /// Read at pick time rather than at send time: the thumbnail is drawn from
+  /// these ([XFile.path] is empty on some pickers and in widget tests, so
+  /// there is no file to draw from), and the size limit below can be said
+  /// while the traveller is still choosing.
+  final List<Uint8List> _files = [];
 
   bool _sending = false;
 
@@ -169,6 +194,107 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
         ],
       );
 
+  /// Where a picture comes from. Two choices and nothing to read, so a
+  /// popover out of the row rather than a sheet.
+  ///
+  /// Nothing picked here goes through [PhotoSafety] or `PhotoCheckPopover`,
+  /// and that is deliberate: evidence of explicit content is the whole point
+  /// of an explicit-content report, so the on-device check would refuse
+  /// exactly the reports that matter most. The server agrees --
+  /// `_store_case_file` (backend/main.py:700) is the one upload path that
+  /// does not run the safety check, "proof of something explicit has to
+  /// reach the admins".
+  Future<void> _addFile() => ActionPopover.show(
+        context: context,
+        anchorKey: _addFileKey,
+        actions: [
+          PopoverAction(
+            icon: Icons.photo_library_rounded,
+            label: 'Choose from gallery',
+            onSelected: _fromGallery,
+          ),
+          PopoverAction(
+            icon: Icons.photo_camera_rounded,
+            label: 'Take a photo',
+            onSelected: _fromCamera,
+          ),
+        ],
+      );
+
+  /// Several at once from the gallery, up to what is left. The picker is
+  /// asked for 1600 px at quality 85, so HEIC arrives as a JPEG that fits
+  /// under [kCaseFileMaxBytes] without a crop step.
+  Future<void> _fromGallery() async {
+    final slots = kCaseFilesPerReport - _files.length;
+    // Read before the first await, as in _send: a pick takes as long as the
+    // traveller takes, and Back works throughout.
+    final messenger = ScaffoldMessenger.of(context);
+    final List<XFile> picked;
+    try {
+      // The shipped gallery pick, shared with a spot's own photos rather
+      // than copied: 1600 px at quality 85 is what keeps a HEIC shot under
+      // the server's cap, and a second copy of those numbers is a second
+      // place to forget when the cap moves.
+      picked = await multiPickSeam(limit: slots);
+    } catch (e) {
+      messenger.showSnackBar(
+          SnackBar(content: Text(PhotoCrop.failureMessage(e))));
+      return;
+    }
+    // Nothing picked is a change of mind, and must stay silent.
+    if (picked.isEmpty) return;
+    // Some pickers ignore the limit; a report still carries only so many.
+    if (picked.length > slots) {
+      messenger.showSnackBar(SnackBar(
+          content: Text('A report carries $kCaseFilesPerReport pictures, so '
+              'the first $slots ${slots == 1 ? 'was' : 'were'} kept.')));
+    }
+    final added = <Uint8List>[];
+    var skipped = 0;
+    for (final file in picked.take(slots)) {
+      final bytes = await file.readAsBytes();
+      if (bytes.length > kCaseFileMaxBytes) {
+        skipped++;
+        continue;
+      }
+      added.add(bytes);
+    }
+    if (skipped > 0) {
+      messenger.showSnackBar(SnackBar(content: Text(_tooBigMessage(skipped))));
+    }
+    if (!mounted) return;
+    setState(() => _files.addAll(added));
+  }
+
+  /// One from the camera. [PhotoShape.visit] is 1600 px at quality 85 with
+  /// the frame unlocked -- the same output as the gallery's pick, so both
+  /// paths hand over comparable JPEG bytes.
+  Future<void> _fromCamera() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final Uint8List? bytes;
+    try {
+      bytes = await PhotoCrop.pick(
+          source: ImageSource.camera, shape: PhotoShape.visit);
+    } catch (e) {
+      messenger.showSnackBar(
+          SnackBar(content: Text(PhotoCrop.failureMessage(e))));
+      return;
+    }
+    if (bytes == null) return;
+    if (bytes.length > kCaseFileMaxBytes) {
+      messenger.showSnackBar(SnackBar(content: Text(_tooBigMessage(1))));
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _files.add(bytes!));
+  }
+
+  /// What was left out, and why, in the traveller's terms: the others still
+  /// went in, so this says how many did not rather than that it failed.
+  static String _tooBigMessage(int count) => count == 1
+      ? 'One picture was over 10 MB, so it was left out.'
+      : '$count pictures were over 10 MB, so they were left out.';
+
   /// Send the report. [reason] arrives as an argument because the button is
   /// disabled without one, so the state cannot be read back as null here.
   ///
@@ -201,6 +327,7 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
   Widget build(BuildContext context) {
     final reason = _reason;
     final note = _note;
+    final slots = kCaseFilesPerReport - _files.length;
     return Scaffold(
       backgroundColor: GoYo.ground,
       body: SafeArea(
@@ -246,6 +373,30 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
               enabled: !_sending,
               textCapitalization: TextCapitalization.sentences,
             ),
+            if (!_sending) ...[
+              const SizedBox(height: GoYoSpace.section),
+              SoftGroup(
+                children: [
+                  if (_files.isNotEmpty) _strip(),
+                  SoftListRow(
+                    key: _addFileKey,
+                    icon: Icons.add_photo_alternate_outlined,
+                    title: _files.isEmpty
+                        ? 'Add a picture'
+                        : 'Add another picture',
+                    // A full strip is a disabled row that says why, not a
+                    // row that quietly does nothing when pressed.
+                    subtitle: slots == 0
+                        ? 'Five pictures is all a report carries.'
+                        : '$slots ${slots == 1 ? 'picture' : 'pictures'} can '
+                            'still go with this report.',
+                    chevron: false,
+                    enabled: slots > 0,
+                    onTap: slots > 0 ? _addFile : null,
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: GoYoSpace.xl),
             SoftButton.primary(
               label: 'Send report',
@@ -289,6 +440,61 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
                   Text("Another traveller's photo of this spot",
                       style: GoYoType.caption),
                 ],
+              ),
+            ),
+          ],
+        ),
+      );
+
+  /// The pictures picked so far, each with a round x to take it off again.
+  /// Horizontal and scrollable: five thumbnails are wider than a small
+  /// phone's card. Every one is built, not only the ones in view -- five is
+  /// the most there can ever be, and a strip that drops the last thumbnail
+  /// off the end of a narrow screen would be hiding a picture that IS going
+  /// up with the report.
+  Widget _strip() => Padding(
+        padding: const EdgeInsets.symmetric(
+            horizontal: GoYoSpace.lg, vertical: GoYoSpace.md),
+        child: SizedBox(
+          height: _thumbSize,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (var index = 0; index < _files.length; index++) ...[
+                  if (index > 0) const SizedBox(width: GoYoSpace.sm),
+                  _fileThumb(index),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+
+  /// One picked picture, drawn from the bytes in hand.
+  Widget _fileThumb(int index) => SizedBox(
+        width: _thumbSize,
+        height: _thumbSize,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(GoYoRadius.chip),
+                child: Image(
+                    image: MemoryImage(_files[index]), fit: BoxFit.cover),
+              ),
+            ),
+            // Inside the corner, not over it: an overhanging control would be
+            // clipped by the strip that scrolls it.
+            Positioned(
+              top: 2,
+              right: 2,
+              child: SoftIconButton(
+                icon: Icons.close_rounded,
+                tooltip: 'Remove this picture',
+                circle: true,
+                size: 26,
+                onPressed: () => setState(() => _files.removeAt(index)),
               ),
             ),
           ],

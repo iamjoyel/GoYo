@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/models/photo_report_reason.dart';
 import 'package:flutter_app/photo_report_page.dart';
+import 'package:flutter_app/services/photo_crop.dart';
+import 'package:flutter_app/services/photo_safety.dart';
 import 'package:flutter_app/services/support_service.dart';
 import 'package:flutter_app/services/visit_photos.dart';
 import 'package:flutter_app/widgets/place_image.dart';
@@ -14,6 +16,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image_cropper/image_cropper.dart';
+import 'package:image_picker/image_picker.dart';
 
 /// The page a traveller writes a photo report on.
 ///
@@ -29,6 +33,14 @@ import 'package:http/testing.dart';
 /// The rest pin what the page may not do: send twice while a send is in
 /// flight, send with no category, let what was typed past the server's cap,
 /// or trap anyone on the page while a send is out.
+///
+/// The pictures a report carries are the last group. Two of those tests are
+/// about limits the server also holds (`CASE_FILES_PER_REPORT` = 5 and
+/// `CASE_FILE_MAX_BYTES` = 10 MB), caught here while the traveller is still
+/// choosing rather than as a 400 against a finished report. One is about
+/// what must NOT happen: the on-device NSFW check never sees these bytes,
+/// because a report whose whole point is explicit content would be the first
+/// thing that check refused.
 void main() {
   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
 
@@ -47,6 +59,17 @@ void main() {
         MockClient((_) async => http.Response('no client in this test', 503));
     SupportService.client =
         MockClient((_) async => http.Response('no client in this test', 503));
+  });
+
+  /// The picker seams go back to refusing for the same reason, and the
+  /// safety override with them: a test added later that picks without
+  /// installing a seam must fail loudly rather than open the real gallery.
+  tearDown(() {
+    multiPickSeam =
+        ({required int limit}) async => throw StateError('no picker here');
+    PhotoCrop.pickSeam =
+        ({required ImageSource source}) async => throw StateError('no picker');
+    PhotoSafety.resetForTest();
   });
 
   const received = '{"status":"reported","case_ref":"GY-7K2M4Q",'
@@ -457,4 +480,301 @@ void main() {
     expect(find.text('Spam'), findsOneWidget, reason: 'the chooser is open');
     expect(find.byType(BottomSheet), findsNothing);
   });
+  // ── The pictures a report carries ────────────────────────────────────────
+
+  /// A one-pixel PNG. The strip draws what it was handed, so a test's picks
+  /// have to be bytes a decoder accepts.
+  final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ'
+      'AAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=');
+
+  /// What the gallery was asked for, each time it was opened.
+  late List<int> limits;
+
+  /// The gallery hands back [files], whatever it was asked for: pickers do
+  /// ignore the limit, which is the whole reason the page re-checks.
+  void serveGallery(List<Uint8List> files) {
+    limits = [];
+    multiPickSeam = ({required int limit}) async {
+      limits.add(limit);
+      return [for (final bytes in files) XFile.fromData(bytes)];
+    };
+  }
+
+  /// The camera hands back [bytes], or nothing when [bytes] is null.
+  void serveCamera(Uint8List? bytes) {
+    PhotoCrop.pickSeam =
+        ({required ImageSource source}) async => XFile('/camera/shot.jpg');
+    PhotoCrop.cropSeam = ({
+      required String sourcePath,
+      int? maxWidth,
+      int? maxHeight,
+      CropAspectRatio? aspectRatio,
+      ImageCompressFormat compressFormat = ImageCompressFormat.jpg,
+      int compressQuality = 90,
+      List<PlatformUiSettings>? uiSettings,
+    }) async =>
+        bytes == null ? null : _InMemoryCrop(bytes);
+  }
+
+  /// The pictures on the strip. Each is drawn from the bytes in hand, which
+  /// is what makes it a [MemoryImage] and not the page's [PlaceImage].
+  Finder thumbs() => find.byWidgetPredicate(
+      (w) => w is Image && w.image is MemoryImage,
+      description: 'a picked picture');
+
+  /// The row that opens the chooser, whichever of its two titles it carries.
+  SoftListRow addRow(WidgetTester tester) => tester.widget<SoftListRow>(
+      find.byWidgetPredicate((w) => w is SoftListRow && w.icon == Icons.add_photo_alternate_outlined));
+
+  /// Open the chooser and take [from] -- 'Choose from gallery' or 'Take a
+  /// photo'. The popover's own animation has to settle: flutter_test will
+  /// not end a test still holding its timer.
+  Future<void> addPicture(WidgetTester tester, String from) async {
+    final row = find.text(addRow(tester).title);
+    await tester.ensureVisible(row);
+    await tester.pump();
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing,
+        reason: 'the house rule: a popover, never a sheet');
+    await tester.tap(find.text(from));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('five pictures fill the strip, and the row then says so',
+      (tester) async {
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+    serveGallery([png, png, png]);
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Choose from gallery');
+    expect(thumbs(), findsNWidgets(3));
+
+    serveGallery([png, png]);
+    await addPicture(tester, 'Choose from gallery');
+
+    expect(thumbs(), findsNWidgets(5));
+    expect(limits.single, 2, reason: 'the gallery is asked for what is left');
+    // The cap reached is a disabled row that says why, not a row that
+    // quietly does nothing when pressed.
+    expect(addRow(tester).onTap, isNull);
+    expect(addRow(tester).enabled, isFalse,
+        reason: 'a row that takes no taps has to look like one');
+    expect(find.text('Five pictures is all a report carries.'), findsOneWidget);
+  });
+
+  testWidgets('a sixth picture is refused, and the strip still holds five',
+      (tester) async {
+    // CASE_FILES_PER_REPORT = 5 (main.py:13579): the server claims the first
+    // five and ignores the rest, so a sixth shown on the strip would be a
+    // picture the traveller believes they sent.
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+    serveGallery([png, png, png, png, png, png]);
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Choose from gallery');
+
+    expect(thumbs(), findsNWidgets(5));
+    expect(
+        find.text(
+            'A report carries 5 pictures, so the first 5 were kept.'),
+        findsOneWidget);
+  });
+
+  testWidgets('taking one off frees a slot', (tester) async {
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+    serveGallery([png, png, png, png, png]);
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Choose from gallery');
+    expect(addRow(tester).onTap, isNull);
+
+    await tester.tap(find.bySemanticsLabel('Remove this picture').first);
+    await tester.pumpAndSettle();
+
+    expect(thumbs(), findsNWidgets(4));
+    expect(addRow(tester).onTap, isNotNull,
+        reason: 'the slot that was freed can be filled again');
+    expect(find.text('1 picture can still go with this report.'),
+        findsOneWidget);
+  });
+
+  testWidgets('a picture over the limit is left out and the others go in',
+      (tester) async {
+    // CASE_FILE_MAX_BYTES = 10 MB (main.py:364). Said here, beside the ones
+    // that went in, rather than as a 400 after Send.
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+    final huge = Uint8List(kCaseFileMaxBytes + 1);
+    serveGallery([png, huge, png]);
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Choose from gallery');
+
+    expect(thumbs(), findsNWidgets(2), reason: 'its siblings still went in');
+    expect(find.text('One picture was over 10 MB, so it was left out.'),
+        findsOneWidget);
+  });
+
+  testWidgets('a cancelled pick says nothing', (tester) async {
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+    serveGallery([]);
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Choose from gallery');
+
+    expect(thumbs(), findsNothing);
+    expect(find.byType(SnackBar), findsNothing,
+        reason: 'a change of mind is not a failure');
+  });
+
+  testWidgets('a picker that fails says what to do about it', (tester) async {
+    // A refused permission, the common one: no picture will work until it is
+    // given back in Settings, so "try another photo" is the wrong advice.
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+    final denied = PlatformException(code: 'photo_access_denied');
+    multiPickSeam = ({required int limit}) async => throw denied;
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Choose from gallery');
+
+    expect(thumbs(), findsNothing);
+    expect(find.text(PhotoCrop.failureMessage(denied)), findsOneWidget);
+  });
+
+  testWidgets('the camera adds exactly one', (tester) async {
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+    serveCamera(png);
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Take a photo');
+
+    expect(thumbs(), findsOneWidget);
+    expect(find.text('4 pictures can still go with this report.'),
+        findsOneWidget);
+  });
+
+  testWidgets('a camera shot over the limit is left out too', (tester) async {
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+    serveCamera(Uint8List(kCaseFileMaxBytes + 1));
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Take a photo');
+
+    expect(thumbs(), findsNothing);
+    expect(find.text('One picture was over 10 MB, so it was left out.'),
+        findsOneWidget);
+  });
+
+  testWidgets('a camera shot nobody kept says nothing', (tester) async {
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+    serveCamera(null);
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Take a photo');
+
+    expect(thumbs(), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('the pictures cannot be changed while the report is going up',
+      (tester) async {
+    // The same rule the category row follows: nothing may be added or taken
+    // off a report that is already on its way.
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    final hold = Completer<http.Response>();
+    serveReports((_) => hold.future);
+    serveGallery([png]);
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Choose from gallery');
+    expect(thumbs(), findsOneWidget);
+
+    await tapSend(tester);
+
+    expect(thumbs(), findsNothing);
+    expect(find.byIcon(Icons.add_photo_alternate_outlined), findsNothing,
+        reason: 'nothing to press while the report is in flight');
+
+    hold.complete(http.Response(received, 200));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('the photo safety check never sees a report\'s pictures',
+      (tester) async {
+    // Deliberate, and the one assertion here that is about something not
+    // happening. Evidence of explicit content is the whole point of an
+    // explicit-content report, so PhotoSafety would refuse exactly the
+    // reports that matter most. The server agrees: _store_case_file
+    // (main.py:700) is the one upload path that skips the check.
+    //
+    // Reset before the override is installed: `check` caches its verdicts,
+    // and a cached one would leave the override unused for the wrong reason.
+    PhotoSafety.resetForTest();
+    var consulted = false;
+    PhotoSafety.classifierOverride = (bytes) async {
+      consulted = true;
+      return <double>[0, 1];
+    };
+    serveCategories([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReports((_) => http.Response(received, 200));
+    serveGallery([png, png]);
+    serveCamera(png);
+
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Choose from gallery');
+    await addPicture(tester, 'Take a photo');
+
+    expect(thumbs(), findsNWidgets(3), reason: 'all three went in');
+    expect(consulted, isFalse);
+    expect(find.text(PhotoSafety.refusedMessage), findsNothing);
+  });
+}
+
+/// The cropper's output, without a file on disk: [PhotoCrop.pick] reads the
+/// bytes and then deletes the path, and a path that is not there is already
+/// handled.
+class _InMemoryCrop implements CroppedFile {
+  _InMemoryCrop(this._bytes);
+
+  final Uint8List _bytes;
+
+  @override
+  String get path => '/cache/report_file_test.jpg';
+
+  @override
+  Future<Uint8List> readAsBytes() async => _bytes;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

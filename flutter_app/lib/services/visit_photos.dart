@@ -92,7 +92,13 @@ Future<bool> addVisitPhoto(
 /// The gallery's multi-pick, as a seam tests stand in for. Resized and
 /// re-encoded by the picker (there is no crop step for several at once), so
 /// what uploads is a JPEG under the server's size limit.
-@visibleForTesting
+///
+/// Deliberately not `@visibleForTesting`: the report page picks its evidence
+/// through this too (photo_report_page.dart), so the annotation would be a
+/// false statement about who may call it, and the one `ignore` in lib/ that
+/// silences a real analyzer diagnostic rather than one of our own token
+/// tests. What keeps a real `ImagePicker` out of a test run is the field
+/// being lazy, not the annotation.
 Future<List<XFile>> Function({required int limit}) multiPickSeam =
     ({required int limit}) => ImagePicker().pickMultiImage(
           limit: limit,
