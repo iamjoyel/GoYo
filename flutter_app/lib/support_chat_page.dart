@@ -1,12 +1,29 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
+import 'services/photo_crop.dart';
 import 'services/support_service.dart';
+import 'services/visit_photos.dart';
+import 'widgets/action_popover.dart';
 import 'widgets/case_image.dart';
 import 'widgets/place_image.dart';
 import 'widgets/soft.dart';
 import 'widgets/support_identity.dart';
+
+/// The most one message may carry, matching `SUPPORT_MAX_LEN`
+/// (backend/main.py:7636). The field stops here so the traveller meets the
+/// limit while they are still writing: the server does not trim what is over
+/// it, it answers 400 and the end of a long message would be lost to it.
+const int kSupportMaxLen = 2000;
+
+/// How many pictures one message may carry, matching
+/// `SUPPORT_FILES_PER_MESSAGE` (backend/main.py:7808). The fourth is refused
+/// while picking rather than silently dropped when the message is posted.
+const int kSupportFilesPerMessage = 3;
 
 /// One support conversation, read from the top: the general thread every
 /// account has, or a case's own.
@@ -48,10 +65,34 @@ class _SupportChatPageState extends State<SupportChatPage> {
   SupportFailure? _failure;
   bool _loading = true;
 
+  /// What is being written, read on every keystroke by the composer's own
+  /// [ValueListenableBuilder]: whether Send is offered at all turns on it.
+  final _draft = TextEditingController();
+
+  /// The control the gallery-or-camera choice comes out of, so the choice
+  /// appears to grow from the thing it changes.
+  final _attachKey = GlobalKey();
+
+  /// The pictures picked for the message being written, each with the token
+  /// it has already won, if any. Held as bytes for the same reason
+  /// photo_report_page.dart holds them: the strip is drawn from these, and
+  /// [XFile.path] is empty on some pickers and in widget tests.
+  final List<_Picked> _picked = [];
+
+  /// A post is out. Send takes no taps while it is, and neither does the
+  /// attach control: the tokens going up belong to the message in flight.
+  bool _sending = false;
+
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _draft.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -93,6 +134,7 @@ class _SupportChatPageState extends State<SupportChatPage> {
             ),
             ?_caseCard(),
             Expanded(child: _body()),
+            ?_composer(),
           ],
         ),
       ),
@@ -308,9 +350,10 @@ class _SupportChatPageState extends State<SupportChatPage> {
         child: SoftEmptyState(
           icon: Icons.forum_outlined,
           title: 'No messages yet',
-          // Neither half of the old line held: there is nothing to write in
-          // until the composer lands, a reporter has already told us what
-          // went wrong, and nothing the server sends supports a day.
+          // Neither half of the old line held: a reporter has already told
+          // us what went wrong, and nothing the server sends supports a day.
+          // It does not invite them to write either -- the composer sitting
+          // under this empty state is the invitation, and in its own words.
           message: 'Messages between you and support will show up here.',
         ),
       );
@@ -324,8 +367,12 @@ class _SupportChatPageState extends State<SupportChatPage> {
       // measures short, which left the page resting above the last word with
       // nothing to correct it.
       reverse: true,
+      // The gap under the newest message was a page's worth of bottom margin
+      // when nothing followed the thread. The composer follows it now, and
+      // 24px of ground between the last word and the box you answer it in
+      // reads as a gap in the conversation rather than as breathing room.
       padding: const EdgeInsets.fromLTRB(
-          GoYoSpace.xl, GoYoSpace.sm, GoYoSpace.xl, GoYoSpace.xxl),
+          GoYoSpace.xl, GoYoSpace.sm, GoYoSpace.xl, GoYoSpace.sm),
       itemCount: messages.length,
       // The server sends them oldest first; read back to front into a sliver
       // that grows upwards, that is still oldest at the top and the last word
@@ -333,6 +380,383 @@ class _SupportChatPageState extends State<SupportChatPage> {
       itemBuilder: (_, i) => _message(messages[messages.length - 1 - i]),
     );
   }
+
+  /// Where a message is written, under the thread.
+  ///
+  /// Null in every state but the loaded one, and that is the whole decision:
+  /// while [_loading] we do not yet know whether this conversation is the
+  /// traveller's to write in, and after a failure there is nothing here to
+  /// write into. A settled refusal is the case that makes it plain -- a 404
+  /// draws the quiet empty state, and a composer under it would be a box that
+  /// can only ever answer 404 again, with whatever was typed in it lost. A
+  /// failure worth another ask already offers Try again, which is the one
+  /// control that can change the answer. An empty but loaded conversation
+  /// DOES get one: the general thread starts empty, and starting it is what
+  /// the composer is for.
+  ///
+  /// Only the third of those three clauses can be told apart by a test today,
+  /// and the suite says so: both of the others are implied by `_thread ==
+  /// null`, because [_load] is the only thing that fills it and a failure
+  /// leaves it as it found it. They are written out anyway because [_load] is
+  /// re-entrant -- it raises `_loading` without dropping the thread it already
+  /// has -- so the day anything calls it a second time, those clauses are what
+  /// keeps a composer from sitting over a half-loaded conversation.
+  ///
+  /// Fixed chrome below the list rather than a row of it, for the same reason
+  /// as [_caseCard] above it: [_body]'s sliver is reversed, so a composer
+  /// built into it would scroll away with the thread.
+  ///
+  /// The keyboard is left to the [Scaffold], whose `resizeToAvoidBottomInset`
+  /// is on by default and shrinks the body by the inset -- the [Expanded]
+  /// thread gives up the height and this row rides up on top of the keys. A
+  /// `viewInsets` padding of our own here would add that height a second time.
+  Widget? _composer() {
+    if (_loading || _failure != null || _thread == null) return null;
+    final slots = kSupportFilesPerMessage - _picked.length;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: GoYo.ground,
+        // A hairline, so the thread ends where the composer begins even when
+        // the last bubble is pale: both sit on the same ground.
+        border: Border(top: BorderSide(color: GoYo.line)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+            GoYoSpace.lg, GoYoSpace.sm, GoYoSpace.lg, GoYoSpace.sm),
+        // Rebuilt on every keystroke, because what is typed is what decides
+        // whether Send is offered. Listening to the controller rather than
+        // calling setState from onChanged keeps the rebuild to this row
+        // instead of to the whole thread above it.
+        child: ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _draft,
+          builder: (context, value, _) {
+            // Trimmed, exactly as the server trims it before judging whether
+            // there is anything to send: `sanitize_text(...).strip()` and then
+            // 400 "Message is empty" (backend/main.py:8060). A draft of
+            // nothing but spaces has to read as empty here too, or Send
+            // lights up and earns that 400.
+            final canSend = !_sending &&
+                (value.text.trim().isNotEmpty || _picked.isNotEmpty);
+            final note = _note(value.text);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_picked.isNotEmpty) _strip(),
+                Row(
+                  // Bottom, so both controls stay beside the last line as the
+                  // field grows upwards under a long message.
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    SoftIconButton(
+                      key: _attachKey,
+                      icon: Icons.add_photo_alternate_outlined,
+                      tooltip: 'Add a picture',
+                      // A full strip takes no taps, and the note below says
+                      // why: a control that quietly does nothing when pressed
+                      // reads as a broken app.
+                      onPressed: _sending || slots == 0 ? null : _attach,
+                    ),
+                    const SizedBox(width: GoYoSpace.sm),
+                    Expanded(
+                      child: SoftField(
+                        controller: _draft,
+                        hint: 'Write a message',
+                        // The field's own counter is the live count, so the
+                        // number shown and the number enforced are one thing.
+                        // It counts grapheme clusters and the server counts
+                        // code points, which agree on everything but long runs
+                        // of flags and other multi-code-point characters; the
+                        // server stays the judge and says so in its own words
+                        // if it ever disagrees.
+                        maxLength: kSupportMaxLen,
+                        // Grows to four lines and then scrolls: a paragraph is
+                        // readable while it is written, without the composer
+                        // eating the conversation it is about.
+                        maxLines: 4,
+                        enabled: !_sending,
+                        textCapitalization: TextCapitalization.sentences,
+                      ),
+                    ),
+                    const SizedBox(width: GoYoSpace.sm),
+                    SoftIconButton(
+                      icon: Icons.send_rounded,
+                      tooltip: 'Send',
+                      filled: canSend,
+                      busy: _sending,
+                      onPressed: canSend ? _send : null,
+                    ),
+                  ],
+                ),
+                if (note != null) ...[
+                  const SizedBox(height: GoYoSpace.xs),
+                  Text(note, style: GoYoType.caption),
+                ],
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Why Send cannot be pressed, in the traveller's terms, or what the strip
+  /// is refusing and why -- the pattern photo_report_page.dart's own `_note`
+  /// sets. A grey control with nothing beside it is a dead end.
+  ///
+  /// The three cases cannot collide: a full strip is always something to
+  /// send, so it is never also the empty draft.
+  String? _note(String text) {
+    if (_sending) return 'Sending your message…';
+    if (text.trim().isEmpty && _picked.isEmpty) {
+      return 'Write a message, or add a picture, to send it.';
+    }
+    if (_picked.length >= kSupportFilesPerMessage) {
+      return '$kSupportFilesPerMessage pictures is all one message carries.';
+    }
+    return null;
+  }
+
+  /// Where a picture comes from. Two choices and nothing to read, so a
+  /// popover out of the control rather than a sheet.
+  ///
+  /// Nothing picked here goes through `PhotoSafety` or `PhotoCheckPopover`,
+  /// and that is deliberate -- the same decision photo_report_page.dart makes
+  /// and for the same reason. This is evidence in a support conversation,
+  /// often of the very thing being reported, so an on-device check would
+  /// refuse exactly the messages that matter most. The server agrees:
+  /// `_store_case_file` (backend/main.py:700) is the one upload path that
+  /// does not run the safety check.
+  Future<void> _attach() => ActionPopover.show(
+        context: context,
+        anchorKey: _attachKey,
+        actions: [
+          PopoverAction(
+            icon: Icons.photo_library_rounded,
+            label: 'Choose from gallery',
+            onSelected: _fromGallery,
+          ),
+          PopoverAction(
+            icon: Icons.photo_camera_rounded,
+            label: 'Take a photo',
+            onSelected: _fromCamera,
+          ),
+        ],
+      );
+
+  /// Several at once from the gallery, up to what is left. The shipped pick,
+  /// shared with a spot's own photos and with a report's evidence rather than
+  /// copied: 1600 px at quality 85 is what keeps a HEIC shot under the
+  /// server's cap, and a second copy of those numbers is a second place to
+  /// forget when the cap moves.
+  Future<void> _fromGallery() async {
+    final slots = kSupportFilesPerMessage - _picked.length;
+    // Read before the first await: a pick takes as long as the traveller
+    // takes, and Back works throughout. The messenger is the app's, so it
+    // outlives the page.
+    final messenger = ScaffoldMessenger.of(context);
+    final List<XFile> picked;
+    try {
+      picked = await multiPickSeam(limit: slots);
+    } catch (e) {
+      messenger
+          .showSnackBar(SnackBar(content: Text(PhotoCrop.failureMessage(e))));
+      return;
+    }
+    // Nothing picked is a change of mind, and must stay silent.
+    if (picked.isEmpty) return;
+    // Some pickers ignore the limit; a message still carries only so many.
+    if (picked.length > slots) {
+      messenger.showSnackBar(SnackBar(
+          content: Text(
+              'A message carries $kSupportFilesPerMessage pictures, so the '
+              'first $slots ${slots == 1 ? 'was' : 'were'} kept.')));
+    }
+    final added = <_Picked>[];
+    var skipped = 0;
+    for (final file in picked.take(slots)) {
+      final bytes = await file.readAsBytes();
+      if (bytes.length > kCaseFileMaxBytes) {
+        skipped++;
+        continue;
+      }
+      added.add(_Picked(bytes));
+    }
+    if (skipped > 0) {
+      messenger.showSnackBar(SnackBar(content: Text(_tooBigMessage(skipped))));
+    }
+    if (!mounted) return;
+    setState(() => _picked.addAll(added));
+  }
+
+  /// One from the camera. [PhotoShape.visit] is 1600 px at quality 85 with
+  /// the frame unlocked -- the same output as the gallery's pick, so both
+  /// paths hand over comparable JPEG bytes.
+  Future<void> _fromCamera() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final Uint8List? bytes;
+    try {
+      bytes = await PhotoCrop.pick(
+          source: ImageSource.camera, shape: PhotoShape.visit);
+    } catch (e) {
+      messenger
+          .showSnackBar(SnackBar(content: Text(PhotoCrop.failureMessage(e))));
+      return;
+    }
+    if (bytes == null) return;
+    if (bytes.length > kCaseFileMaxBytes) {
+      messenger.showSnackBar(SnackBar(content: Text(_tooBigMessage(1))));
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _picked.add(_Picked(bytes!)));
+  }
+
+  /// What was left out, and why: the others still went in, so this says how
+  /// many did not rather than that it failed. The 10 MB is
+  /// [kCaseFileMaxBytes] said in the traveller's units.
+  static String _tooBigMessage(int count) => count == 1
+      ? 'One picture was over 10 MB, so it was left out.'
+      : '$count pictures were over 10 MB, so they were left out.';
+
+  /// Post what has been written. The button is nulled without something to
+  /// send, so neither the text nor the files can be empty here -- and the
+  /// service refuses an empty send of its own accord anyway.
+  Future<void> _send() async {
+    if (_sending) return;
+    // Read before the await, as in the pickers above.
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _sending = true);
+    // Every picture first, then one message naming them: `_claim_support_file`
+    // can only claim a token that already exists (backend/main.py:8060), so a
+    // message posted first would arrive with its evidence missing and there
+    // would be no second message to put the pictures in.
+    for (var index = 0; index < _picked.length; index++) {
+      final file = _picked[index];
+      // A token already won is kept rather than won again. The server sweeps
+      // one nothing claims after a day, so a second press after a picture or
+      // two had landed re-sends only what is still missing -- on the weak
+      // connection that caused the first failure, that is the traveller's
+      // data and their wait.
+      if (file.token == null) {
+        try {
+          final upload = await const SupportService().uploadFile(file.bytes);
+          file.token = upload.token;
+        } on SupportFailure catch (e) {
+          // Which one, as the traveller sees them on the strip, and no
+          // message at all: posting now would send words that claim a picture
+          // the server never got.
+          messenger.showSnackBar(SnackBar(
+              content:
+                  Text("Picture ${index + 1} didn't go up. ${e.message}")));
+          if (!mounted) return;
+          setState(() => _sending = false);
+          return;
+        }
+      }
+      if (!mounted) return;
+    }
+    // Only what an upload actually won; `send` leaves an empty list out of
+    // the body rather than claiming nothing.
+    final tokens = [
+      for (final file in _picked)
+        if (file.token != null) file.token!,
+    ];
+    final SupportMessageItem posted;
+    try {
+      posted = await const SupportService()
+          .send(widget.ref, text: _draft.text, fileTokens: tokens);
+    } on SupportFailure catch (e) {
+      if (!mounted) return;
+      setState(() => _sending = false);
+      // The words stay in the field and the pictures on the strip either way:
+      // they are the traveller's, and nothing here may throw them away to
+      // make room for an error. What changes is the tense, off the same
+      // reasoning as [_worthAnotherAsk] -- the shared rate limit (15 in ten
+      // minutes, 60 a day) and a dead zone both lift, so pressing Send again
+      // is honest advice; a 403 or a 404 would refuse this message for ever,
+      // and inviting another press would be sending them in a circle.
+      messenger.showSnackBar(SnackBar(
+          content: Text(_worthAnotherAsk(e)
+              ? "Your message wasn't sent. ${e.message}"
+              : "Your message can't be sent. ${e.message}")));
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      _draft.clear();
+      _picked.clear();
+      final thread = _thread;
+      // The server's own message object, never a bubble built from the draft:
+      // [SupportMessageItem.key] is what this list is keyed by and what a
+      // re-fetch dedupes against, and `created_at` is the server's stamp. A
+      // locally built bubble would carry a key nothing dedupes and a clock
+      // that is whatever the phone thinks the time is.
+      if (thread != null) {
+        _thread = (
+          conversation: thread.conversation,
+          messages: [...thread.messages, posted],
+        );
+      }
+    });
+  }
+
+  /// The pictures picked for the message being written, each with a round x
+  /// to take it off again.
+  ///
+  /// Every one is built rather than laid out lazily: three is the most there
+  /// can ever be, three 64 px tiles fit the narrowest phone, and a strip that
+  /// dropped the last tile off the end would be hiding a picture that IS
+  /// going up with the message.
+  Widget _strip() => Padding(
+        padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
+        child: Row(
+          children: [
+            for (var index = 0; index < _picked.length; index++) ...[
+              if (index > 0) const SizedBox(width: GoYoSpace.sm),
+              _pickedThumb(index),
+            ],
+          ],
+        ),
+      );
+
+  /// One picked picture, drawn from the bytes in hand.
+  Widget _pickedThumb(int index) => SizedBox(
+        width: _pickedSize,
+        height: _pickedSize,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(GoYoRadius.chip),
+                child: Image(
+                    image: MemoryImage(_picked[index].bytes),
+                    fit: BoxFit.cover),
+              ),
+            ),
+            // Inside the corner, not over it: an overhanging control would be
+            // clipped by the row's own edge.
+            Positioned(
+              top: 2,
+              right: 2,
+              child: SoftIconButton(
+                icon: Icons.close_rounded,
+                tooltip: 'Remove this picture',
+                circle: true,
+                size: 26,
+                // Not while the post is out: the tokens going up belong to
+                // this list, and taking a picture off under them is how a
+                // message ends up naming a token for a picture that was
+                // removed.
+                onPressed: _sending
+                    ? null
+                    : () => setState(() => _picked.removeAt(index)),
+              ),
+            ),
+          ],
+        ),
+      );
 
   /// A message is a bubble unless the server called it a status.
   ///
@@ -566,6 +990,31 @@ class _CaseFileView extends StatelessWidget {
         ),
       );
 }
+
+/// One picked picture: the bytes the strip draws, and the token the upload
+/// won for them, once it has.
+///
+/// The two travel as one object rather than as two lists side by side
+/// precisely so that taking a picture off the strip takes its token with it
+/// -- parallel lists would let the indexes slip, and the message would then
+/// name a token belonging to a picture the traveller had removed. The same
+/// shape photo_report_page.dart's own `_Picked` has, and private to each
+/// page for the same reason the pages are separate: what a report carries is
+/// the server's business per route, and this one's cap is three.
+class _Picked {
+  _Picked(this.bytes);
+
+  final Uint8List bytes;
+
+  /// What `/api/app/support/files` handed back, or null while it has not been
+  /// sent (or an attempt failed before reaching it).
+  String? token;
+}
+
+/// One picked picture's tile under the composer, the same 64 px square the
+/// report page puts its evidence on: the two readings of "pictures I am
+/// sending GoYo" look like one thing.
+const double _pickedSize = 64;
 
 /// The reported photo's side in the case card, the same square
 /// photo_report_page.dart draws the very same photo at when the report is

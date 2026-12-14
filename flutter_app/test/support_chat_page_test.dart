@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_app/api_config.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/services/case_file_cache.dart';
+import 'package:flutter_app/services/photo_crop.dart';
 import 'package:flutter_app/services/support_service.dart';
+import 'package:flutter_app/services/visit_photos.dart';
 import 'package:flutter_app/support_chat_page.dart';
 import 'package:flutter_app/widgets/case_image.dart';
 import 'package:flutter_app/widgets/place_image.dart';
@@ -15,6 +19,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image_cropper/image_cropper.dart';
+import 'package:image_picker/image_picker.dart';
 
 /// The shell of one support conversation: what it asks for, what it paints,
 /// and what it does when the ask fails.
@@ -28,6 +34,15 @@ import 'package:http/testing.dart';
 /// has to be chrome, above the thread, where a message's own text cannot
 /// reach it -- by position for a reader who can see it, and by a header-role
 /// node with words of its own for one who cannot.
+///
+/// The composer at the foot of the page is the sixth. What it must never do
+/// is lie about what was sent: the bubble that appears when a message goes
+/// through is the server's own message object, so its key is the one a
+/// re-fetch dedupes against and its clock is the server's, and the pictures
+/// go up before the message that names them because a token has to exist
+/// before the message can claim it. What it must never do the other way round
+/// is offer Send when the server would refuse: the server strips a message
+/// before judging it empty, so a draft of spaces is empty here too.
 ///
 /// Two more join them with the sender name and the status line. Who is
 /// talking is whoever the server's `sender_name` says, never a name this page
@@ -990,4 +1005,530 @@ void main() {
         lessThan(tester.getTopLeft(tileFor('f-a')).dy),
         reason: 'the words first, then what came with them');
   });
+
+  // -- The composer ---------------------------------------------------------
+  //
+  // Everything below is about writing INTO the thread: what is offered, what
+  // goes on the wire and in which order, and what the page does with the
+  // answer.
+
+  /// Every call the page made, in the order it made them: 'thread' for the
+  /// load, 'upload' for a picture, 'post' for the message. Two counts cannot
+  /// tell "the picture, then the message" from the other way round.
+  late List<String> calls;
+
+  /// Every message posted, and every picture sent, in order.
+  late List<http.Request> posts;
+  late List<http.Request> uploads;
+
+  setUp(() {
+    calls = [];
+    posts = [];
+    uploads = [];
+  });
+
+  /// The picker seams go back to refusing after every test, as they do in
+  /// photo_report_page_test.dart: one added later that attaches a picture
+  /// without installing a seam has to fail loudly rather than open the real
+  /// gallery.
+  tearDown(() {
+    multiPickSeam =
+        ({required int limit}) async => throw StateError('no picker here');
+    PhotoCrop.pickSeam =
+        ({required ImageSource source}) async => throw StateError('no picker');
+  });
+
+  /// One picture accepted, as `/api/app/support/files` answers.
+  http.Response uploaded(String token) => http.Response(
+      json.encode({'file_token': token, 'width': 1, 'height': 1, 'bytes': 70}),
+      200,
+      headers: {'content-type': 'application/json; charset=utf-8'});
+
+  /// One message stored, as the post route answers: exactly one message, in
+  /// the shape `_app_message` sends.
+  http.Response stored(Map<String, dynamic> message) => http.Response(
+      json.encode({'message': message}), 200,
+      headers: {'content-type': 'application/json; charset=utf-8'});
+
+  /// The whole conversation seam: the load, the pictures and the post, from
+  /// the one client, so [calls] is the whole story of what left the page.
+  ///
+  /// [upload] answers the nth picture, counting from 1; the default hands
+  /// back a token named after it, so the tokens a message carries say which
+  /// upload won them.
+  void serveChat(
+    String body, {
+    FutureOr<http.Response> Function(int nth)? upload,
+    FutureOr<http.Response> Function()? post,
+  }) {
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      if (req.method == 'GET') {
+        calls.add('thread');
+        return http.Response(body, 200,
+            headers: {'content-type': 'application/json; charset=utf-8'});
+      }
+      if (req.url.path.endsWith('/api/app/support/files')) {
+        uploads.add(req);
+        calls.add('upload');
+        return upload == null
+            ? uploaded('tok-${uploads.length}')
+            : await upload(uploads.length);
+      }
+      posts.add(req);
+      calls.add('post');
+      return post == null
+          ? stored(message('srv-1', 'Thanks, we have it.', mine: true))
+          : await post();
+    });
+  }
+
+  Map<String, dynamic> bodyOf(http.Request req) =>
+      json.decode(req.body) as Map<String, dynamic>;
+
+  /// The tokens a message named, in order, or null when it named none.
+  List<String>? tokensOf(http.Request req) =>
+      (bodyOf(req)['file_tokens'] as List?)?.cast<String>();
+
+  /// Send, found by the icon it carries rather than by position: while it is
+  /// busy it draws a spinner instead of that icon, so a finder that went
+  /// through the [Icon] could not see the one state this page most has to be
+  /// asked about.
+  final sendButton = find.byWidgetPredicate(
+      (w) => w is SoftIconButton && w.icon == Icons.send_rounded,
+      skipOffstage: false,
+      description: 'the composer\u2019s Send');
+
+  final attachButton = find.byWidgetPredicate(
+      (w) =>
+          w is SoftIconButton && w.icon == Icons.add_photo_alternate_outlined,
+      description: 'the composer\u2019s attach control');
+
+  /// What Send will do if pressed. Asserting this rather than the absence of
+  /// a post is the difference between a button that is disabled and a tap
+  /// that merely failed to land on it.
+  VoidCallback? sendAction(WidgetTester tester) =>
+      tester.widget<SoftIconButton>(sendButton).onPressed;
+
+  /// The composer's field, which is the only one on this page. Built with
+  /// `skipOffstage: false`, like [sendButton] above: the absence assertions
+  /// below are what the composer-state decision rests on, and a finder that
+  /// skips what is offstage cannot tell a widget that is not in the tree from
+  /// one that is merely behind a route.
+  final draftField = find.byType(TextField, skipOffstage: false);
+
+  /// The pictures on the strip. Each is drawn from the bytes in hand, which
+  /// is what makes it a [MemoryImage] rather than one of the thread's own
+  /// [CaseImage] tiles.
+  Finder strip() => find.byWidgetPredicate(
+      (w) => w is Image && w.image is MemoryImage,
+      description: 'a picked picture');
+
+  /// The gallery hands back [files], whatever it was asked for: pickers do
+  /// ignore the limit, which is the whole reason the page re-checks.
+  late List<int> limits;
+  void serveGallery(List<Uint8List> files) {
+    limits = [];
+    multiPickSeam = ({required int limit}) async {
+      limits.add(limit);
+      return [for (final bytes in files) XFile.fromData(bytes)];
+    };
+  }
+
+  /// The camera hands back [bytes], or nothing when [bytes] is null.
+  void serveCamera(Uint8List? bytes) {
+    PhotoCrop.pickSeam =
+        ({required ImageSource source}) async => XFile('/camera/shot.jpg');
+    PhotoCrop.cropSeam = ({
+      required String sourcePath,
+      int? maxWidth,
+      int? maxHeight,
+      CropAspectRatio? aspectRatio,
+      ImageCompressFormat compressFormat = ImageCompressFormat.jpg,
+      int compressQuality = 90,
+      List<PlatformUiSettings>? uiSettings,
+    }) async =>
+        bytes == null ? null : _InMemoryCrop(bytes);
+  }
+
+  /// Open the chooser and take [from] -- 'Choose from gallery' or 'Take a
+  /// photo'. The popover's own animation has to settle: flutter_test will not
+  /// end a test still holding its timer.
+  Future<void> attach(WidgetTester tester, String from) async {
+    await tester.tap(attachButton);
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing,
+        reason: 'the house rule: a popover, never a sheet');
+    await tester.tap(find.text(from));
+    await tester.pumpAndSettle();
+  }
+
+  /// Let a send's awaits run on while it is still in flight.
+  ///
+  /// Not `pumpAndSettle`, for the reason photo_report_page_test.dart gives
+  /// beside the same helper: Send spins for as long as the post is out, so
+  /// settling would pump until the upload's own 60-second deadline
+  /// (support_service.dart:345) fell due inside the fake clock and the held
+  /// picture failed of thirst -- with the offline line on screen to prove it.
+  Future<void> runSend(WidgetTester tester) async {
+    for (var frame = 0; frame < 8; frame++) {
+      await tester.pump();
+    }
+  }
+
+  /// Write [text] and press Send.
+  Future<void> write(WidgetTester tester, String text) async {
+    await tester.enterText(draftField, text);
+    await tester.pump();
+  }
+
+  final somePng = Uint8List.fromList(png);
+
+  testWidgets('a message with one picture posts one token, the picture first',
+      (tester) async {
+    // The order is the whole rule: the server can only claim a token that
+    // already exists, so a message posted first would arrive saying it
+    // carries a picture the server never got.
+    serveChat(thread([message('k1', 'How can we help?')]));
+    serveGallery([somePng]);
+
+    await open(tester);
+    await attach(tester, 'Choose from gallery');
+    await write(tester, 'Here is the photo');
+    await tester.tap(sendButton);
+    await tester.pumpAndSettle();
+
+    expect(calls, ['thread', 'upload', 'post']);
+    expect(tokensOf(posts.single), ['tok-1'],
+        reason: 'one picture is one token, named once');
+    expect(bodyOf(posts.single)['text'], 'Here is the photo');
+    expect(limits.single, kSupportFilesPerMessage,
+        reason: 'the gallery is asked for what is left');
+  });
+
+  testWidgets('a message with no picture posts no upload and no token',
+      (tester) async {
+    serveChat(thread([message('k1', 'How can we help?')]));
+
+    await open(tester);
+    await write(tester, 'Nothing to show, just asking');
+    await tester.tap(sendButton);
+    await tester.pumpAndSettle();
+
+    expect(uploads, isEmpty);
+    expect(bodyOf(posts.single).containsKey('file_tokens'), isFalse,
+        reason: 'no pictures is a field left out, not an empty list');
+  });
+
+  testWidgets("the bubble that appears is the server's message, not the draft",
+      (tester) async {
+    // A key no draft could have invented, and words that are not the ones
+    // typed: the key is what the list is keyed by and what a re-fetch dedupes
+    // against, and `created_at` is the server's stamp. A bubble built here
+    // would carry a key nothing dedupes and whatever the phone thinks the
+    // time is.
+    serveChat(
+      thread([message('k1', 'How can we help?')]),
+      post: () => stored(message('srv-9f2a', 'Stored as the server has it',
+          mine: true, stamp: '2026-12-14T08:30:00')),
+    );
+
+    await open(tester);
+    await write(tester, 'my photo was taken down');
+    await tester.tap(sendButton);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('srv-9f2a')), findsOneWidget,
+        reason: "the server's own key, which the draft never had");
+    expect(find.text('Stored as the server has it'), findsOneWidget);
+    expect(find.text('my photo was taken down'), findsNothing,
+        reason: 'the draft is not the message; the stored one is');
+    expect(find.text('How can we help?'), findsOneWidget,
+        reason: 'and the thread it joined is still there');
+  });
+
+  testWidgets('what was sent leaves the field and the strip', (tester) async {
+    serveChat(thread([message('k1', 'How can we help?')]));
+    serveGallery([somePng]);
+
+    await open(tester);
+    await attach(tester, 'Choose from gallery');
+    await write(tester, 'Here is the photo');
+    await tester.tap(sendButton);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<TextField>(draftField).controller!.text, isEmpty);
+    expect(strip(), findsNothing,
+        reason: 'those pictures are in the thread now, not waiting to go');
+    expect(sendAction(tester), isNull,
+        reason: 'and there is nothing left to send');
+  });
+
+  testWidgets('a fourth picture is refused, and the strip still holds three',
+      (tester) async {
+    // SUPPORT_FILES_PER_MESSAGE = 3 (backend/main.py:7808): the server takes
+    // the first three, so a fourth on the strip would be a picture the
+    // traveller believes they sent.
+    serveChat(thread([message('k1', 'How can we help?')]));
+    serveGallery([somePng, somePng, somePng, somePng]);
+
+    await open(tester);
+    await attach(tester, 'Choose from gallery');
+
+    expect(strip(), findsNWidgets(3));
+    expect(
+        find.text('A message carries 3 pictures, so the first 3 were kept.'),
+        findsOneWidget);
+    expect(tester.widget<SoftIconButton>(attachButton).onPressed, isNull,
+        reason: 'a full strip takes no taps');
+    expect(find.text('3 pictures is all one message carries.'), findsOneWidget,
+        reason: 'and a control that takes no taps has to say why');
+  });
+
+  testWidgets('a picture over the limit is left out, the others go in',
+      (tester) async {
+    // CASE_FILE_MAX_BYTES = 10 MB (backend/main.py:364), said here beside the
+    // ones that went in rather than as a 400 against a finished message.
+    serveChat(thread([message('k1', 'How can we help?')]));
+    serveGallery([somePng, Uint8List(kCaseFileMaxBytes + 1), somePng]);
+
+    await open(tester);
+    await attach(tester, 'Choose from gallery');
+
+    expect(strip(), findsNWidgets(2), reason: 'its siblings still went in');
+    expect(find.text('One picture was over 10 MB, so it was left out.'),
+        findsOneWidget);
+  });
+
+  testWidgets('the camera is offered too, and adds exactly one',
+      (tester) async {
+    serveChat(thread([message('k1', 'How can we help?')]));
+    serveCamera(somePng);
+
+    await open(tester);
+    await attach(tester, 'Take a photo');
+
+    expect(strip(), findsOneWidget);
+    expect(sendAction(tester), isNotNull,
+        reason: 'a picture alone is a message worth sending');
+  });
+
+  testWidgets('a draft of nothing but spaces does not light Send up',
+      (tester) async {
+    // The server strips before it judges: `sanitize_text(...).strip()` and
+    // then 400 "Message is empty" (backend/main.py:8060). A Send offered here
+    // would earn exactly that 400.
+    serveChat(thread([message('k1', 'How can we help?')]));
+
+    await open(tester);
+    expect(sendAction(tester), isNull, reason: 'an empty draft sends nothing');
+
+    await write(tester, '      ');
+
+    expect(sendAction(tester), isNull);
+    expect(find.text('Write a message, or add a picture, to send it.'),
+        findsOneWidget,
+        reason: 'and the grey control says why it is grey');
+
+    await write(tester, '  hello  ');
+
+    expect(sendAction(tester), isNotNull,
+        reason: 'there are words in there now');
+  });
+
+  testWidgets('the field stops at the cap the server enforces', (tester) async {
+    // SUPPORT_MAX_LEN = 2000 (backend/main.py:7636). Past it the server
+    // answers 400 rather than trimming, so the end of a long message would be
+    // lost to it -- the field holds the line while it is still being written.
+    serveChat(thread([message('k1', 'How can we help?')]));
+
+    await open(tester);
+
+    expect(tester.widget<TextField>(draftField).maxLength, kSupportMaxLen);
+    expect(kSupportMaxLen, 2000);
+  });
+
+  testWidgets('Send takes no taps while a message is going up', (tester) async {
+    final hold = Completer<http.Response>();
+    serveChat(thread([message('k1', 'How can we help?')]),
+        post: () => hold.future);
+
+    await open(tester);
+    await write(tester, 'Please take another look');
+    await tester.tap(sendButton);
+    await runSend(tester);
+
+    expect(posts, hasLength(1));
+    expect(sendAction(tester), isNull, reason: 'one message, one post');
+    expect(tester.widget<SoftIconButton>(sendButton).busy, isTrue);
+    expect(find.text('Sending your message…'), findsOneWidget);
+    expect(tester.widget<TextField>(draftField).enabled, isFalse,
+        reason: 'the words going up are not the ones to edit');
+
+    hold.complete(stored(message('srv-1', 'Please take another look',
+        mine: true)));
+    await tester.pumpAndSettle();
+
+    expect(posts, hasLength(1));
+    expect(sendAction(tester), isNull, reason: 'and the field is empty again');
+  });
+
+  testWidgets('a picture that will not go up posts no message', (tester) async {
+    serveChat(
+      thread([message('k1', 'How can we help?')]),
+      upload: (nth) async =>
+          http.Response('{"detail":"That file is too big."}', 400,
+              headers: {'content-type': 'application/json; charset=utf-8'}),
+    );
+    serveGallery([somePng]);
+
+    await open(tester);
+    await attach(tester, 'Choose from gallery');
+    await write(tester, 'Here is the photo');
+    await tester.tap(sendButton);
+    await tester.pumpAndSettle();
+
+    expect(posts, isEmpty,
+        reason: 'a message sent now would claim a picture the server has not');
+    expect(find.textContaining('Picture 1'), findsOneWidget);
+    expect(find.textContaining('That file is too big.'), findsOneWidget);
+    expect(strip(), findsOneWidget, reason: 'the picture is still theirs');
+    expect(tester.widget<TextField>(draftField).controller!.text,
+        'Here is the photo',
+        reason: 'and so are the words: nothing here throws them away');
+  });
+
+  testWidgets('a limit that lifts keeps the draft and says to try again',
+      (tester) async {
+    // The rate limit the general thread and a case share: 15 in ten minutes,
+    // 60 a day. A real outcome, not a theoretical one -- and one that lifts,
+    // so pressing Send again is honest advice.
+    serveChat(
+      thread([message('k1', 'How can we help?')]),
+      post: () => http.Response(
+          json.encode({'detail': 'Too many messages. Try again in an hour.'}),
+          429,
+          headers: {'content-type': 'application/json; charset=utf-8'}),
+    );
+
+    await open(tester);
+    await write(tester, 'Please take another look');
+    await tester.tap(sendButton);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining("Your message wasn't sent."), findsOneWidget);
+    expect(find.textContaining('Too many messages. Try again in an hour.'),
+        findsOneWidget,
+        reason: "in the server's own words");
+    expect(tester.widget<TextField>(draftField).controller!.text,
+        'Please take another look');
+    expect(sendAction(tester), isNotNull,
+        reason: 'the same message can go again when the limit lifts');
+  });
+
+  testWidgets('a settled refusal does not invite another press',
+      (tester) async {
+    serveChat(
+      thread([message('k1', 'How can we help?')]),
+      post: () => http.Response(
+          json.encode({'detail': 'Conversation not found'}), 404,
+          headers: {'content-type': 'application/json; charset=utf-8'}),
+    );
+
+    await open(tester);
+    await write(tester, 'Please take another look');
+    await tester.tap(sendButton);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining("Your message can't be sent."), findsOneWidget,
+        reason: 'the same press would be refused the same way for ever');
+    expect(find.textContaining("Your message wasn't sent."), findsNothing);
+    expect(tester.widget<TextField>(draftField).controller!.text,
+        'Please take another look',
+        reason: 'the words are still the traveller\u2019s');
+  });
+
+  testWidgets('an empty conversation still has a composer', (tester) async {
+    // The general thread starts empty, and starting it is what the composer
+    // is for: an empty state with no way to write in it would be a dead end.
+    serveChat(thread(const []));
+
+    await open(tester);
+
+    expect(find.text('No messages yet'), findsOneWidget);
+    expect(sendButton, findsOneWidget);
+  });
+
+  testWidgets('a conversation that could not be opened has no composer',
+      (tester) async {
+    // Both shapes of failure, because neither has anything to write into: a
+    // 404 draws the quiet empty state, and a composer under it would be a box
+    // that can only answer 404 again -- with whatever was typed in it lost.
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      return http.Response(json.encode({'detail': 'Conversation not found'}),
+          404,
+          headers: {'content-type': 'application/json; charset=utf-8'});
+    });
+
+    await open(tester);
+
+    expect(find.text("This conversation isn't available"), findsOneWidget);
+    expect(sendButton, findsNothing);
+    expect(draftField, findsNothing);
+  });
+
+  testWidgets('a dead zone has no composer either, only the way to try again',
+      (tester) async {
+    serveAfter(1, thread([message('k1', 'How can we help?')]));
+
+    await open(tester);
+
+    expect(find.text('Try again'), findsOneWidget,
+        reason: 'the one control that can change the answer');
+    expect(sendButton, findsNothing);
+  });
+
+  testWidgets('nothing can be written while the thread is still loading',
+      (tester) async {
+    final hold = Completer<http.Response>();
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      return hold.future;
+    });
+
+    await tester.pumpWidget(
+        const MaterialApp(home: SupportChatPage(ref: 'general')));
+    await tester.pump();
+
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(sendButton, findsNothing,
+        reason: 'until it answers we do not know this is theirs to write in');
+
+    hold.complete(http.Response(
+        thread([message('k1', 'How can we help?')]), 200,
+        headers: {'content-type': 'application/json; charset=utf-8'}));
+    await tester.pumpAndSettle();
+
+    expect(sendButton, findsOneWidget, reason: 'and then it is there');
+  });
+}
+
+/// The cropper's output, without a file on disk: [PhotoCrop.pick] reads the
+/// bytes and then deletes the path, and a path that is not there is already
+/// handled. The same stand-in photo_report_page_test.dart uses, for the same
+/// camera seam.
+class _InMemoryCrop implements CroppedFile {
+  _InMemoryCrop(this._bytes);
+
+  final Uint8List _bytes;
+
+  @override
+  String get path => '/cache/support_message_test.jpg';
+
+  @override
+  Future<Uint8List> readAsBytes() async => _bytes;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

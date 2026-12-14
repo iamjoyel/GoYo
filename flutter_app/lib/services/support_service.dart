@@ -280,6 +280,14 @@ class SupportConversationSummary {
   }
 }
 
+/// The most one support file may weigh, matching `CASE_FILE_MAX_BYTES`
+/// (backend/main.py:364). It belongs here, beside [SupportService.uploadFile]
+/// and the one route that enforces it, rather than on either of the two pages
+/// that pick pictures: a page-level copy was a second place to forget the day
+/// the cap moves, and having each page own its own made the two of them
+/// import each other for a number neither route cares which page sent.
+const int kCaseFileMaxBytes = 10 * 1024 * 1024;
+
 /// A call to support that did not work, carrying the line to show for it.
 ///
 /// One class, not an enum of cases: what a page does with a failure is show

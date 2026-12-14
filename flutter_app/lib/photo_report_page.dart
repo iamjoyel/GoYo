@@ -27,11 +27,10 @@ const int kCaseDescriptionMax = 1000;
 /// so the sixth is refused here rather than silently dropped there.
 const int kCaseFilesPerReport = 5;
 
-/// The most one picture may weigh, matching `CASE_FILE_MAX_BYTES`
-/// (backend/main.py:364). Checked while picking, where it can be said as
-/// "that one was too big" beside the others that went in -- at send time it
-/// would arrive as a 400 against a report the traveller has finished writing.
-const int kCaseFileMaxBytes = 10 * 1024 * 1024;
+// The cap itself is `kCaseFileMaxBytes`, in support_service.dart beside the
+// route that enforces it. It is checked here while picking, where it can be
+// said as "that one was too big" beside the others that went in -- at send
+// time it would arrive as a 400 against a report already written.
 
 /// How big the reported photo is shown: enough to be sure it is the right
 /// one, which is all it is here for -- they have just come from the full
