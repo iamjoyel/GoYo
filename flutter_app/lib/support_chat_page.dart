@@ -1,0 +1,243 @@
+import 'package:flutter/material.dart';
+
+import 'app_theme.dart';
+import 'services/support_service.dart';
+import 'widgets/soft.dart';
+
+/// One support conversation, read from the top: the general thread every
+/// account has, or a case's own.
+///
+/// The thing a reader would otherwise get wrong is the header. "GoYo Chat
+/// Support", the verified mark and "Official Support" are page chrome, drawn
+/// above the thread and never from a message — a message's text is the one
+/// part of this screen somebody else writes, and the whole point of the mark
+/// is to say which words are ours. So nothing below the header may paint a
+/// badge, and nothing in the header may come from the wire.
+///
+/// Loading is also what marks support's messages read: the server does that
+/// when it answers [SupportService.messages], so there is no second call and
+/// no state here to keep in step with it.
+class SupportChatPage extends StatefulWidget {
+  const SupportChatPage({super.key, required this.ref});
+
+  /// `general` for the thread every account has, else the conversation's
+  /// opaque name. Passed through untouched: it is the server's string, not
+  /// something to parse.
+  final String ref;
+
+  /// What a screen reader is told the verified mark means, in words no
+  /// message can be mistaken for. Named rather than inline because the test
+  /// that proves a bubble cannot imitate the mark asserts on this exact
+  /// string, and wording that drifts out of step with it is the protection
+  /// itself going quiet.
+  static const String officialMarkLabel = 'Verified official GoYo support';
+
+  @override
+  State<SupportChatPage> createState() => _SupportChatPageState();
+}
+
+class _SupportChatPageState extends State<SupportChatPage> {
+  SupportThread? _thread;
+
+  /// The last failure, kept whole rather than as a string: its own `message`
+  /// is what the traveller is shown, in the words the server chose.
+  SupportFailure? _failure;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _failure = null;
+    });
+    try {
+      final thread = await const SupportService().messages(widget.ref);
+      if (!mounted) return;
+      setState(() {
+        _thread = thread;
+        _loading = false;
+      });
+    } on SupportFailure catch (e) {
+      if (!mounted) return;
+      // Deliberately not an empty thread: "you have no messages" is a claim
+      // about the traveller, and all we actually know is that we could not
+      // look. The failure's own words say so, with a way to ask again
+      // wherever asking again could answer differently.
+      setState(() {
+        _failure = e;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: GoYo.ground,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  GoYoSpace.xl, GoYoSpace.md, GoYoSpace.xl, GoYoSpace.md),
+              child: _header(),
+            ),
+            Expanded(child: _body()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Who they are talking to. The name is the title and the mark sits with
+  /// "Official Support" directly under it, in a recessed pill — a shape no
+  /// message bubble on this page has, so the two cannot be confused at a
+  /// glance.
+  ///
+  /// A screen reader is given none of that shape, so the pill carries the
+  /// whole claim in one node instead: the words of
+  /// [SupportChatPage.officialMarkLabel] in a header role. A bubble below is
+  /// only ever a `Text`, which announces no role at all, so a message that
+  /// quotes those words — or every one of them — still cannot announce itself
+  /// as the chrome that vouches for us.
+  Widget _header() => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SoftPageHeader(title: 'GoYo Chat Support'),
+          const SizedBox(height: GoYoSpace.sm),
+          Padding(
+            // Lines up under the title rather than the back button, measured
+            // off the back control itself: a literal here was already two
+            // pixels out, and would drift again the day the house back button
+            // changes size.
+            padding: EdgeInsets.only(left: _titleInset),
+            child: Semantics(
+              header: true,
+              label: SupportChatPage.officialMarkLabel,
+              // The pill's own "Official Support" is dropped rather than read
+              // out after the label: of the two, the half a message can copy
+              // is the half a listener would remember.
+              child: const ExcludeSemantics(
+                child: SoftPill(
+                  label: 'Official Support',
+                  icon: Icons.verified_rounded,
+                  tone: SoftTone.accent,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+
+  /// Whether asking the same thing again could be answered differently.
+  ///
+  /// A null status is no answer at all, which [SupportFailure]'s own doc names
+  /// as the one case where retrying this very request is the sensible offer.
+  /// Past that: the server's own trouble (5xx, and the 200 whose body nothing
+  /// could be read from, which is how a gateway's HTML error page arrives) is
+  /// not the traveller's to fix and may well have passed by the next tap, and
+  /// a 429 lifts with time. Every other 4xx is the server's settled answer to
+  /// this exact request — a 404 for a conversation that is no longer theirs,
+  /// a 403, a 401 — so the same tap would fail the same way for ever and no
+  /// button is offered for it.
+  static bool _worthAnotherAsk(SupportFailure failure) {
+    final status = failure.status;
+    return status == null || status < 400 || status >= 500 || status == 429;
+  }
+
+  Widget _body() {
+    if (_loading) {
+      return Center(child: CircularProgressIndicator(color: GoYo.accent));
+    }
+    final failure = _failure;
+    if (failure != null) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(GoYoSpace.xl),
+        child: _worthAnotherAsk(failure)
+            ? SoftNotice.error(
+                title: "We couldn't open this conversation",
+                message: failure.message,
+                action: SoftButton.secondary(
+                  label: 'Try again',
+                  icon: Icons.refresh_rounded,
+                  compact: true,
+                  onPressed: _load,
+                ),
+              )
+            // A settled refusal ends the screen instead: the server's own
+            // words for why, and the header's Back as the way out. No red
+            // card and no button, because there is nothing here to retry.
+            : SoftEmptyState(
+                icon: Icons.speaker_notes_off_outlined,
+                title: "This conversation isn't available",
+                message: failure.message,
+              ),
+      );
+    }
+    final messages = _thread?.messages ?? const <SupportMessageItem>[];
+    if (messages.isEmpty) {
+      return const SingleChildScrollView(
+        child: SoftEmptyState(
+          icon: Icons.forum_outlined,
+          title: 'No messages yet',
+          // Neither half of the old line held: there is nothing to write in
+          // until the composer lands, a reporter has already told us what
+          // went wrong, and nothing the server sends supports a day.
+          message: 'Messages between you and support will show up here.',
+        ),
+      );
+    }
+    return ListView.builder(
+      // Reversed, so the newest message rests against the bottom of the
+      // viewport the moment the sliver is laid out and no scroll call is made
+      // at all. Jumping to `maxScrollExtent` could only ever land on an
+      // estimate — a lazy list extrapolates it from the children laid out so
+      // far — and a thread of one-liners ending in wrapped paragraphs
+      // measures short, which left the page resting above the last word with
+      // nothing to correct it.
+      reverse: true,
+      padding: const EdgeInsets.fromLTRB(
+          GoYoSpace.xl, GoYoSpace.sm, GoYoSpace.xl, GoYoSpace.xxl),
+      itemCount: messages.length,
+      // The server sends them oldest first; read back to front into a sliver
+      // that grows upwards, that is still oldest at the top and the last word
+      // said at the bottom.
+      itemBuilder: (_, i) => _bubble(messages[messages.length - 1 - i]),
+    );
+  }
+
+  /// The house treatment for a support message, as help_page.dart has drawn
+  /// it since the first version: the traveller's words in the call-to-action
+  /// fill, ours on the floating surface with a hairline, neither wider than
+  /// most of the screen.
+  Widget _bubble(SupportMessageItem m) => Align(
+        key: ValueKey(m.key),
+        alignment: m.fromMe ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: GoYoSpace.sm),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width * 0.78),
+          decoration: BoxDecoration(
+            color: m.fromMe ? GoYo.ctaFill : GoYo.floatSurface,
+            borderRadius: BorderRadius.circular(GoYoRadius.control),
+            border: m.fromMe ? null : Border.all(color: GoYo.line),
+          ),
+          child: Text(
+            m.text,
+            style:
+                GoYoType.body.copyWith(color: m.fromMe ? GoYo.onCta : GoYo.ink),
+          ),
+        ),
+      );
+}
+
+/// Where [SoftPageHeader] starts its title: past the back control and the gap
+/// it leaves after it. Read off the control rather than written down, so the
+/// mark under the title cannot fall out of line with it.
+final double _titleInset = const SoftIconButton.back().size + GoYoSpace.md;
