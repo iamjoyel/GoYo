@@ -5,8 +5,10 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_app/api_config.dart';
 import 'package:flutter_app/app_theme.dart';
+import 'package:flutter_app/services/case_file_cache.dart';
 import 'package:flutter_app/services/support_service.dart';
 import 'package:flutter_app/support_chat_page.dart';
+import 'package:flutter_app/widgets/case_image.dart';
 import 'package:flutter_app/widgets/place_image.dart';
 import 'package:flutter_app/widgets/soft.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +50,18 @@ void main() {
   /// refuses instead, so a test added later that forgets `serve` fails
   /// loudly rather than reaching api.goyonders.com.
   tearDown(() => SupportService.client =
+      MockClient((_) async => http.Response('no client in this test', 503)));
+
+  /// The evidence bytes are held for the length of a session, which across
+  /// tests is the length of the process: a ref fetched by one test would be
+  /// painted from memory by the next, and "one request each" would pass or
+  /// fail for reasons that have nothing to do with the page.
+  setUp(CaseFileCache.instance.clear);
+
+  /// And the same refusing client behind the second seam, for the same
+  /// reason as the one above: a test that paints a file without installing
+  /// one fails loudly instead of reaching api.goyonders.com.
+  tearDown(() => CaseFileCache.instance.client =
       MockClient((_) async => http.Response('no client in this test', 503)));
 
   /// One message as `_app_message` sends it. `from` absent is the
@@ -138,6 +152,80 @@ void main() {
         },
         'messages': messages,
       });
+
+  /// Every support file the page asked for, in the order it asked.
+  late List<String> fetched;
+
+  setUp(() => fetched = []);
+
+  /// The smallest real PNG -- 1x1 transparent RGBA -- so `Image.memory` is
+  /// handed bytes a decoder would actually accept. Copied from
+  /// case_image_test.dart, which pins the widget these tiles are made of.
+  const png = <int>[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, //
+    0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, //
+    0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 252, 207, 192, 80, 15, //
+    0, 4, 133, 1, 128, 132, 169, 140, 33, 0, 0, 0, 0, 73, 69, 78, 68, //
+    174, 66, 96, 130,
+  ];
+
+  /// A second real PNG -- the same 1x1, opaque red -- so a test can say
+  /// WHICH file was painted and not merely that something was.
+  const otherPng = <int>[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, //
+    0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, //
+    0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 248, 207, 192, 240, 31, //
+    0, 5, 0, 1, 255, 86, 199, 47, 13, 0, 0, 0, 0, 73, 69, 78, 68, //
+    174, 66, 96, 130,
+  ];
+
+  /// Answer the file route from [files], keyed by ref, and remember every ref
+  /// it was asked for. A ref not in the map answers 404, so a request the
+  /// page should never have made shows up as a missing tile as well as in
+  /// [fetched].
+  void serveFiles(Map<String, List<int>> files) {
+    CaseFileCache.instance.client = MockClient((req) async {
+      final ref = req.url.pathSegments.last;
+      fetched.add(ref);
+      final body = files[ref];
+      if (body == null) return http.Response('no such file', 404);
+      return http.Response.bytes(body, 200);
+    });
+  }
+
+  /// One file as `_app_message` sends it. No `width`/`height`: the server
+  /// leaves them out when it could not measure the picture, and unknown --
+  /// never zero -- is what the thread has to lay out around.
+  Map<String, dynamic> file(String ref, {bool deleted = false}) =>
+      {'ref': ref, 'deleted': deleted};
+
+  /// A message with evidence attached.
+  Map<String, dynamic> withFiles(
+    String key,
+    String text,
+    List<Map<String, dynamic>> files, {
+    bool mine = false,
+    String kind = 'text',
+  }) =>
+      {...message(key, text, mine: mine), 'kind': kind, 'files': files};
+
+  /// One file's tile in the thread, by the ref it was given -- never by
+  /// position, because a page that painted the same file twice, or that hung
+  /// every tap on the first file of the message, would pass a test that asked
+  /// for tile zero.
+  Finder tileFor(String ref) => find.byWidgetPredicate(
+      (w) => w is CaseImage && w.ref == ref && w.fit == BoxFit.cover);
+
+  /// The file painted over the whole screen, which is the same [CaseImage]
+  /// laid out to fit instead of to fill. Matched on that rather than on the
+  /// route's own type, which is private to the page.
+  Finder fullScreen(String ref) => find.byWidgetPredicate(
+      (w) => w is CaseImage && w.ref == ref && w.fit == BoxFit.contain,
+      skipOffstage: false);
+
+  /// The bytes one painted picture was built from.
+  List<int> paintedBytes(WidgetTester tester, Finder image) =>
+      (tester.widget<Image>(image).image as MemoryImage).bytes;
 
   /// Answer every request with [body] and [status].
   void serve(String body, {int status = 200}) {
@@ -739,5 +827,167 @@ void main() {
         reason: 'no placeholder either: nothing is claimed about the photo');
     expect(find.text('Dunluce Castle'), findsOneWidget,
         reason: 'the rest of the card is unharmed');
+  });
+
+  /// A case thread with no reported photo of its own, so the only pictures on
+  /// screen are the files hanging off the messages: the card's `PlaceImage`
+  /// would otherwise be a second `Image` in every count below.
+  String filesThread(List<Map<String, dynamic>> messages) =>
+      caseThread(messages, image: null, imageState: null);
+
+  const caseRef = 'qK3n8dX1yR0bTfU7sPzLm2A';
+
+  testWidgets('the files sent with a message are tiles, one request each',
+      (tester) async {
+    serve(filesThread([
+      withFiles('k1', 'Here is what I saw', [file('f-a'), file('f-b')],
+          mine: true),
+    ]));
+    serveFiles({'f-a': png, 'f-b': otherPng});
+
+    await open(tester, ref: caseRef);
+
+    expect(tileFor('f-a'), findsOneWidget);
+    expect(tileFor('f-b'), findsOneWidget,
+        reason: 'both files, not only the first one the message listed');
+    expect(fetched, unorderedEquals(['f-a', 'f-b']),
+        reason: 'one request each: private evidence is not asked for twice');
+    expect(find.byType(Image), findsNWidgets(2),
+        reason: 'and both of them really painted');
+  });
+
+  testWidgets('tapping a file opens that file over the whole screen',
+      (tester) async {
+    serve(filesThread([
+      withFiles('k1', 'Here is what I saw', [file('f-a'), file('f-b')],
+          mine: true),
+    ]));
+    serveFiles({'f-a': png, 'f-b': otherPng});
+
+    await open(tester, ref: caseRef);
+    // The second of two, with bytes unlike the first: a handler wired to the
+    // message's first file would open f-a and paint the other picture.
+    await tester.tap(tileFor('f-b'));
+    await tester.pumpAndSettle();
+
+    expect(fullScreen('f-b'), findsOneWidget);
+    expect(fullScreen('f-a'), findsNothing,
+        reason: 'the file that was tapped, not the one beside it');
+    expect(find.byType(Image), findsOneWidget,
+        reason: 'the thread is behind the route, so this is the one on screen');
+    expect(paintedBytes(tester, find.byType(Image)), otherPng,
+        reason: "and the bytes are that file's, not the other tile's");
+  });
+
+  testWidgets('a file opened full screen is not fetched a second time',
+      (tester) async {
+    serve(filesThread([
+      withFiles('k1', 'Here is what I saw', [file('f-a'), file('f-b')],
+          mine: true),
+    ]));
+    serveFiles({'f-a': png, 'f-b': otherPng});
+
+    await open(tester, ref: caseRef);
+    expect(fetched, hasLength(2));
+
+    await tester.tap(tileFor('f-b'));
+    await tester.pumpAndSettle();
+
+    expect(fullScreen('f-b'), findsOneWidget);
+    expect(fetched, hasLength(2),
+        reason: 'the bytes are already in memory; the wire is not touched');
+  });
+
+  testWidgets('closing the file comes back to the thread', (tester) async {
+    serve(filesThread([
+      withFiles('k1', 'Here is what I saw', [file('f-a'), file('f-b')],
+          mine: true),
+    ]));
+    serveFiles({'f-a': png, 'f-b': otherPng});
+
+    await open(tester, ref: caseRef);
+    await tester.tap(tileFor('f-b'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    // Offstage included, so a route still sitting under a new one cannot
+    // pass for a route that was closed.
+    expect(fullScreen('f-b'), findsNothing);
+    expect(tileFor('f-a'), findsOneWidget);
+    expect(tileFor('f-b'), findsOneWidget);
+    expect(find.text('Here is what I saw'), findsOneWidget,
+        reason: 'the thread they were reading, not a page rebuilt over it');
+    expect(fetched, hasLength(2), reason: 'and nothing is asked for again');
+  });
+
+  testWidgets('a file the server no longer holds is a placeholder, unasked',
+      (tester) async {
+    // Two files that differ, so a page that drew only the first -- or that
+    // dropped `deleted` on its way to the tile -- cannot pass this.
+    serve(filesThread([
+      withFiles('k1', 'Here is what I saw',
+          [file('f-a'), file('f-gone', deleted: true)],
+          mine: true),
+    ]));
+    serveFiles({'f-a': png});
+
+    await open(tester, ref: caseRef);
+
+    expect(fetched, ['f-a'],
+        reason: 'a deleted ref must never be requested, not even once');
+    expect(find.text('No longer available'), findsOneWidget,
+        reason: 'the tile has room for the words, so it says them');
+    expect(find.byIcon(Icons.hide_image_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.refresh_rounded), findsNothing,
+        reason: 'gone is not a dropped request: there is nothing to retry');
+
+    // And nothing opens: a full screen of the same grey box says it again,
+    // larger.
+    await tester.tap(tileFor('f-gone'));
+    await tester.pumpAndSettle();
+
+    expect(fullScreen('f-gone'), findsNothing);
+    expect(find.text('Here is what I saw'), findsOneWidget);
+  });
+
+  testWidgets('a message with no files is drawn exactly as it was',
+      (tester) async {
+    serve(filesThread([message('k1', 'We are looking into it.')]));
+
+    await open(tester, ref: caseRef);
+
+    final body = find.text('We are looking into it.');
+    expect(bubbleAround(body), findsOneWidget);
+    expect(tester.widget<Container>(bubbleAround(body)).child, isA<Text>(),
+        reason: 'the words alone, with no empty row added under them');
+    expect(find.byType(CaseImage), findsNothing);
+    expect(fetched, isEmpty, reason: 'and nothing at all on the wire');
+  });
+
+  testWidgets('a status that arrives with files still shows them',
+      (tester) async {
+    // Not a shape today's server sends. Drawn anyway, because the one thing
+    // this page must not do with a traveller's evidence is swallow it
+    // silently -- and under the quiet line, which stays a line and not a
+    // bubble: nobody said this.
+    serve(filesThread([
+      withFiles('k1', 'Case closed', [file('f-a')], kind: 'status'),
+    ]));
+    serveFiles({'f-a': png});
+
+    await open(tester, ref: caseRef);
+
+    final status = find.text('Case closed');
+    expect(status, findsOneWidget);
+    expect(bubbleAround(status), findsNothing,
+        reason: 'a status with a photo on it is still not somebody speaking');
+    expect(tileFor('f-a'), findsOneWidget);
+    expect(fetched, ['f-a']);
+    expect(
+        tester.getTopLeft(status).dy,
+        lessThan(tester.getTopLeft(tileFor('f-a')).dy),
+        reason: 'the words first, then what came with them');
   });
 }

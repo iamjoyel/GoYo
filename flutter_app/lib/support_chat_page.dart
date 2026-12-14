@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/support_service.dart';
+import 'widgets/case_image.dart';
 import 'widgets/place_image.dart';
 import 'widgets/soft.dart';
 import 'widgets/support_identity.dart';
@@ -347,13 +348,33 @@ class _SupportChatPageState extends State<SupportChatPage> {
   /// What happened to the case, not something anybody said: centred, quiet,
   /// and deliberately without a bubble, because a bubble is the shape that
   /// says a person wrote this.
+  ///
+  /// A status the server sent files with is not a shape today's backend
+  /// produces -- `_app_message` fills `files` from the message's own rows and
+  /// only a reply carries any -- but the files are drawn under the line
+  /// anyway rather than dropped. Of the two ways to be wrong about evidence a
+  /// newer server attaches to a note, showing it where it may not belong is
+  /// recoverable and losing it silently is not: a traveller who sent a photo
+  /// has no way to tell that this build swallowed it. Drawn centred, with the
+  /// line, because a status has no side of the conversation to sit on.
   Widget _status(SupportMessageItem m) => Padding(
         key: ValueKey(m.key),
         padding: const EdgeInsets.symmetric(vertical: GoYoSpace.md),
-        child: Text(
-          m.text,
-          textAlign: TextAlign.center,
-          style: GoYoType.caption,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          // Stretched, so the line keeps the full width of the thread it had
+          // when it was the padding's only child: centred text in a box that
+          // shrink-wraps it is centred on nothing, and the width is what the
+          // test above this one pins.
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              m.text,
+              textAlign: TextAlign.center,
+              style: GoYoType.caption,
+            ),
+            ?_files(m, center: true),
+          ],
         ),
       );
 
@@ -369,6 +390,19 @@ class _SupportChatPageState extends State<SupportChatPage> {
   /// the name is there to settle.
   Widget _bubble(SupportMessageItem m) {
     final name = m.senderName;
+    final words = Text(
+      m.text,
+      style: GoYoType.body.copyWith(color: m.fromMe ? GoYo.onCta : GoYo.ink),
+    );
+    // Inside the bubble rather than under it, which is the choice that reads
+    // the same on both sides: the bubble is already the one box that says
+    // which of the two of us sent this, and its fill and hairline then frame
+    // the pictures the same way they frame the words. Files laid under the
+    // container would be a left-aligned row hanging off a right-aligned
+    // bubble on the traveller's own messages -- the only way to line that up
+    // would be a second rule for whose message it is, for no gain. It also
+    // means the 78% cap below sizes the thumbnails' row for free.
+    final files = _files(m);
     return Align(
       key: ValueKey(m.key),
       alignment: m.fromMe ? Alignment.centerRight : Alignment.centerLeft,
@@ -398,22 +432,153 @@ class _SupportChatPageState extends State<SupportChatPage> {
               borderRadius: BorderRadius.circular(GoYoRadius.control),
               border: m.fromMe ? null : Border.all(color: GoYo.line),
             ),
-            child: Text(
-              m.text,
-              style: GoYoType.body
-                  .copyWith(color: m.fromMe ? GoYo.onCta : GoYo.ink),
-            ),
+            child: files == null
+                ? words
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [words, files],
+                  ),
           ),
         ],
       ),
     );
   }
+
+  /// The evidence sent with a message, or null when it carried none -- so a
+  /// message without files is built exactly as it was before any of this,
+  /// with no empty box between the words and the bubble's edge.
+  ///
+  /// A [Wrap] rather than a [Row]: three files is the server's limit per
+  /// message, which fits one line of a bubble on a phone, but a narrow screen
+  /// or large text shrinks that width and a `Row` would answer by overflowing
+  /// rather than by taking a second line.
+  Widget? _files(SupportMessageItem m, {bool center = false}) {
+    if (m.files.isEmpty) return null;
+    return Padding(
+      padding: const EdgeInsets.only(top: GoYoSpace.sm),
+      child: Wrap(
+        spacing: GoYoSpace.sm,
+        runSpacing: GoYoSpace.sm,
+        alignment: center ? WrapAlignment.center : WrapAlignment.start,
+        children: [for (final file in m.files) _thumb(file)],
+      ),
+    );
+  }
+
+  /// One file as a tile in the thread, which opens it full screen.
+  ///
+  /// [CaseImage] is handed [SupportFileRef.deleted] untouched: it is that
+  /// widget that promises a deleted ref is never requested, and a second
+  /// branch here would be a second place for the promise to be broken. A
+  /// deleted file is not tappable either -- a full screen of the same grey
+  /// placeholder only says the picture is gone again, larger.
+  ///
+  /// `width`/`height` are not read off [SupportFileRef]: the server leaves
+  /// them null when it could not measure the file, and the tile is a fixed
+  /// square in a row of squares whatever the picture inside it turns out to
+  /// be.
+  Widget _thumb(SupportFileRef file) {
+    final tile = CaseImage(
+      ref: file.ref,
+      deleted: file.deleted,
+      width: _filePreviewSize,
+      height: _filePreviewSize,
+      borderRadius: BorderRadius.circular(GoYoRadius.chip),
+    );
+    if (file.deleted) return tile;
+    return SoftPressable(
+      onTap: () => _openFile(file),
+      semanticLabel: 'Open photo full screen',
+      builder: (context, _) => tile,
+    );
+  }
+
+  /// Opens one file over the whole screen, on the root navigator so Back
+  /// returns to the thread.
+  void _openFile(SupportFileRef file) {
+    Navigator.of(context, rootNavigator: true)
+        .push(MaterialPageRoute<void>(builder: (_) => _CaseFileView(file)));
+  }
+}
+
+/// One piece of evidence, as large as the screen will paint it.
+///
+/// Deliberately not `PhotoViewer`, which is the right answer for a spot's
+/// photos and the wrong one here twice over. It is built around
+/// `ViewerPhoto` and public `/uploads/...` paths, where a case file is bytes
+/// behind a session token; and it offers the photo's owner Replace, Delete
+/// and Report, none of which mean anything on evidence already sent to us --
+/// a traveller cannot edit what they have reported, and reporting our own
+/// case thread to ourselves is not a thing to offer. Adapting it would also
+/// mean touching its `_Fly`, whose tree shape is pinned (iamjoyel/GoYo#124).
+///
+/// So the same [CaseImage] is painted again at `BoxFit.contain`, which is
+/// what keeps the sealed-object, `no-store` and Bearer-token rules in the one
+/// widget that states them. Because [CaseFileCache] is a memory cache, the
+/// bytes the thumbnail already fetched are taken in the first frame: opening
+/// a file full screen costs no request at all.
+class _CaseFileView extends StatelessWidget {
+  const _CaseFileView(this.file);
+
+  final SupportFileRef file;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        // The dark goes on a layer of its own rather than on the Scaffold.
+        // The brand dark is constant across themes, so design_tokens_test
+        // refuses it as a component fill -- GoYo.inverseSurface, which it
+        // offers instead, is LIGHT on a dark ground and would be a white
+        // page behind a photograph. photo_viewer.dart answers the same
+        // question the same way (:621, :930): abyss is a scrim over a
+        // picture, which is not a fill.
+        backgroundColor: Colors.transparent,
+        body: ColoredBox(
+          color: GoYo.abyss,
+          child: Stack(
+          children: [
+            Positioned.fill(
+              child: Center(
+                child: CaseImage(
+                  ref: file.ref,
+                  deleted: file.deleted,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ),
+            // Back works too, but a route that answers only the system
+            // gesture is a dead end on any phone where that gesture is off,
+            // and the whole screen is a picture with nothing else to press.
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(GoYoSpace.sm),
+                child: SoftIconButton(
+                  icon: Icons.close_rounded,
+                  tooltip: 'Close',
+                  floating: true,
+                  circle: true,
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
+              ),
+            ),
+          ],
+          ),
+        ),
+      );
 }
 
 /// The reported photo's side in the case card, the same square
 /// photo_report_page.dart draws the very same photo at when the report is
 /// written, so the two readings of one case look like one thing.
 const double _casePhotoSize = 64;
+
+/// One file's tile in the thread. Above `CaseImage`'s own 72 px floor, under
+/// which the placeholder has room for its icon and only a clipped half-line
+/// of its caption -- which reads as a broken tile rather than as the words
+/// "No longer available". The three a message may carry still sit on one line
+/// of a bubble on a phone: 3 x 84 and two 8 px gaps is 268, inside the 276 a
+/// 390 px screen leaves between the bubble's padding.
+const double _filePreviewSize = 84;
 
 /// Where [SoftPageHeader] starts its title: past the back control and the gap
 /// it leaves after it. Read off the control rather than written down, so the
