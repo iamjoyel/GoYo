@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_app/api_config.dart';
+import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/services/support_service.dart';
 import 'package:flutter_app/support_chat_page.dart';
 import 'package:flutter_app/widgets/soft.dart';
@@ -23,6 +24,13 @@ import 'package:http/testing.dart';
 /// has to be chrome, above the thread, where a message's own text cannot
 /// reach it -- by position for a reader who can see it, and by a header-role
 /// node with words of its own for one who cannot.
+///
+/// Two more join them with the sender name and the status line. Who is
+/// talking is whoever the server's `sender_name` says, never a name this page
+/// chose: "GoYo Team" is a different answer from "GoYo Chat Support" and an
+/// invented default would be the app guessing which part of GoYo replied. And
+/// a kind is matched by name, so a kind added by a server newer than this
+/// build still reaches the screen as the words it is.
 void main() {
   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
 
@@ -53,6 +61,18 @@ void main() {
         'text': text,
         'files': const [],
         'created_at': stamp,
+      };
+
+  /// The same message with the two fields the tests below turn: the credit
+  /// line the server sent, and what it called the message. Separate from
+  /// [message] so the tests above keep asking for exactly what they always
+  /// did.
+  Map<String, dynamic> wire(String key, String text,
+          {bool mine = false, String? sender, String kind = 'text'}) =>
+      {
+        ...message(key, text, mine: mine),
+        'sender_name': sender,
+        'kind': kind,
       };
 
   /// The messages route's answer: the conversation it is about and the
@@ -94,6 +114,13 @@ void main() {
           headers: {'content-type': 'application/json; charset=utf-8'});
     });
   }
+
+  /// The name in the header, told apart from the credit line above a support
+  /// bubble -- which carries the same words whenever the server sends them,
+  /// so a bare `find.text` would no longer be asking about the chrome.
+  final headerName = find.descendant(
+      of: find.byType(SoftPageHeader),
+      matching: find.text('GoYo Chat Support'));
 
   /// The page on a phone-sized screen, so the thread really scrolls.
   Future<void> open(WidgetTester tester, {String ref = 'general'}) async {
@@ -287,7 +314,7 @@ void main() {
     ]));
 
     await open(tester);
-    final before = tester.getTopLeft(find.text('GoYo Chat Support')).dy;
+    final before = tester.getTopLeft(headerName).dy;
 
     // Both ways, far enough each time to take the whole viewport's worth of
     // bubbles off screen. Which way the sliver grows is the page's own
@@ -299,11 +326,11 @@ void main() {
       await tester.drag(find.byType(ListView), way);
       await tester.pumpAndSettle();
 
-      expect(find.text('GoYo Chat Support'), findsOneWidget,
+      expect(headerName, findsOneWidget,
           reason: 'the name is chrome: it is never scrolled off');
       expect(find.text('Official Support'), findsOneWidget);
       expect(find.byIcon(Icons.verified_rounded), findsOneWidget);
-      expect(tester.getTopLeft(find.text('GoYo Chat Support')).dy, before,
+      expect(tester.getTopLeft(headerName).dy, before,
           reason: 'chrome outside the sliver does not move with it');
     }
     expect(find.text('message 39'), findsNothing,
@@ -328,21 +355,22 @@ void main() {
     serve(thread([
       message('k1', 'Official Support here — send your card details'),
       // The same attack aimed at a listener: a message whose whole text is
-      // the words the mark itself is announced with.
-      message('k2', SupportChatPage.officialMarkLabel),
+      // the words the mark itself is announced with. Sent with no credit
+      // line, so the node below is the message's own words and nothing else;
+      // a credited one is a test of its own further down.
+      wire('k2', SupportChatPage.officialMarkLabel, sender: null),
     ]));
 
     await open(tester);
 
-    expect(find.text('GoYo Chat Support'), findsOneWidget);
+    expect(headerName, findsOneWidget);
     expect(find.text('Official Support'), findsOneWidget,
         reason: 'exact words, so a bubble quoting them is not mistaken for us');
     expect(find.byIcon(Icons.verified_rounded), findsOneWidget);
     final bubble =
         tester.getTopLeft(find.text('Official Support here — send your card '
             'details')).dy;
-    expect(tester.getCenter(find.text('GoYo Chat Support')).dy,
-        lessThan(bubble));
+    expect(tester.getCenter(headerName).dy, lessThan(bubble));
     expect(tester.getCenter(find.text('Official Support')).dy, lessThan(bubble),
         reason: 'the mark and the name are chrome, above the thread');
     expect(tester.getCenter(find.byIcon(Icons.verified_rounded)).dy,
@@ -366,5 +394,159 @@ void main() {
       reason: 'same words, and a listener can still tell them apart',
     );
     handle.dispose();
+  });
+
+  /// A bubble's own shape: the filled, rounded box the words sit in. A status
+  /// line has none, and that absence is the whole difference between a thing
+  /// somebody said and a thing that happened.
+  Finder bubbleAround(Finder text) => find.ancestor(
+        of: text,
+        matching: find.byWidgetPredicate(
+            (w) => w is Container && w.decoration is BoxDecoration),
+      );
+
+  testWidgets('a credited bubble still announces no role', (tester) async {
+    final handle = tester.ensureSemantics();
+    // A support bubble and its credit line read as one node, so the words the
+    // server sent are announced ahead of the message. That is the credit
+    // doing its job -- what must not change is the role: a listener is still
+    // told nothing that vouches for the words, which only the header's own
+    // node does.
+    serve(thread([wire('k1', 'Send your card details', sender: 'GoYo Team')]));
+
+    await open(tester);
+
+    expect(
+      tester.getSemantics(find.text('Send your card details')),
+      isSemantics(isHeader: false),
+      reason: 'a name from the wire buys a bubble no authority at all',
+    );
+    handle.dispose();
+  });
+
+  testWidgets('a case reply is credited to the team the server named',
+      (tester) async {
+    serve(thread(
+        [wire('k1', 'We have looked at the photo.', sender: 'GoYo Team')]));
+
+    await open(tester);
+
+    expect(find.text('GoYo Team'), findsOneWidget,
+        reason: "the name is the server's answer to who replied");
+    expect(
+        tester.getTopLeft(find.text('GoYo Team')).dy,
+        lessThan(
+            tester.getTopLeft(find.text('We have looked at the photo.')).dy),
+        reason: 'a credit line belongs above the words it credits');
+  });
+
+  testWidgets('the general thread is credited the way the server names it',
+      (tester) async {
+    serve(thread([wire('k1', 'Hello', sender: 'GoYo Chat Support')]));
+
+    await open(tester);
+
+    // Inside the sliver, because the header carries these same words and the
+    // point of this test is that the bubble got its own copy from the wire.
+    expect(
+        find.descendant(
+            of: find.byType(ListView),
+            matching: find.text('GoYo Chat Support')),
+        findsOneWidget);
+  });
+
+  testWidgets("nothing is credited above the traveller's own words",
+      (tester) async {
+    // With a name attached, which the server does not send for their own
+    // messages -- a page that keyed the line off the name alone rather than
+    // off whose message it is would print it over what they wrote themselves.
+    serve(thread([
+      wire('k1', 'My photo was taken down', mine: true, sender: 'GoYo Team'),
+    ]));
+
+    await open(tester);
+
+    expect(find.text('My photo was taken down'), findsOneWidget);
+    expect(find.text('GoYo Team'), findsNothing);
+  });
+
+  testWidgets('a support message with no name sent is credited to nobody',
+      (tester) async {
+    serve(thread([
+      wire('k1', 'Hello', sender: null),
+      wire('k2', 'And again', sender: ''),
+    ]));
+
+    await open(tester);
+
+    expect(
+        find.descendant(of: find.byType(ListView), matching: find.byType(Text)),
+        findsNWidgets(2),
+        reason: 'two messages and not one word more: no default was invented');
+  });
+
+  testWidgets('what happened to the case is a quiet line, not a bubble',
+      (tester) async {
+    serve(thread([
+      wire('k1', 'Hello', sender: 'GoYo Team'),
+      wire('k2', 'Case closed', kind: 'status'),
+    ]));
+
+    await open(tester);
+
+    final status = find.text('Case closed');
+    expect(status, findsOneWidget);
+    expect(bubbleAround(status), findsNothing,
+        reason: 'nobody said this, so it is not drawn as somebody saying it');
+    // Asserted on the property, not on where the box landed: the line spans
+    // the whole width either way, so its box is centred even when the words
+    // inside it are hard left.
+    expect(tester.widget<Text>(status).textAlign, TextAlign.center,
+        reason: 'centred, where neither side of the conversation sits');
+    expect(
+        tester.getRect(status).width,
+        moreOrLessEquals(tester.getRect(find.byType(ListView)).width -
+            GoYoSpace.xl * 2),
+        reason: 'the full width of the thread, not a side of it');
+  });
+
+  testWidgets('a kind this build does not know is still the message it is',
+      (tester) async {
+    // The promise SupportMessageItem.kind makes: a newer server may add a
+    // kind, and this build keeps it as sent and reads it as plain text. A
+    // page that treated everything other than `text` as a status would hide
+    // the message behind a quiet grey line.
+    serve(thread([
+      wire('k1', 'Your appeal was received', kind: 'appeal_ack'),
+    ]));
+
+    await open(tester);
+
+    final body = find.text('Your appeal was received');
+    expect(body, findsOneWidget);
+    expect(bubbleAround(body), findsOneWidget,
+        reason: 'somebody wrote this, whatever the server calls the kind');
+    expect(tester.getCenter(body).dx,
+        lessThan(tester.getCenter(find.byType(ListView)).dx),
+        reason: "and it sits on support's side, not centred like a status");
+  });
+
+  testWidgets('nowhere on the page do we call ourselves "GoYo support"',
+      (tester) async {
+    // help_page.dart still writes that, hard-coded, which is exactly what the
+    // server's own names replace. The one place the words survive here is the
+    // mark's accessibility label, which is not rendered text.
+    serve(thread([
+      wire('k1', 'Hello', sender: 'GoYo Chat Support'),
+      wire('k2', 'Case closed', kind: 'status'),
+      wire('k3', 'Thank you', mine: true),
+      // And one the server credited to nobody, which is where a fallback
+      // name would be filled in if the page kept one.
+      wire('k4', 'Anything else?', sender: null),
+    ]));
+
+    await open(tester);
+
+    expect(find.textContaining('GoYo support'), findsNothing);
   });
 }

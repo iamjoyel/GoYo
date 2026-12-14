@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'services/support_service.dart';
 import 'widgets/soft.dart';
+import 'widgets/support_identity.dart';
 
 /// One support conversation, read from the top: the general thread every
 /// account has, or a case's own.
@@ -122,12 +123,11 @@ class _SupportChatPageState extends State<SupportChatPage> {
               // The pill's own "Official Support" is dropped rather than read
               // out after the label: of the two, the half a message can copy
               // is the half a listener would remember.
+              // The mark itself comes from support_identity.dart, which the
+              // inbox row and the pinned Connect row draw too: a second copy
+              // of a badge is a badge that can disagree with itself.
               child: const ExcludeSemantics(
-                child: SoftPill(
-                  label: 'Official Support',
-                  icon: Icons.verified_rounded,
-                  tone: SoftTone.accent,
-                ),
+                child: SupportVerifiedBadge(label: 'Official Support'),
               ),
             ),
           ),
@@ -207,34 +207,85 @@ class _SupportChatPageState extends State<SupportChatPage> {
       // The server sends them oldest first; read back to front into a sliver
       // that grows upwards, that is still oldest at the top and the last word
       // said at the bottom.
-      itemBuilder: (_, i) => _bubble(messages[messages.length - 1 - i]),
+      itemBuilder: (_, i) => _message(messages[messages.length - 1 - i]),
     );
   }
+
+  /// A message is a bubble unless the server called it a status.
+  ///
+  /// Matched on `status` by name rather than on "anything that is not text":
+  /// [SupportMessageItem.kind]'s own doc promises that a kind this build does
+  /// not recognise is kept as sent and read as plain text, so that a newer
+  /// server can add one without this build hiding the message. Negating
+  /// `text` would break that promise the other way round -- the new kind would
+  /// be drawn as a quiet grey line instead of the message it is.
+  Widget _message(SupportMessageItem m) =>
+      m.kind == 'status' ? _status(m) : _bubble(m);
+
+  /// What happened to the case, not something anybody said: centred, quiet,
+  /// and deliberately without a bubble, because a bubble is the shape that
+  /// says a person wrote this.
+  Widget _status(SupportMessageItem m) => Padding(
+        key: ValueKey(m.key),
+        padding: const EdgeInsets.symmetric(vertical: GoYoSpace.md),
+        child: Text(
+          m.text,
+          textAlign: TextAlign.center,
+          style: GoYoType.caption,
+        ),
+      );
 
   /// The house treatment for a support message, as help_page.dart has drawn
   /// it since the first version: the traveller's words in the call-to-action
   /// fill, ours on the floating surface with a hairline, neither wider than
   /// most of the screen.
-  Widget _bubble(SupportMessageItem m) => Align(
-        key: ValueKey(m.key),
-        alignment: m.fromMe ? Alignment.centerRight : Alignment.centerLeft,
-        child: Container(
-          margin: const EdgeInsets.only(bottom: GoYoSpace.sm),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          constraints: BoxConstraints(
-              maxWidth: MediaQuery.sizeOf(context).width * 0.78),
-          decoration: BoxDecoration(
-            color: m.fromMe ? GoYo.ctaFill : GoYo.floatSurface,
-            borderRadius: BorderRadius.circular(GoYoRadius.control),
-            border: m.fromMe ? null : Border.all(color: GoYo.line),
+  ///
+  /// Support's half is credited with `sender_name` exactly as the server sent
+  /// it -- "GoYo Chat Support" for the general thread, "GoYo Team" for a case
+  /// -- and with nothing at all when it sent none. A default here would be
+  /// this page inventing which part of GoYo is talking, which is the one thing
+  /// the name is there to settle.
+  Widget _bubble(SupportMessageItem m) {
+    final name = m.senderName;
+    return Align(
+      key: ValueKey(m.key),
+      alignment: m.fromMe ? Alignment.centerRight : Alignment.centerLeft,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Never above the traveller's own words, whatever the server sent
+          // with them: a credit line over what you wrote yourself reads as
+          // somebody else having written it.
+          if (!m.fromMe && name != null && name.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(
+                  left: GoYoSpace.xs, bottom: GoYoSpace.xs),
+              child: Text(
+                name,
+                style: GoYoType.caption.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+          Container(
+            margin: const EdgeInsets.only(bottom: GoYoSpace.sm),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).width * 0.78),
+            decoration: BoxDecoration(
+              color: m.fromMe ? GoYo.ctaFill : GoYo.floatSurface,
+              borderRadius: BorderRadius.circular(GoYoRadius.control),
+              border: m.fromMe ? null : Border.all(color: GoYo.line),
+            ),
+            child: Text(
+              m.text,
+              style: GoYoType.body
+                  .copyWith(color: m.fromMe ? GoYo.onCta : GoYo.ink),
+            ),
           ),
-          child: Text(
-            m.text,
-            style:
-                GoYoType.body.copyWith(color: m.fromMe ? GoYo.onCta : GoYo.ink),
-          ),
-        ),
-      );
+        ],
+      ),
+    );
+  }
 }
 
 /// Where [SoftPageHeader] starts its title: past the back control and the gap
