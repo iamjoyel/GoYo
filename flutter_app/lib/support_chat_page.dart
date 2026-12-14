@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
+import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/support_service.dart';
+import 'widgets/place_image.dart';
 import 'widgets/soft.dart';
 import 'widgets/support_identity.dart';
 
@@ -88,6 +90,7 @@ class _SupportChatPageState extends State<SupportChatPage> {
                   GoYoSpace.xl, GoYoSpace.md, GoYoSpace.xl, GoYoSpace.md),
               child: _header(),
             ),
+            ?_caseCard(),
             Expanded(child: _body()),
           ],
         ),
@@ -133,6 +136,125 @@ class _SupportChatPageState extends State<SupportChatPage> {
           ),
         ],
       );
+
+  /// What the case is about, above the thread: the spot, the reported
+  /// reason, where the case has got to and the GY- number to quote back at
+  /// us.
+  ///
+  /// Fixed chrome, like [_header], rather than a row of the list: [_body]'s
+  /// sliver grows upwards, so a card built into it would sit under the newest
+  /// message and ride away on the first scroll.
+  ///
+  /// Null on the general thread, which is about nothing at all: the server
+  /// sends no `case` there and [SupportConversationSummary.caseHeader] is
+  /// null with it.
+  Widget? _caseCard() {
+    final header = _thread?.conversation.caseHeader;
+    if (header == null) return null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          GoYoSpace.xl, 0, GoYoSpace.xl, GoYoSpace.md),
+      child: SoftGroup(
+        children: [
+          _caseSpot(header),
+          SoftListRow(
+            icon: Icons.confirmation_number_outlined,
+            title: header.caseRef,
+            subtitle: 'Case reference',
+            chevron: false,
+            // The label is shown exactly as it arrived, and only the colour
+            // is read off `solved` -- the server's own verdict. Deciding
+            // "settled" from the wording would be this page second-guessing a
+            // string the admins edit, which is the one thing
+            // [SupportCaseHeader.statusLabel] exists to stop.
+            trailing: SoftPill(
+              label: header.statusLabel,
+              tone: header.solved ? SoftTone.success : SoftTone.brass,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The spot the case is about, with the reported photo beside it where
+  /// there is one to paint.
+  ///
+  /// Through [PlaceImage], because `image` is the same public `/uploads/...`
+  /// value the spot wall paints: it wants the stored thumbnail and the disk
+  /// cache every other spot photo gets. `CaseImage` is for the sealed
+  /// `/api/app/support/files` refs and would send a session token and skip
+  /// the cache for a file that needs neither.
+  Widget _caseSpot(SupportCaseHeader header) {
+    final note = _imageNote(header.imageState);
+    final path = header.image;
+    // Whether there is a picture decides what is painted; [_imageNote]
+    // decides what is said. They are two questions, and an owner is the case
+    // where the answers differ.
+    final shown = path != null && path.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+          horizontal: GoYoSpace.lg, vertical: GoYoSpace.md),
+      child: Row(
+        children: [
+          if (shown)
+            PlaceImage(
+              path: path,
+              size: ImageVariant.thumb,
+              width: _casePhotoSize,
+              height: _casePhotoSize,
+              borderRadius: BorderRadius.circular(GoYoRadius.chip),
+            )
+          // Not a PlaceImage with nothing to fetch: that is a request we know
+          // cannot be answered, and a grey tile where the recess already says
+          // the picture is not here.
+          else if (note != null)
+            const SoftIconTile(
+              icon: Icons.hide_image_outlined,
+              tone: SoftTone.neutral,
+              size: _casePhotoSize,
+            ),
+          if (shown || note != null) const SizedBox(width: GoYoSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(header.placeName,
+                    style: GoYoType.strong,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 2),
+                Text(header.categoryLabel, style: GoYoType.caption),
+                if (note != null) ...[
+                  const SizedBox(height: 2),
+                  Text(note, style: GoYoType.caption),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// What to say about a photo this screen is not simply showing, or null
+  /// when there is nothing to say about it.
+  ///
+  /// Deliberately not also the test for whether to paint one. `_case_image`
+  /// (backend/main.py:7931) answers the photo's own owner with their URL
+  /// *and* `hidden` together -- "its owner sees their own photo until it is
+  /// deleted" -- so for them the state is a true line to add beside a picture
+  /// they may still see, not a reason to take it away. Only the reporter's
+  /// `hidden` comes with no URL, and that is the absence, not the state, that
+  /// leaves nothing to draw.
+  static String? _imageNote(String? state) => switch (state) {
+        'hidden' => 'Hidden while we review it',
+        'removed' => 'Photo removed',
+        // A state a newer server adds says nothing rather than the wrong
+        // thing; null is the ordinary case, where the photo is simply shown.
+        _ => null,
+      };
 
   /// Whether asking the same thing again could be answered differently.
   ///
@@ -287,6 +409,11 @@ class _SupportChatPageState extends State<SupportChatPage> {
     );
   }
 }
+
+/// The reported photo's side in the case card, the same square
+/// photo_report_page.dart draws the very same photo at when the report is
+/// written, so the two readings of one case look like one thing.
+const double _casePhotoSize = 64;
 
 /// Where [SoftPageHeader] starts its title: past the back control and the gap
 /// it leaves after it. Read off the control rather than written down, so the

@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_app/api_config.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/services/support_service.dart';
 import 'package:flutter_app/support_chat_page.dart';
+import 'package:flutter_app/widgets/place_image.dart';
 import 'package:flutter_app/widgets/soft.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -88,6 +90,51 @@ void main() {
           'last_text': 'Hello',
           'last_from': 'support',
           'case': null,
+        },
+        'messages': messages,
+      });
+
+  /// The same answer for a case conversation: the `case` object
+  /// `_case_header` (backend/main.py:7961) sends beside the messages.
+  ///
+  /// Every field that is read on screen is a named argument with a value
+  /// unlike the others, so a card that printed a constant -- or the wrong
+  /// one of the four -- could not pass by landing on the value a test
+  /// happened to expect.
+  String caseThread(
+    List<Map<String, dynamic>> messages, {
+    String caseRef = 'GY-7F3K2M',
+    String placeName = 'Dunluce Castle',
+    String categoryLabel = 'Not this place',
+    String statusLabel = 'Being looked at',
+    bool solved = false,
+    String? image = '/uploads/visit/7f3k2m.jpg',
+    String? imageState,
+    String role = 'reporter',
+  }) =>
+      jsonEncode({
+        'conversation': {
+          'ref': 'qK3n8dX1yR0bTfU7sPzLm2A',
+          'kind': 'case',
+          'title': placeName,
+          // The row's own word for the conversation, which is not the card's:
+          // a page that reached for this instead of `status_label` would
+          // print the list's wording on a screen the admins word themselves.
+          'status': solved ? 'Resolved' : 'Open',
+          'unread': 0,
+          'last_at': '2026-12-13T10:00:00',
+          'last_text': 'Hello',
+          'last_from': 'support',
+          'case': {
+            'case_ref': caseRef,
+            'place_name': placeName,
+            'category_label': categoryLabel,
+            'status_label': statusLabel,
+            'solved': solved,
+            'image': image,
+            'image_state': imageState,
+            'role': role,
+          },
         },
         'messages': messages,
       });
@@ -548,5 +595,149 @@ void main() {
     await open(tester);
 
     expect(find.textContaining('GoYo support'), findsNothing);
+  });
+
+  /// The reported photo as the card paints it, so a test can read back the
+  /// path it was handed and the variant it asked for.
+  PlaceImage casePhoto(WidgetTester tester) =>
+      tester.widget<PlaceImage>(find.byType(PlaceImage));
+
+  testWidgets('a case thread says which case, and where it has got to',
+      (tester) async {
+    serve(caseThread([message('k1', 'We have looked at the photo.')]));
+
+    await open(tester, ref: 'qK3n8dX1yR0bTfU7sPzLm2A');
+
+    expect(find.text('GY-7F3K2M'), findsOneWidget,
+        reason: 'the number they quote back at us');
+    expect(find.text('Dunluce Castle'), findsOneWidget);
+    expect(find.text('Not this place'), findsOneWidget,
+        reason: "the reason reported, in the admins' own words");
+    expect(find.text('Being looked at'), findsOneWidget);
+    // Above the thread, like the header: a card inside the reversed sliver
+    // would sit under the newest message and scroll off.
+    expect(
+        tester.getBottomLeft(find.text('GY-7F3K2M')).dy,
+        lessThan(tester
+            .getTopLeft(find.text('We have looked at the photo.'))
+            .dy),
+        reason: 'the card is chrome over the thread, not a message in it');
+  });
+
+  testWidgets('the general thread carries no case card', (tester) async {
+    serve(thread([message('k1', 'Hello, how can we help?')]));
+
+    await open(tester);
+
+    expect(find.text('Case reference'), findsNothing);
+    expect(find.byType(SoftGroup), findsNothing,
+        reason: 'there is no case here to describe');
+    expect(find.byType(PlaceImage), findsNothing);
+    expect(find.text('Hidden while we review it'), findsNothing);
+    expect(find.text('Photo removed'), findsNothing);
+  });
+
+  testWidgets('the status shown is the label the server sent, word for word',
+      (tester) async {
+    // A settled case whose label says so in the admins' wording rather than
+    // the one word a page would reach for. `solved` is true beside it, so a
+    // card that wrote its own label off that flag -- or off the row's
+    // `status` -- would print "Resolved" and fail here.
+    serve(caseThread([message('k1', 'Thank you for telling us.')],
+        statusLabel: 'We agreed with you', solved: true));
+
+    await open(tester, ref: 'qK3n8dX1yR0bTfU7sPzLm2A');
+
+    expect(find.text('We agreed with you'), findsOneWidget);
+    expect(find.text('Resolved'), findsNothing,
+        reason: "the label is the admins' to edit, not this page's to derive");
+    expect(find.text('Being looked at'), findsNothing);
+  });
+
+  testWidgets('the reported photo is painted as the spot photo it is',
+      (tester) async {
+    serve(caseThread([message('k1', 'We have looked at the photo.')]));
+
+    await open(tester, ref: 'qK3n8dX1yR0bTfU7sPzLm2A');
+
+    // Through PlaceImage, which is what gives a public /uploads path its
+    // stored thumbnail and the disk cache. CaseImage is for the sealed
+    // /api/app/support/files refs and would send a token and skip the cache.
+    expect(find.byType(PlaceImage), findsOneWidget);
+    expect(casePhoto(tester).path, '/uploads/visit/7f3k2m.jpg',
+        reason: 'the path the server sent, unchanged');
+    expect(casePhoto(tester).size, ImageVariant.thumb,
+        reason: 'a 64px square wants the stored thumb, not the original');
+  });
+
+  testWidgets("an owner still sees their own photo while it is held",
+      (tester) async {
+    // The case the obvious rule gets wrong. `_case_image`
+    // (backend/main.py:7931) answers the photo's owner with their image_url
+    // AND image_state "hidden" together -- "its owner sees their own photo
+    // until it is deleted" -- so a card that branched the picture on the
+    // state would blank a photo for the one person entitled to see it.
+    serve(caseThread([message('k1', 'We are reviewing your photo.')],
+        role: 'owner',
+        image: '/uploads/visit/7f3k2m.jpg',
+        imageState: 'hidden'));
+
+    await open(tester, ref: 'qK3n8dX1yR0bTfU7sPzLm2A');
+
+    expect(find.byType(PlaceImage), findsOneWidget,
+        reason: 'the server handed us the URL, so there is a photo to paint');
+    expect(casePhoto(tester).path, '/uploads/visit/7f3k2m.jpg');
+    expect(find.text('Hidden while we review it'), findsOneWidget,
+        reason: 'and the state is a true line to add beside it, not instead');
+    expect(find.text('Photo removed'), findsNothing);
+  });
+
+  testWidgets('a held photo nobody may see is not asked for at all',
+      (tester) async {
+    serve(caseThread([message('k1', 'We are looking into it.')],
+        image: null, imageState: 'hidden'));
+
+    await open(tester, ref: 'qK3n8dX1yR0bTfU7sPzLm2A');
+
+    expect(find.text('Hidden while we review it'), findsOneWidget);
+    expect(find.byType(PlaceImage), findsNothing,
+        reason: 'there is no path, so nothing is built to go and fetch one');
+    expect(find.byType(CachedNetworkImage), findsNothing,
+        reason: 'and nothing is put on the wire for a picture we cannot have');
+    // The card is still the case's: the photo is the only part withheld.
+    expect(find.text('Dunluce Castle'), findsOneWidget);
+    expect(find.text('GY-7F3K2M'), findsOneWidget);
+  });
+
+  testWidgets('a deleted photo says it is gone, and asks for nothing',
+      (tester) async {
+    serve(caseThread([message('k1', 'The photo has been taken down.')],
+        image: null, imageState: 'removed'));
+
+    await open(tester, ref: 'qK3n8dX1yR0bTfU7sPzLm2A');
+
+    expect(find.text('Photo removed'), findsOneWidget);
+    expect(find.text('Hidden while we review it'), findsNothing,
+        reason: 'held and gone are different things to be told');
+    expect(find.byType(PlaceImage), findsNothing);
+    expect(find.byType(CachedNetworkImage), findsNothing);
+  });
+
+  testWidgets('a case with neither photo nor reason for it draws no photo',
+      (tester) async {
+    // Not reachable from today's server, which always sends one of the two.
+    // Written anyway because the card must not answer it with an empty grey
+    // box or a request for nothing.
+    serve(caseThread([message('k1', 'We are looking into it.')],
+        image: null, imageState: null));
+
+    await open(tester, ref: 'qK3n8dX1yR0bTfU7sPzLm2A');
+
+    expect(find.byType(PlaceImage), findsNothing);
+    expect(find.byType(CachedNetworkImage), findsNothing);
+    expect(find.byIcon(Icons.hide_image_outlined), findsNothing,
+        reason: 'no placeholder either: nothing is claimed about the photo');
+    expect(find.text('Dunluce Castle'), findsOneWidget,
+        reason: 'the rest of the card is unharmed');
   });
 }
