@@ -1,14 +1,15 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/photo_crop.dart';
+import 'services/server_time.dart';
 import 'services/support_service.dart';
 import 'services/visit_photos.dart';
 import 'widgets/action_popover.dart';
+import 'widgets/appeal_popover.dart';
 import 'widgets/case_image.dart';
 import 'widgets/place_image.dart';
 import 'widgets/soft.dart';
@@ -82,6 +83,15 @@ class _SupportChatPageState extends State<SupportChatPage> {
   /// A post is out. Send takes no taps while it is, and neither does the
   /// attach control: the tokens going up belong to the message in flight.
   bool _sending = false;
+
+  /// The Appeal row, so the card the appeal is written in grows out of the
+  /// control that opened it rather than out of the middle of the screen.
+  final _appealKey = GlobalKey();
+
+  /// An appeal is on its way. The row stays on screen at half strength and
+  /// says so, rather than vanishing: a control that disappears under the
+  /// finger reads as a tap that went somewhere unknown.
+  bool _appealing = false;
 
   @override
   void initState() {
@@ -194,6 +204,10 @@ class _SupportChatPageState extends State<SupportChatPage> {
   Widget? _caseCard() {
     final header = _thread?.conversation.caseHeader;
     if (header == null) return null;
+    // Only an owner's header carries one at all -- `_case_header`
+    // (backend/main.py:7975) adds the key only when `conv.party == "owner"`
+    // -- so a reporter's card is built exactly as it was before any of this.
+    final action = header.action;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
           GoYoSpace.xl, 0, GoYoSpace.xl, GoYoSpace.md),
@@ -215,6 +229,7 @@ class _SupportChatPageState extends State<SupportChatPage> {
               tone: header.solved ? SoftTone.success : SoftTone.brass,
             ),
           ),
+          if (action != null) ..._actionRows(action),
         ],
       ),
     );
@@ -298,6 +313,167 @@ class _SupportChatPageState extends State<SupportChatPage> {
         // thing; null is the ordinary case, where the photo is simply shown.
         _ => null,
       };
+
+  /// What was done to the photo's owner, and their way to answer it.
+  ///
+  /// Rows of the same card rather than a notice of their own, and in the same
+  /// quiet ink as the rest of it: this is the most serious thing the page
+  /// says, and a red panel with a warning triangle over it would read as an
+  /// alarm going off rather than as the account's standing being stated. The
+  /// shield is the house's "account safety" glyph and the tile is neutral --
+  /// the tone carries no verdict, because the words already do.
+  ///
+  /// Exactly one of Appeal and the appeal's status is ever built.
+  /// `can_appeal` is literally "no appeal row exists yet" (`_owner_action`,
+  /// backend/main.py:7956: `"can_appeal": appeal is None`) and
+  /// `appeal_status` is set once one does, so they are two readings of one
+  /// fact; offering Appeal beside a filed appeal would invite a tap the
+  /// server can only answer 409.
+  List<Widget> _actionRows(OwnerCaseAction action) => [
+        SoftListRow(
+          icon: Icons.shield_outlined,
+          tone: SoftTone.neutral,
+          title: _actionLabel(action.kind),
+          subtitle: _actionSubtitle(action),
+          chevron: false,
+        ),
+        if (action.canAppeal)
+          SoftListRow(
+            key: _appealKey,
+            icon: Icons.rate_review_outlined,
+            tone: SoftTone.neutral,
+            title: 'Appeal',
+            // A grey row with nothing beside it is a dead end, so the line
+            // under it changes rather than the row going quiet -- the same
+            // rule [_note] follows under the composer.
+            subtitle: _appealing
+                ? 'Sending your appeal…'
+                : 'Tell us why you think this is wrong.',
+            chevron: false,
+            enabled: !_appealing,
+            onTap: _appeal,
+          )
+        else
+          SoftListRow(
+            // The same glyph as the control it replaces: this is one thing
+            // before and after, not two, and a second icon for the second
+            // half would read as a second subject.
+            icon: Icons.rate_review_outlined,
+            tone: SoftTone.neutral,
+            title: 'Your appeal',
+            subtitle: 'We will reply in this conversation.',
+            chevron: false,
+            // Shown exactly as it arrived and coloured by nothing, for the
+            // reason the case's own status row gives above: there is no
+            // `solved` for an appeal, so painting "Rejected" in brass or
+            // success would be this page reading a verdict it was not sent.
+            // Null status with no appeal to appeal is not a shape today's
+            // server sends -- the two keys move together -- and the row
+            // still says the appeal is with us rather than printing a gap.
+            trailing: action.appealStatus == null
+                ? null
+                : SoftPill(label: action.appealStatus!),
+          ),
+      ];
+
+  /// The five kinds `ACTION_KINDS` holds (backend/main.py:20226), in words
+  /// written to be read by the person they were applied to -- the admin
+  /// panel's own KIND_LABEL (admin_dashboard/src/pages/Safety.tsx:55) is the
+  /// same five in the admins'.
+  ///
+  /// `suspended` is here for completeness and should almost never be seen: a
+  /// suspended account cannot sign in to reach this screen.
+  static const Map<String, String> _actionLabels = {
+    'warning': 'A warning on your account',
+    'nearby_restricted': 'Nearby is restricted',
+    'connect_restricted': 'Connect is restricted',
+    'suspended': 'Your account is suspended',
+    'photos_restricted': 'Photo uploads are restricted',
+  };
+
+  /// What the action is called, or an honest generic for a kind a newer
+  /// server adds.
+  ///
+  /// Neither of the two easy answers will do here, and the admin panel has
+  /// already made one of them: it listed four of the five and rendered
+  /// `undefined` for `photos_restricted`. Printing the key instead would put
+  /// `photos_restricted` in front of a traveller, which is our word and not
+  /// theirs, and a blank would quietly drop the most serious line on the
+  /// page. A generic heading leaves them informed, because [reason] under it
+  /// is written for them and carries what actually happened.
+  static String _actionLabel(String kind) =>
+      _actionLabels[kind] ?? 'Action on your account';
+
+  /// The reason as it was written for them, and when the action ends.
+  ///
+  /// A null `expires_at` is an action with NO end, never one already over:
+  /// `_live_actions_of` (backend/main.py) selects
+  /// `expires_at IS NULL OR expires_at > now`, so a live action's stamp is
+  /// always still ahead and a null is simply open-ended. Nothing is said
+  /// about the ending in that case -- "expired" would be the unmeasured read
+  /// as zero, and "forever" would overclaim, since an admin may lift it at
+  /// any time. A stamp that IS sent goes through [ServerTime] like every
+  /// other one: the backend writes UTC with no zone marker, and reading it
+  /// locally shifts the day.
+  static String? _actionSubtitle(OwnerCaseAction action) {
+    final until = ServerTime.day(action.expiresAt);
+    final lines = [
+      ?action.reason,
+      if (until.isNotEmpty) 'Until $until',
+    ];
+    return lines.isEmpty ? null : lines.join('\n');
+  }
+
+  /// Appeal what was done: written first, then posted.
+  ///
+  /// The route requires the words -- `app_support_appeal`
+  /// (backend/main.py:8088) takes a `text` and answers 422 without one -- so
+  /// the control opens somewhere to write them rather than posting on the
+  /// tap.
+  ///
+  /// What the screen then shows is re-read from the server rather than
+  /// assumed. [SupportService.appeal] answers nothing the screen needs and
+  /// the card's filed state comes off `case.action`, which only a fetch
+  /// changes; writing `'Open'` in here would happen to match today's route
+  /// (it always inserts `status="Open"`) and would be a lie the first time an
+  /// appeal is triaged into anything else.
+  ///
+  /// A 404 and a 409 are not failures to report either: "Nothing to appeal"
+  /// and "You've already appealed this." both mean this card is out of date,
+  /// and the honest answer to both is the same fetch. Their words are still
+  /// shown, but in the server's own voice and with no claim that the appeal
+  /// was lost -- 409 in particular means it is already with us. A 422 is the
+  /// opposite: the page is fine and the text is not, so it is said as a
+  /// refusal and nothing is re-read.
+  Future<void> _appeal() async {
+    if (_appealing) return;
+    final words = await AppealPopover.show(
+        context: context, anchorKey: _appealKey);
+    // Closed without writing, which is a change of mind and stays silent.
+    if (words == null || !mounted) return;
+    // Read before the await, as the pickers and [_send] do.
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _appealing = true);
+    try {
+      await const SupportService().appeal(widget.ref, words);
+    } on SupportFailure catch (e) {
+      if (!mounted) return;
+      setState(() => _appealing = false);
+      if (e.status == 404 || e.status == 409) {
+        messenger.showSnackBar(SnackBar(content: Text(e.message)));
+        await _load();
+        return;
+      }
+      messenger.showSnackBar(SnackBar(
+          content: Text(_worthAnotherAsk(e)
+              ? "Your appeal wasn't sent. ${e.message}"
+              : "Your appeal can't be sent. ${e.message}")));
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _appealing = false);
+    await _load();
+  }
 
   /// Whether asking the same thing again could be answered differently.
   ///

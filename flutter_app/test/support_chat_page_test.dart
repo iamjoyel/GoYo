@@ -12,6 +12,7 @@ import 'package:flutter_app/services/photo_crop.dart';
 import 'package:flutter_app/services/support_service.dart';
 import 'package:flutter_app/services/visit_photos.dart';
 import 'package:flutter_app/support_chat_page.dart';
+import 'package:flutter_app/widgets/appeal_popover.dart';
 import 'package:flutter_app/widgets/case_image.dart';
 import 'package:flutter_app/widgets/place_image.dart';
 import 'package:flutter_app/widgets/soft.dart';
@@ -140,6 +141,7 @@ void main() {
     String? image = '/uploads/visit/7f3k2m.jpg',
     String? imageState,
     String role = 'reporter',
+    Map<String, dynamic>? action,
   }) =>
       jsonEncode({
         'conversation': {
@@ -163,6 +165,11 @@ void main() {
             'image': image,
             'image_state': imageState,
             'role': role,
+            // Left out entirely unless a test asks for one: `_case_header`
+            // (backend/main.py:7975) adds the key only for an owner, so a
+            // reporter's card must be built from a map that simply has no
+            // `action` in it.
+            'action': ?action,
           },
         },
         'messages': messages,
@@ -1511,6 +1518,483 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(sendButton, findsOneWidget, reason: 'and then it is there');
+  });
+
+  // ── What was done to the owner, and their appeal ──────────────────────────
+  //
+  // Only an owner's conversation carries an action at all, and this is the
+  // most serious thing the page says: what was done to them, in the words
+  // written for them, and -- once -- the way to answer it. Three things are
+  // pinned hardest. Every kind the server can issue has words a person can
+  // read, because the admin panel has already shipped the other outcome: it
+  // knew four of the five and printed `undefined` for `photos_restricted`.
+  // Appeal and a filed appeal's status are never both on screen, because
+  // `can_appeal` IS "no appeal exists yet" and a second Appeal can only earn
+  // a 409. And the filed state is re-read from the server rather than
+  // written in here, so the day an appeal is triaged to anything but "Open"
+  // the card says what actually happened.
+
+  /// An owner's case thread with an action in force on it. Every field a test
+  /// below turns is a named argument, and the default is the one shape
+  /// today's server sends most: a live restriction, its reason written for
+  /// the owner, no end, and no appeal yet.
+  String ownerThread(
+    List<Map<String, dynamic>> messages, {
+    String kind = 'photos_restricted',
+    String? reason = 'Your photo showed another traveller close up.',
+    String? expiresAt,
+    bool canAppeal = true,
+    String? appealStatus,
+  }) =>
+      caseThread(messages, role: 'owner', action: {
+        'kind': kind,
+        'reason': reason,
+        'expires_at': expiresAt,
+        'can_appeal': canAppeal,
+        'appeal_status': appealStatus,
+      });
+
+  /// The same thread with the action already appealed -- which is one state,
+  /// not two: `_owner_action` (backend/main.py:7956) sends
+  /// `can_appeal: appeal is None` and sets `appeal_status` from the same row.
+  String appealedThread(List<Map<String, dynamic>> messages,
+          {String status = 'Open'}) =>
+      ownerThread(messages, canAppeal: false, appealStatus: status);
+
+  /// A 200 carrying [body], the way the real seam answers.
+  http.Response ok(String body) => http.Response(body, 200,
+      headers: {'content-type': 'application/json; charset=utf-8'});
+
+  /// A refusal in the server's own words.
+  http.Response refused(int status, String detail) => http.Response(
+      json.encode({'detail': detail}), status,
+      headers: {'content-type': 'application/json; charset=utf-8'});
+
+  /// The appeal seam: [body] for the thread, then the post, then [after] for
+  /// every thread asked for once the post has been made.
+  ///
+  /// [after] is what makes the re-read testable. The card's filed state can
+  /// only come from a fetch -- `SupportService.appeal` answers `void` -- so a
+  /// page that wrote the state in locally would show the appeal WITHOUT this
+  /// second body, and one that re-reads can only ever show what is in it.
+  void serveAppeal(
+    String body, {
+    String? after,
+    FutureOr<http.Response> Function()? post,
+  }) {
+    var posted = false;
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      if (req.method == 'GET') {
+        calls.add('thread');
+        return ok(posted && after != null ? after : body);
+      }
+      posts.add(req);
+      calls.add('post');
+      posted = true;
+      // What the route really answers, and what the page must not build the
+      // card from: a status the screen never reads.
+      return post == null ? ok(json.encode({'status': 'Open'})) : await post();
+    });
+  }
+
+  /// The appeal card's own field, told apart from the composer's by the cap
+  /// it carries: two [TextField]s are on screen while the card is open, and
+  /// `find.byType` could not say which one a test was writing in.
+  final appealField = find.byWidgetPredicate(
+      (w) => w is TextField && w.maxLength == kAppealMaxChars,
+      description: 'the appeal card\u2019s field');
+
+  final appealRow = find.widgetWithText(SoftListRow, 'Appeal');
+  final sendAppeal = find.widgetWithText(SoftButton, 'Send appeal');
+
+  /// What Send appeal will do if pressed -- the difference between a button
+  /// that is disabled and a tap that merely missed.
+  VoidCallback? appealAction(WidgetTester tester) =>
+      tester.widget<SoftButton>(sendAppeal).onPressed;
+
+  /// The pill carrying [label], scoped to the case card: there are two or
+  /// more [SoftPill]s on a case thread, so a bare `find.byType` would be
+  /// asking about whichever came first.
+  Finder pill(String label) =>
+      find.byWidgetPredicate((w) => w is SoftPill && w.label == label);
+
+  /// Open the appeal card out of the Appeal row. Its animation has to settle:
+  /// flutter_test will not end a test still holding the route's timer.
+  Future<void> openAppeal(WidgetTester tester) async {
+    await tester.tap(appealRow);
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing,
+        reason: 'the house rule: a popover, never a sheet');
+    expect(appealField, findsOneWidget,
+        reason: 'the route needs the words, so there is somewhere to write');
+  }
+
+  /// Write [text] into the appeal card.
+  Future<void> writeAppeal(WidgetTester tester, String text) async {
+    await tester.enterText(appealField, text);
+    await tester.pump();
+  }
+
+  testWidgets('an owner is told what was done and why', (tester) async {
+    serve(ownerThread([message('k1', 'We have looked at your photo.')]));
+
+    await open(tester, ref: caseRef);
+
+    expect(find.text('Photo uploads are restricted'), findsOneWidget);
+    expect(
+        find.textContaining('Your photo showed another traveller close up.'),
+        findsOneWidget,
+        reason: 'the reason as it was written for them, not an internal note');
+    expect(find.textContaining('photos_restricted'), findsNothing,
+        reason: 'the key is our word for it, never theirs');
+    // Part of the card, above the thread: what happened to the account is
+    // chrome, not a message that scrolls away.
+    expect(
+        tester.getBottomLeft(find.text('Photo uploads are restricted')).dy,
+        lessThan(tester
+            .getTopLeft(find.text('We have looked at your photo.'))
+            .dy));
+  });
+
+  testWidgets('every kind the server can issue has words a person can read',
+      (tester) async {
+    // ACTION_KINDS, all five (backend/main.py:20226). The admin panel listed
+    // four and rendered `undefined` for the fifth; the same gap here would
+    // leave an owner reading a blank line where their standing should be.
+    const labels = {
+      'warning': 'A warning on your account',
+      'nearby_restricted': 'Nearby is restricted',
+      'connect_restricted': 'Connect is restricted',
+      'suspended': 'Your account is suspended',
+      'photos_restricted': 'Photo uploads are restricted',
+    };
+    expect(labels, hasLength(5));
+
+    for (final entry in labels.entries) {
+      serve(ownerThread([message('k1', 'We have looked at your photo.')],
+          kind: entry.key));
+
+      // Cleared between kinds: pumping the same MaterialApp again updates the
+      // page in place, and `initState` -- which is the only thing that loads
+      // the thread -- would never run a second time. Every iteration after
+      // the first would then be asking about the first kind's card.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await open(tester, ref: caseRef);
+
+      expect(find.text(entry.value), findsOneWidget,
+          reason: '${entry.key} has to say something');
+      // Exactly, not as a substring: "warning" lives inside the words
+      // written for `warning`, and what this is asking is whether the raw
+      // key was printed AS the label.
+      expect(find.text(entry.key), findsNothing,
+          reason: 'and it is never the key itself');
+      expect(find.text('Action on your account'), findsNothing,
+          reason: 'a kind we DO know is named, not shrugged at');
+    }
+  });
+
+  testWidgets('a kind this build does not know is named, never blank',
+      (tester) async {
+    // A sixth kind, from a server newer than this build. Printing the key
+    // would put our word in front of a traveller; printing nothing would drop
+    // the most serious line on the page. The reason under it still carries
+    // what actually happened.
+    serve(ownerThread([message('k1', 'We have looked at your photo.')],
+        kind: 'shadow_restricted', reason: 'Posting is paused for a week.'));
+
+    await open(tester, ref: caseRef);
+
+    expect(find.text('Action on your account'), findsOneWidget);
+    expect(find.textContaining('shadow_restricted'), findsNothing);
+    expect(find.textContaining('Posting is paused for a week.'), findsOneWidget,
+        reason: 'the reason is the part written for them, and it still shows');
+  });
+
+  testWidgets('an action with no end says nothing about when it ends',
+      (tester) async {
+    // `_live_actions_of` selects `expires_at IS NULL OR expires_at > now`, so
+    // a null is an action with NO end -- never one already over. Reading it
+    // as expired is the unmeasured-as-zero mistake; "forever" would overclaim
+    // a restriction an admin can lift at any time.
+    serve(ownerThread([message('k1', 'We have looked at your photo.')]));
+
+    await open(tester, ref: caseRef);
+
+    expect(find.textContaining('Until'), findsNothing);
+    expect(find.textContaining('expired'), findsNothing);
+    expect(find.text('Photo uploads are restricted'), findsOneWidget,
+        reason: 'the rest of the row is unharmed');
+  });
+
+  testWidgets("an ending the server sent is shown on the traveller's clock",
+      (tester) async {
+    // Raw, like every other server stamp: the backend writes UTC with no zone
+    // marker, so it goes through ServerTime or the day shifts.
+    serve(ownerThread([message('k1', 'We have looked at your photo.')],
+        expiresAt: '2026-12-20T09:00:00'));
+
+    await open(tester, ref: caseRef);
+
+    expect(find.textContaining('Until 20 Dec'), findsOneWidget);
+  });
+
+  testWidgets('Appeal is offered once, and only while it can be filed',
+      (tester) async {
+    serve(ownerThread([message('k1', 'We have looked at your photo.')]));
+
+    await open(tester, ref: caseRef);
+
+    expect(appealRow, findsOneWidget);
+    expect(find.text('Tell us why you think this is wrong.'), findsOneWidget,
+        reason: 'what the row will do, before it is pressed');
+    expect(find.text('Your appeal'), findsNothing,
+        reason: 'nothing has been filed, so there is no status to show');
+  });
+
+  testWidgets('an appeal already filed shows its status, and no second Appeal',
+      (tester) async {
+    serve(appealedThread([message('k1', 'We have looked at your photo.')],
+        status: 'Under review'));
+
+    await open(tester, ref: caseRef);
+
+    expect(find.text('Your appeal'), findsOneWidget);
+    expect(pill('Under review'), findsOneWidget,
+        reason: 'the status as the server sent it');
+    expect(appealRow, findsNothing,
+        reason: 'a second appeal could only ever earn a 409');
+    expect(find.text('Tell us why you think this is wrong.'), findsNothing);
+  });
+
+  testWidgets('an appeal with no status still closes the Appeal',
+      (tester) async {
+    // Not a shape today's server sends -- `can_appeal` and `appeal_status`
+    // come off the same row (`_owner_action`, backend/main.py:7956) -- and
+    // written down because the two are only two readings of one fact while
+    // the server says so. `can_appeal: false` is the fact that matters: an
+    // appeal exists, so there is nothing here to file, whether or not we were
+    // told what became of it. A card that read the status instead would offer
+    // Appeal again and earn the 409.
+    serve(ownerThread([message('k1', 'We have looked at your photo.')],
+        canAppeal: false));
+
+    await open(tester, ref: caseRef);
+
+    expect(find.text('Your appeal'), findsOneWidget);
+    expect(appealRow, findsNothing);
+    expect(
+        find.descendant(
+            of: find.byType(SoftGroup), matching: find.byType(SoftPill)),
+        findsOneWidget,
+        reason: "the case's own status, and no empty pill beside it");
+  });
+
+  testWidgets('a written appeal is posted to the appeal route',
+      (tester) async {
+    serveAppeal(ownerThread([message('k1', 'We have looked at your photo.')]),
+        after: appealedThread([message('k1', 'We have looked at your photo.')]));
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+    await writeAppeal(tester, '  That is my own reflection in the window.  ');
+    await tester.tap(sendAppeal);
+    await tester.pumpAndSettle();
+
+    expect(calls, ['thread', 'post', 'thread'],
+        reason: 'written, posted, and then the card re-read');
+    expect(posts.single.url,
+        Uri.parse('${ApiConfig.baseUrl}/api/app/support/conversations/'
+            '$caseRef/appeal'));
+    expect(bodyOf(posts.single)['text'],
+        'That is my own reflection in the window.',
+        reason: 'trimmed, exactly as the server strips before judging it');
+  });
+
+  testWidgets('an appeal of nothing but spaces cannot be sent', (tester) async {
+    // The server strips and then answers 422 "Write up to 1000 characters."
+    // (backend/main.py:8104). A Send offered here would earn exactly that.
+    serveAppeal(ownerThread([message('k1', 'We have looked at your photo.')]));
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+
+    expect(appealAction(tester), isNull, reason: 'nothing written yet');
+    expect(find.text('Write your appeal to send it.'), findsOneWidget,
+        reason: 'and the grey button says why it is grey');
+
+    await writeAppeal(tester, '      ');
+
+    expect(appealAction(tester), isNull);
+
+    await writeAppeal(tester, '  I was not there.  ');
+
+    expect(appealAction(tester), isNotNull,
+        reason: 'there are words in there now');
+
+    // The card is popped and the clock run out before the test ends:
+    // flutter_test refuses to finish on a route still holding its timer.
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(posts, isEmpty, reason: 'nothing was ever sent');
+  });
+
+  testWidgets('the appeal field stops at the cap the server enforces',
+      (tester) async {
+    serveAppeal(ownerThread([message('k1', 'We have looked at your photo.')]));
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+
+    expect(tester.widget<TextField>(appealField).maxLength, kAppealMaxChars);
+    expect(kAppealMaxChars, 1000, reason: 'APPEAL_MAX_CHARS');
+
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a 409 is the already-appealed state, not an error',
+      (tester) async {
+    // Both answers mean one thing: an appeal exists. The screen was simply
+    // out of date, so it is brought up to date rather than shouted at.
+    serveAppeal(
+      ownerThread([message('k1', 'We have looked at your photo.')]),
+      after: appealedThread([message('k1', 'We have looked at your photo.')]),
+      post: () => refused(409, "You've already appealed this."),
+    );
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+    await writeAppeal(tester, 'I was not there.');
+    await tester.tap(sendAppeal);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Your appeal'), findsOneWidget,
+        reason: 'the card now says what the server says');
+    expect(appealRow, findsNothing);
+    expect(find.text("You've already appealed this."), findsOneWidget,
+        reason: "in the server's own words");
+    expect(find.textContaining("Your appeal wasn't sent."), findsNothing,
+        reason: 'it was not lost; it is already with us');
+    expect(find.textContaining("Your appeal can't be sent."), findsNothing);
+    expect(calls, ['thread', 'post', 'thread']);
+  });
+
+  testWidgets('a 404 means the card is out of date, and it is re-read',
+      (tester) async {
+    // "Nothing to appeal": the action is no longer in force. Nothing on this
+    // card is true any more, so it is fetched again rather than patched.
+    serveAppeal(
+      ownerThread([message('k1', 'We have looked at your photo.')]),
+      after: caseThread([message('k1', 'We have looked at your photo.')],
+          role: 'owner'),
+      post: () => refused(404, 'Nothing to appeal'),
+    );
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+    await writeAppeal(tester, 'I was not there.');
+    await tester.tap(sendAppeal);
+    await tester.pumpAndSettle();
+
+    expect(calls, ['thread', 'post', 'thread']);
+    expect(find.text('Nothing to appeal'), findsOneWidget);
+    expect(find.text('Photo uploads are restricted'), findsNothing,
+        reason: 'the server no longer sends an action, so none is drawn');
+    expect(appealRow, findsNothing);
+    expect(find.text('GY-7F3K2M'), findsOneWidget,
+        reason: 'the rest of the case is still the case');
+  });
+
+  testWidgets('a 422 is about the text, and claims nothing about the card',
+      (tester) async {
+    // The one refusal that does NOT mean the screen is stale: the page is
+    // fine and the words are not. Nothing is re-read, and Appeal stays.
+    serveAppeal(
+      ownerThread([message('k1', 'We have looked at your photo.')]),
+      after: appealedThread([message('k1', 'We have looked at your photo.')]),
+      post: () => refused(422, 'Write up to 1000 characters.'),
+    );
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+    await writeAppeal(tester, 'I was not there.');
+    await tester.tap(sendAppeal);
+    await tester.pumpAndSettle();
+
+    expect(
+        find.text("Your appeal can't be sent. Write up to 1000 characters."),
+        findsOneWidget,
+        reason: "the server's own words, as a refusal of this text");
+    expect(calls, ['thread', 'post'],
+        reason: 'nothing was re-read, because nothing here is out of date');
+    expect(appealRow, findsOneWidget, reason: 'and the appeal is still theirs');
+    expect(find.text('Your appeal'), findsNothing,
+        reason: 'no appeal was filed, so no status is invented for one');
+  });
+
+  testWidgets('the filed state is the server\u2019s, never "Open" from here',
+      (tester) async {
+    // `SupportService.appeal` answers void and the route's own `{"status":
+    // "Open"}` is discarded, so the card can only learn the state by asking
+    // again. Writing 'Open' in here would match today's route exactly and be
+    // wrong the first time an appeal is triaged on arrival.
+    serveAppeal(
+      ownerThread([message('k1', 'We have looked at your photo.')]),
+      after: appealedThread([message('k1', 'We have looked at your photo.')],
+          status: 'With the safety team'),
+    );
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+    await writeAppeal(tester, 'I was not there.');
+    await tester.tap(sendAppeal);
+    await tester.pumpAndSettle();
+
+    expect(pill('With the safety team'), findsOneWidget);
+    expect(pill('Open'), findsNothing,
+        reason: 'the status on screen came from the fetch, not from here');
+    expect(appealRow, findsNothing);
+  });
+
+  testWidgets('while an appeal is going up the row says so', (tester) async {
+    final hold = Completer<http.Response>();
+    serveAppeal(ownerThread([message('k1', 'We have looked at your photo.')]),
+        post: () => hold.future);
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+    await writeAppeal(tester, 'I was not there.');
+    await tester.tap(sendAppeal);
+    // Not pumpAndSettle: the post is still out, and settling would pump until
+    // its own deadline fell due inside the fake clock.
+    await runSend(tester);
+
+    expect(find.text('Sending your appeal\u2026'), findsOneWidget,
+        reason: 'a row that goes quiet under the finger reads as broken');
+    expect(tester.widget<SoftListRow>(appealRow).enabled, isFalse,
+        reason: 'and it takes no second tap while the first is out');
+
+    hold.complete(ok(json.encode({'status': 'Open'})));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a reporter is shown no action, and offered no appeal',
+      (tester) async {
+    // `_case_header` adds the key only for an owner, so a reporter's card is
+    // built from a map with no `action` in it at all -- exactly as it was
+    // before any of this.
+    serve(caseThread([message('k1', 'Thank you for telling us.')]));
+
+    await open(tester, ref: caseRef);
+
+    expect(appealRow, findsNothing);
+    expect(find.text('Your appeal'), findsNothing);
+    expect(find.text('Action on your account'), findsNothing);
+    expect(find.text('Photo uploads are restricted'), findsNothing);
+    expect(find.byIcon(Icons.shield_outlined), findsNothing);
+    expect(find.text('GY-7F3K2M'), findsOneWidget,
+        reason: 'the card is still the case card it always was');
   });
 }
 
