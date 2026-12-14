@@ -237,38 +237,101 @@ Future<bool> deleteVisitPhoto(
   return false;
 }
 
+/// What the server gives back when a report is in: the case the traveller
+/// can follow, the GoYo Chat Support conversation it opened, and where the
+/// case stands.
+///
+/// A photo already reported is a report that is in too, but the server says
+/// nothing then about the case holding it, so every ref is null. A receipt
+/// therefore means "the report is in"; the refs are what the caller can show
+/// on top of that.
+class PhotoReportReceipt {
+  /// The reference the traveller sees and can quote, e.g. `GY-7K2M4Q`.
+  final String? caseRef;
+
+  /// The conversation to open in GoYo Chat Support, or null when the case
+  /// has none yet.
+  final String? conversationRef;
+
+  /// Where the case stands, in the server's own words ('Received').
+  final String? statusLabel;
+
+  const PhotoReportReceipt({
+    this.caseRef,
+    this.conversationRef,
+    this.statusLabel,
+  });
+}
+
+/// What a photo report is sent through. Swappable for tests; in production
+/// the one pinned client, so the Bearer token and API telemetry still apply.
+/// A library field is built on first read, so a test that swaps it first
+/// never builds the real one.
+@visibleForTesting
+http.Client reportClient = http.pinnedClient;
+
 /// Report someone else's photo [photoId] to GoYo's admins, for [reason] (a
-/// [PhotoReportReason.key]). An admin can answer: the reply arrives in the
-/// traveller's bell. True when the report is in (or was already).
-Future<bool> reportVisitPhoto(
+/// [PhotoReportReason.key]), with whatever the traveller wrote in
+/// [description] and the evidence they attached as [fileTokens]. An admin
+/// can answer: the reply arrives in the traveller's bell.
+///
+/// [clientRef] names this attempt. The server hands the same receipt back
+/// for a second report carrying the same one, so an answer lost on a weak
+/// connection costs the traveller nothing; without it the retry would come
+/// back 409 and the case it opened would be out of reach.
+///
+/// The receipt when the report is in (or was already), or null when nothing
+/// was reported -- which is said either way. A field the caller left out is
+/// left out of the body, so a one-tap report still sends a reason alone.
+Future<PhotoReportReceipt?> reportVisitPhoto(
   int placeId,
   int photoId,
   String reason,
-  void Function(String message) snack,
-) async {
+  void Function(String message) snack, {
+  String? description,
+  List<String>? fileTokens,
+  String? clientRef,
+}) async {
   try {
-    final res = await http.post(
+    final res = await reportClient.post(
       Uri.parse(
           '${ApiConfig.baseUrl}/api/app/places/$placeId/photos/$photoId/report'),
       headers: {'Content-Type': 'application/json'},
-      body: json.encode({'reason': reason}),
-    );
+      body: json.encode({
+        'reason': reason,
+        // Null-aware entries: a field the caller left out is left out of
+        // the body, rather than sent as a null the server has to read.
+        'description': ?description,
+        'file_tokens': ?fileTokens,
+        'client_ref': ?clientRef,
+      }),
+    ).timeout(http.kRequestTimeout);
     if (res.statusCode == 200) {
       snack('Thanks. An admin will take a look.');
-      return true;
+      final body = decodeJsonMap(res.body) ?? const {};
+      return PhotoReportReceipt(
+        caseRef: _stringOrNull(body['case_ref']),
+        conversationRef: _stringOrNull(body['conversation_ref']),
+        statusLabel: _stringOrNull(body['status_label']),
+      );
     }
     if (res.statusCode == 401) {
       snack('Sign in to report a photo.');
-      return false;
+      return null;
     }
     final detail = detailFrom(res.body);
     snack(detail.isNotEmpty ? detail : "Couldn't send that report.");
-    return res.statusCode == 409;     // already reported: it is in
+    // Already reported: it is in, with no case of its own to point at.
+    if (res.statusCode == 409) return const PhotoReportReceipt();
   } catch (_) {
     snack("Couldn't send that report. Check your connection and try again.");
   }
-  return false;
+  return null;
 }
+
+/// One field of the server's answer as a string, or null when it is not one
+/// -- `conversation_ref` is null for a case with no conversation yet.
+String? _stringOrNull(Object? value) => value is String ? value : null;
 
 /// JPEG bytes from the gallery through the cropper, or null when the
 /// traveller cancelled or a plugin failed (which is said).

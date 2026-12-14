@@ -128,8 +128,11 @@ class PlaceSheetDeps {
             ((placeId, photoId) =>
                 deleteVisitPhoto(placeId, photoId, showSnack)),
         reportPhoto = reportPhoto ??
-            ((placeId, photoId, reason) =>
-                reportVisitPhoto(placeId, photoId, reason, showSnack));
+            // The receipt is flattened to "the report is in": task B7 gives
+            // the sheet the case itself and takes the traveller to it.
+            ((placeId, photoId, reason) async =>
+                await reportVisitPhoto(placeId, photoId, reason, showSnack) !=
+                    null);
 
   /// Self-contained deps for hosts outside the Explore page. Uses the same
   /// backend endpoints and completion rules (server-side GPS verification).
