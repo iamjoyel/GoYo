@@ -412,9 +412,18 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
   /// the receipt line into it -- `CASE_RECEIVED_TEXT`
   /// (backend/main.py:13583) -- so a message of our own would open the chat
   /// saying the same thing twice.
+  ///
+  /// The receipt goes back with the replacement (`result` is what the route
+  /// being replaced completes with): whoever pushed this page awaits it only
+  /// to clear a busy flag nothing can see
+  /// (place_sheet.dart:60 and photo_viewer.dart:388), so completing it as
+  /// the chat opens costs nothing -- while answering "no case was opened"
+  /// for a case the traveller is being shown at that moment is a lie the
+  /// `Future<bool>` cannot take back once a caller starts reading it.
   void _openConversation(String ref) => Navigator.pushReplacement(
         context,
         MaterialPageRoute<void>(builder: (_) => SupportChatPage(ref: ref)),
+        result: _receipt,
       );
 
   @override

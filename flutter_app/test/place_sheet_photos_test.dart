@@ -1,17 +1,25 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/api_config.dart';
 import 'package:flutter_app/app_theme.dart';
+import 'package:flutter_app/models/photo_report_reason.dart';
 import 'package:flutter_app/models/place_model.dart';
+import 'package:flutter_app/photo_report_page.dart';
+import 'package:flutter_app/services/support_service.dart';
+import 'package:flutter_app/services/visit_photos.dart';
+import 'package:flutter_app/support_chat_page.dart';
 import 'package:flutter_app/widgets/photo_viewer.dart';
 import 'package:flutter_app/widgets/place_image.dart';
 import 'package:flutter_app/widgets/place_sheet.dart';
 import 'package:flutter_app/widgets/soft.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// A traveller's own visit photos on the spot card (owner request,
@@ -25,6 +33,59 @@ void main() {
     PhotoViewer.showLoadingSpinner = false;
   });
   tearDown(() => PhotoViewer.showLoadingSpinner = true);
+
+  /// Every request the report page put on the wire, in order.
+  late List<http.Request> sent;
+
+  /// The two seams the report page reaches through: the categories (and the
+  /// conversation the receipt opens) on [SupportService.client], the report
+  /// itself on [reportClient]. Both refuse unless a test serves them, in
+  /// both hooks: reading either shipped field even once would build the real
+  /// pinned client, and a test added later that reaches the network must
+  /// fail here rather than at api.goyonders.com.
+  void refuseCalls() {
+    SupportService.client =
+        MockClient((_) async => http.Response('no support client here', 503));
+    reportClient =
+        MockClient((_) async => http.Response('no report client here', 503));
+  }
+
+  setUp(() {
+    sent = [];
+    refuseCalls();
+  });
+  tearDown(refuseCalls);
+
+  /// The admins' categories, and the thread an opened case carries.
+  void serveSupport(List<List<String>> rows) {
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      return req.url.path.endsWith('/messages')
+          ? _json({
+              'conversation': {
+                'ref': 'c-9',
+                'kind': 'case',
+                'title': 'Case GY-7K2M4Q',
+                'unread': 0,
+              },
+              'messages': <Object>[],
+            })
+          : _json({
+              'categories': [
+                for (final row in rows) {'key': row[0], 'label': row[1]},
+              ],
+            });
+    });
+  }
+
+  /// Answer the report with [body] and [status], recording the request.
+  void serveReport(String body, {int status = 200}) {
+    reportClient = MockClient((req) async {
+      sent.add(req);
+      return http.Response(body, status,
+          headers: {'content-type': 'application/json; charset=utf-8'});
+    });
+  }
 
   const placeId = 7;
   final spot = PlaceModel(
@@ -56,7 +117,10 @@ void main() {
     required List<List<Map<String, dynamic>>?> fetches,
     Future<String?> Function(int placeId, int photoId)? replacePhoto,
     Future<bool> Function(int placeId, int photoId)? deletePhoto,
-    Future<bool> Function(int placeId, int photoId, String reason)? reportPhoto,
+    Future<bool> Function(BuildContext context, PlaceModel place,
+            ViewerPhoto photo, PhotoReportReason reason)?
+        reportPhoto,
+    bool realReportPhoto = false,
     Future<bool> Function(BuildContext c, int placeId, int slotsLeft)?
         uploadPhotos,
     List<String>? snacks,
@@ -75,7 +139,10 @@ void main() {
       uploadPhoto: (_) async => false,
       replacePhoto: replacePhoto ?? (_, _) async => null,
       deletePhoto: deletePhoto ?? (_, _) async => false,
-      reportPhoto: reportPhoto ?? (_, _, _) async => false,
+      // The real one takes the traveller to the report page, so the tests
+      // about that pass none and get the default built in place_sheet.dart.
+      reportPhoto:
+          realReportPhoto ? null : reportPhoto ?? (_, _, _, _) async => false,
       uploadPhotos: uploadPhotos,
       ratePlace: (_, _) async => null,
       claimVisit: (_) async => null,
@@ -85,10 +152,8 @@ void main() {
     );
   }
 
-  Future<void> open(WidgetTester tester, PlaceSheetDeps d,
-      {Size physical = const Size(1080, 2340),
-      double ratio = 2.625,
-      PlaceModel? place}) async {
+  Future<void> openHost(WidgetTester tester,
+      {Size physical = const Size(1080, 2340), double ratio = 2.625}) async {
     tester.view.physicalSize = physical;
     tester.view.devicePixelRatio = ratio;
     addTearDown(tester.view.reset);
@@ -99,6 +164,13 @@ void main() {
         return const SizedBox.expand();
       })),
     ));
+  }
+
+  Future<void> open(WidgetTester tester, PlaceSheetDeps d,
+      {Size physical = const Size(1080, 2340),
+      double ratio = 2.625,
+      PlaceModel? place}) async {
+    await openHost(tester, physical: physical, ratio: ratio);
     showPlaceSheet(host, place ?? spot, d);
     await tester.pumpAndSettle();
   }
@@ -435,8 +507,8 @@ void main() {
       fetches: [
         [photo(1, mine: true), photo(2, mine: false)],
       ],
-      reportPhoto: (p, id, reason) async {
-        reported.add((p, id, reason));
+      reportPhoto: (_, place, photo, reason) async {
+        reported.add((place.id, photo.id!, reason.key));
         return true;
       },
     ));
@@ -450,6 +522,138 @@ void main() {
     await tester.tap(find.text('Wrong place'));
     await tester.pumpAndSettle();
     expect(reported, [(placeId, 2, 'wrong_place')]);
+  });
+
+  // ── The page the reason opens ─────────────────────────────────────────────
+
+  /// The shipped reason the tests below pick, and the receipt an opened case
+  /// comes back as.
+  final wrongPlace =
+      kPhotoReportReasons.firstWhere((r) => r.key == 'wrong_place');
+  const received = '{"status":"reported","case_ref":"GY-7K2M4Q",'
+      '"conversation_ref":"c-9","status_label":"Received"}';
+
+  /// The photo the viewer would hand the deps, as the card builds it.
+  const shot =
+      ViewerPhoto(path: '/uploads/p2.jpg', tag: 'visit-photo-2', id: 2);
+
+  Finder reportPage() => find.byType(PhotoReportPage, skipOffstage: false);
+
+  /// Press Send, scrolling it into view first: on a short screen the button
+  /// sits below the fold.
+  Future<void> tapSend(WidgetTester tester) async {
+    await tester.ensureVisible(find.text('Send report'));
+    await tester.pump();
+    await tester.tap(find.text('Send report'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('picking a reason opens the report page with it already chosen',
+      (tester) async {
+    // Renamed, and second: a page that opened on the first reason of the
+    // shipped list would pass for one that took the reason it was given.
+    serveSupport([
+      ['wrong_place', 'Wrong place'],
+      ['spam', 'Junk or advertising'],
+    ]);
+    await open(
+        tester,
+        deps(fetches: [
+          [photo(1, mine: true), photo(2, mine: false)],
+        ], realReportPhoto: true));
+    await tapTile(tester, 2);
+    await tester.tap(find.bySemanticsLabel('Photo options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Report photo'));
+    await tester.pumpAndSettle();
+    expect(sent.where((r) => r.url.path.endsWith('/report')), isEmpty,
+        reason: 'nothing is reported by reading the reasons');
+
+    await tester.tap(find.text('Junk or advertising'));
+    await tester.pumpAndSettle();
+
+    final page = tester.widget<PhotoReportPage>(reportPage());
+    // The reason that reached the page, not merely that a page was pushed:
+    // one that opened with nothing chosen would leave the traveller to pick
+    // the reason they just picked, with no word of why.
+    expect(page.reason?.key, 'spam');
+    expect(page.reason?.label, 'Junk or advertising',
+        reason: "the admins' wording travels with it, not the shipped word");
+    expect(page.placeId, placeId);
+    expect(page.photoId, 2);
+    expect(page.placeName, 'Calton Hill',
+        reason: 'the spot is named so they can see it is the right photo');
+    expect(page.photoPath, '/uploads/p2.jpg');
+  });
+
+  testWidgets('the host is told a case was opened once the page has sent one',
+      (tester) async {
+    serveSupport([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReport(received);
+    final d = deps(fetches: [
+      [photo(2, mine: false)],
+    ], realReportPhoto: true);
+    await openHost(tester);
+
+    final answer = d.reportPhoto(host, spot, shot, wrongPlace);
+    await tester.pumpAndSettle();
+    await tapSend(tester);
+    expect(find.text('Case GY-7K2M4Q'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Back'));
+    await tester.pumpAndSettle();
+    expect(await answer, isTrue);
+  });
+
+  testWidgets('a traveller who backs out without sending opened no case',
+      (tester) async {
+    serveSupport([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    final d = deps(fetches: [
+      [photo(2, mine: false)],
+    ], realReportPhoto: true);
+    await openHost(tester);
+
+    final answer = d.reportPhoto(host, spot, shot, wrongPlace);
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Back'));
+    await tester.pumpAndSettle();
+
+    expect(await answer, isFalse);
+    expect(reportPage(), findsNothing);
+    expect(sent.where((r) => r.url.path.endsWith('/report')), isEmpty);
+  });
+
+  testWidgets('Open conversation still answers that a case was opened',
+      (tester) async {
+    // The lie this is here to stop: Open conversation replaces the report
+    // page, so without a result the route it replaced completed with null and
+    // the answer was "no case was opened" for a case the traveller was being
+    // shown at that moment.
+    serveSupport([
+      ['wrong_place', 'Wrong place'],
+    ]);
+    serveReport(received);
+    final d = deps(fetches: [
+      [photo(2, mine: false)],
+    ], realReportPhoto: true);
+    await openHost(tester);
+
+    final answer = d.reportPhoto(host, spot, shot, wrongPlace);
+    await tester.pumpAndSettle();
+    await tapSend(tester);
+    await tester.tap(find.text('Open conversation'));
+    await tester.pumpAndSettle();
+
+    expect(await answer, isTrue);
+    expect(tester.widget<SupportChatPage>(find.byType(SupportChatPage)).ref,
+        'c-9');
+    // skipOffstage: false is load-bearing: a route under an opaque one is
+    // offstage, so the ordinary finder cannot tell push from pushReplacement.
+    expect(reportPage(), findsNothing);
   });
 
   testWidgets('a photo list that fails to load is not shown as none',
@@ -519,3 +723,7 @@ void main() {
     expect(find.text('Replace photo'), findsOneWidget);
   });
 }
+
+http.Response _json(Map<String, Object?> body) => http.Response(
+    jsonEncode(body), 200,
+    headers: {'content-type': 'application/json; charset=utf-8'});
