@@ -34,15 +34,23 @@ class SupportAvatar extends StatelessWidget {
           // it cannot end up on two near-misses of the same tint.
           color: softToneTint(SoftTone.accent),
         ),
-        // A glyph, not a picture: task C3 adds assets/brand/goyo_mark.png and
-        // replaces this child with it. The brand mark is NOT drawn from
-        // assets/icon/ in the meantime -- that folder is not declared in
-        // pubspec.yaml, so it would load in no build while passing every test.
+        // GoYo's own pin, cut from the wordmark mask and tinted here, the
+        // same way the Home header draws the wordmark (home_page.dart:980):
+        // the file is pure white with the shape in its alpha, so one asset
+        // answers to the light and the dark ground instead of two.
+        //
+        // It is decorative. Every place this avatar appears names the sender
+        // in words beside it, and a mark that also announced "GoYo" would
+        // have a screen reader say it twice.
         child: Center(
-          child: Icon(
-            Icons.support_agent_rounded,
-            size: diameter * 0.55,
+          child: Image.asset(
+            'assets/brand/goyo_mark.png',
+            width: diameter * 0.55,
+            height: diameter * 0.55,
             color: GoYo.accent,
+            colorBlendMode: BlendMode.srcIn,
+            filterQuality: FilterQuality.medium,
+            excludeFromSemantics: true,
           ),
         ),
       );
