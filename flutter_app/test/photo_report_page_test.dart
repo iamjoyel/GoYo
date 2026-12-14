@@ -47,7 +47,18 @@ void main() {
   /// Every report that went up, in order.
   late List<http.Request> reports;
 
-  setUp(() => reports = []);
+  /// Every picture that went up, in order.
+  late List<http.Request> uploads;
+
+  /// 'upload' or 'report', in the order each call left the page. Two counts
+  /// cannot tell "both pictures, then the report" from the other way round.
+  late List<String> calls;
+
+  setUp(() {
+    reports = [];
+    uploads = [];
+    calls = [];
+  });
 
   /// Both seams are installed by every test here, so there is nothing to put
   /// back: reading either shipped field even once would build the real
@@ -79,20 +90,36 @@ void main() {
   void serveReports(FutureOr<http.Response> Function(http.Request) answer) {
     reportClient = MockClient((req) async {
       reports.add(req);
+      calls.add('report');
       return answer(req);
     });
   }
 
   /// The categories an admin has set, as the server sends them.
   void serveCategories(List<List<String>> rows) {
-    SupportService.client = MockClient((_) async => http.Response(
-        json.encode({
-          'categories': [
-            for (final row in rows) {'key': row[0], 'label': row[1]},
-          ],
-        }),
-        200,
-        headers: {'content-type': 'application/json; charset=utf-8'}));
+    SupportService.client = MockClient((_) async => _categories(rows));
+  }
+
+  /// Both of the page's SupportService calls, from the one client: the
+  /// categories it opens with and the pictures it sends before the report.
+  /// [upload] answers the nth picture, counting from 1; the default hands
+  /// back a token named after it, so a report's tokens say which upload won
+  /// them.
+  void serveUploads(
+      {FutureOr<http.Response> Function(int nth)? upload,
+      List<List<String>> categories = const [
+        ['wrong_place', 'Wrong place'],
+      ]}) {
+    SupportService.client = MockClient((req) async {
+      if (!req.url.path.endsWith('/api/app/support/files')) {
+        return _categories(categories);
+      }
+      uploads.add(req);
+      calls.add('upload');
+      return upload == null
+          ? _uploaded('tok-${uploads.length}')
+          : await upload(uploads.length);
+    });
   }
 
   final wrongPlace =
@@ -141,6 +168,17 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Send report'), warnIfMissed: false);
     await tester.pump();
+  }
+
+  /// Let a send's awaits run on while it is still in flight.
+  ///
+  /// Not `pumpAndSettle`: the button spins for as long as the send is out, so
+  /// settling would pump until the upload's own 60-second deadline
+  /// (support_service.dart:345) fell due and the send failed of thirst.
+  Future<void> runSend(WidgetTester tester) async {
+    for (var frame = 0; frame < 8; frame++) {
+      await tester.pump();
+    }
   }
 
   Map<String, dynamic> bodyOf(http.Request req) =>
@@ -707,9 +745,7 @@ void main() {
       (tester) async {
     // The same rule the category row follows: nothing may be added or taken
     // off a report that is already on its way.
-    serveCategories([
-      ['wrong_place', 'Wrong place'],
-    ]);
+    serveUploads();
     final hold = Completer<http.Response>();
     serveReports((_) => hold.future);
     serveGallery([png]);
@@ -719,6 +755,7 @@ void main() {
     expect(thumbs(), findsOneWidget);
 
     await tapSend(tester);
+    await runSend(tester);
 
     expect(thumbs(), findsNothing);
     expect(find.byIcon(Icons.add_photo_alternate_outlined), findsNothing,
@@ -759,7 +796,183 @@ void main() {
     expect(consulted, isFalse);
     expect(find.text(PhotoSafety.refusedMessage), findsNothing);
   });
+  // -- Sending them: every picture first, then one report --------------------
+
+  /// The tokens the report named, in order, or null when it named none.
+  List<String>? tokensOf(http.Request req) =>
+      (bodyOf(req)['file_tokens'] as List?)?.cast<String>();
+
+  /// The pictures, then the report: pick [count] from the gallery and send.
+  Future<void> pickAndSend(WidgetTester tester, int count) async {
+    serveGallery([for (var i = 0; i < count; i++) png]);
+    await open(tester, reason: wrongPlace);
+    await addPicture(tester, 'Choose from gallery');
+    await tapSend(tester);
+  }
+
+  testWidgets('both pictures go up before the one report that names them',
+      (tester) async {
+    // The order is the whole rule: `_claim_case_files` (main.py:13579) can
+    // only claim a token that already exists, so a report sent first would
+    // open a case with its evidence missing.
+    serveUploads();
+    serveReports((_) => http.Response(received, 200));
+
+    await pickAndSend(tester, 2);
+    await tester.pumpAndSettle();
+
+    expect(calls, ['upload', 'upload', 'report']);
+    expect(tokensOf(reports.single), ['tok-1', 'tok-2']);
+  });
+
+  testWidgets('a report with no pictures sends no upload at all',
+      (tester) async {
+    serveUploads();
+    serveReports((_) => http.Response(received, 200));
+
+    await open(tester, reason: wrongPlace);
+    await tapSend(tester);
+    await tester.pumpAndSettle();
+
+    expect(uploads, isEmpty);
+    expect(bodyOf(reports.single).containsKey('file_tokens'), isFalse,
+        reason: 'no pictures is a field left out, not an empty list');
+  });
+
+  testWidgets('a retry re-sends neither a won token nor a new request key',
+      (tester) async {
+    // The two halves of a lost answer: the pictures are already on the
+    // server, and the key still names the attempt the first Send began, so
+    // the server hands back that case instead of refusing a duplicate.
+    serveUploads();
+    var attempt = 0;
+    serveReports((_) => ++attempt == 1
+        ? http.Response('{"detail":"Service unavailable"}', 503)
+        : http.Response(received, 200));
+
+    await pickAndSend(tester, 2);
+    await tester.pumpAndSettle();
+    expect(find.byType(PhotoReportPage), findsOneWidget,
+        reason: 'a failed send leaves them on the page to try again');
+
+    await tapSend(tester);
+    await tester.pumpAndSettle();
+
+    expect(uploads, hasLength(2), reason: 'both were already up');
+    expect(tokensOf(reports[1]), ['tok-1', 'tok-2']);
+    expect(bodyOf(reports[1])['client_ref'], bodyOf(reports[0])['client_ref']);
+  });
+
+  testWidgets('a picture that will not go up stops the send and is named',
+      (tester) async {
+    serveUploads(
+        upload: (nth) async => nth == 2
+            ? http.Response('{"detail":"That file is too big."}', 400)
+            : _uploaded('tok-$nth'));
+    serveReports((_) => http.Response(received, 200));
+
+    await pickAndSend(tester, 3);
+    await tester.pumpAndSettle();
+
+    expect(reports, isEmpty,
+        reason: 'a case opened now would be missing that picture');
+    expect(uploads, hasLength(2), reason: 'the third was never attempted');
+    expect(find.textContaining('Picture 2'), findsOneWidget);
+    expect(find.textContaining('That file is too big.'), findsOneWidget);
+    expect(find.byType(PhotoReportPage), findsOneWidget);
+  });
+
+  testWidgets('an upload that answers 200 with no token is a failure too',
+      (tester) async {
+    // support_service.dart:500 refuses it: the picture is on the server and
+    // no report can ever claim it, so sending one that does not name it
+    // would be a case with a picture missing.
+    serveUploads(
+        upload: (nth) async => http.Response('{"width":1,"height":1}', 200,
+            headers: {'content-type': 'application/json; charset=utf-8'}));
+    serveReports((_) => http.Response(received, 200));
+
+    await pickAndSend(tester, 1);
+    await tester.pumpAndSettle();
+
+    expect(reports, isEmpty);
+    expect(find.textContaining('Picture 1'), findsOneWidget);
+  });
+
+  testWidgets('a picture taken off the strip takes its token with it',
+      (tester) async {
+    // Bytes and token travel as one pair for exactly this: with two lists
+    // side by side the indexes slip here, and the report names a token
+    // belonging to a picture the traveller removed.
+    final hold = Completer<http.Response>();
+    serveUploads(
+        upload: (nth) => nth == 3 ? hold.future : _uploaded('tok-$nth'));
+    serveReports((_) => http.Response(received, 200));
+
+    await pickAndSend(tester, 3);
+    await tester.pumpAndSettle();
+    // The third is still out; abandon it by going back to the strip.
+    hold.complete(http.Response('{"detail":"Nope."}', 503));
+    await tester.pumpAndSettle();
+    expect(reports, isEmpty);
+
+    await tester.tap(find.bySemanticsLabel('Remove this picture').first);
+    await tester.pumpAndSettle();
+    expect(thumbs(), findsNWidgets(2));
+
+    await tapSend(tester);
+    await tester.pumpAndSettle();
+
+    expect(tokensOf(reports.single), ['tok-2', 'tok-4'],
+        reason: 'the first picture left with its token; the third was '
+            'uploaded again because it never won one');
+  });
+
+  testWidgets('the bar and the line count the pictures that have landed',
+      (tester) async {
+    // A true count, not an animation: uploadFile is one awaited send() with
+    // no progress of its own (support_service.dart:477), so a bar that crept
+    // along would be an invented number shown as a measurement.
+    final hold = Completer<http.Response>();
+    serveUploads(
+        upload: (nth) => nth == 2 ? hold.future : _uploaded('tok-$nth'));
+    serveReports((_) => http.Response(received, 200));
+
+    await pickAndSend(tester, 2);
+    await runSend(tester);
+
+    expect(find.text('Picture 2 of 2'), findsOneWidget,
+        reason: 'the first landed, so the second is the one going up');
+    expect(
+        tester.widget<SoftProgressBar>(find.byType(SoftProgressBar)).value, 0.5);
+    expect(
+        tester
+            .widget<SoftProgressBar>(find.byType(SoftProgressBar))
+            .semanticLabel,
+        isNotNull);
+
+    hold.complete(_uploaded('tok-2'));
+    await tester.pumpAndSettle();
+
+    expect(reports, hasLength(1));
+  });
 }
+
+/// The categories answer, as the server sends it.
+http.Response _categories(List<List<String>> rows) => http.Response(
+    json.encode({
+      'categories': [
+        for (final row in rows) {'key': row[0], 'label': row[1]},
+      ],
+    }),
+    200,
+    headers: {'content-type': 'application/json; charset=utf-8'});
+
+/// One picture accepted, as `/api/app/support/files` answers.
+http.Response _uploaded(String token) => http.Response(
+    json.encode({'file_token': token, 'width': 1, 'height': 1, 'bytes': 70}),
+    200,
+    headers: {'content-type': 'application/json; charset=utf-8'});
 
 /// The cropper's output, without a file on disk: [PhotoCrop.pick] reads the
 /// bytes and then deletes the path, and a path that is not there is already

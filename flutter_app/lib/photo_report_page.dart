@@ -9,6 +9,7 @@ import 'app_theme.dart';
 import 'models/photo_report_reason.dart';
 import 'services/photo_crop.dart';
 import 'services/report_categories.dart';
+import 'services/support_service.dart';
 import 'services/visit_photos.dart';
 import 'widgets/action_popover.dart';
 import 'widgets/place_image.dart';
@@ -99,15 +100,21 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
   /// server accepts when no admin has changed anything.
   List<PhotoReportReason> _reasons = kPhotoReportReasons;
 
-  /// The pictures picked as evidence, as bytes.
+  /// The pictures picked as evidence, each with the token it has already
+  /// won, if any.
   ///
   /// Read at pick time rather than at send time: the thumbnail is drawn from
   /// these ([XFile.path] is empty on some pickers and in widget tests, so
   /// there is no file to draw from), and the size limit below can be said
   /// while the traveller is still choosing.
-  final List<Uint8List> _files = [];
+  final List<_Picked> _files = [];
 
   bool _sending = false;
+
+  /// How many of [_files] are up, counted and not estimated: the bar below
+  /// reads this, and `uploadFile` offers nothing finer than "this one
+  /// landed" -- it is one awaited `send()` with no progress of its own.
+  int _uploaded = 0;
 
   @override
   void initState() {
@@ -249,7 +256,7 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
           content: Text('A report carries $kCaseFilesPerReport pictures, so '
               'the first $slots ${slots == 1 ? 'was' : 'were'} kept.')));
     }
-    final added = <Uint8List>[];
+    final added = <_Picked>[];
     var skipped = 0;
     for (final file in picked.take(slots)) {
       final bytes = await file.readAsBytes();
@@ -257,7 +264,7 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
         skipped++;
         continue;
       }
-      added.add(bytes);
+      added.add(_Picked(bytes));
     }
     if (skipped > 0) {
       messenger.showSnackBar(SnackBar(content: Text(_tooBigMessage(skipped))));
@@ -286,7 +293,7 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
       return;
     }
     if (!mounted) return;
-    setState(() => _files.add(bytes!));
+    setState(() => _files.add(_Picked(bytes!)));
   }
 
   /// What was left out, and why, in the traveller's terms: the others still
@@ -308,7 +315,54 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
     // by then the page may be gone (Back works mid-send). The messenger is
     // the app's, so it outlives the page.
     final messenger = ScaffoldMessenger.of(context);
-    setState(() => _sending = true);
+    setState(() {
+      _sending = true;
+      // Whatever an earlier attempt already got up is already up; see the
+      // loop below for why those are not sent again.
+      _uploaded = _files.where((file) => file.token != null).length;
+    });
+    // Every picture first, then one report naming them: a token has to exist
+    // before `_claim_case_files` (backend/main.py:13579) can claim it, and a
+    // report that named a token no upload had won would open a case with
+    // evidence missing from it.
+    for (var index = 0; index < _files.length; index++) {
+      final file = _files[index];
+      // A token already won is kept rather than won again. The server sweeps
+      // one nothing claims after a day, so a second attempt after a picture
+      // or two had landed re-sends only what is still missing -- on the weak
+      // connection that caused the first failure, that is the traveller's
+      // data and their wait.
+      if (file.token == null) {
+        try {
+          final upload = await const SupportService().uploadFile(file.bytes);
+          file.token = upload.token;
+        } on SupportFailure catch (e) {
+          // Which one, as the traveller sees them on the strip, and no
+          // report at all: a case opened now would be missing this picture
+          // and there would be no second case to put it in.
+          messenger.showSnackBar(SnackBar(
+              content:
+                  Text("Picture ${index + 1} didn't go up. ${e.message}")));
+          if (!mounted) return;
+          setState(() => _sending = false);
+          return;
+        }
+      }
+      if (!mounted) return;
+      // Counted from the tokens rather than from the loop's own index, which
+      // is only the same number while the tokens already won happen to be
+      // the first files in the list. They are today -- a failure stops the
+      // loop, and removing a picture keeps the order -- but that is an
+      // invariant nothing enforces, and reading the count back off the
+      // tokens is right whether or not it holds.
+      setState(() => _uploaded = _files.where((f) => f.token != null).length);
+    }
+    // Only what an upload actually won. A report with no pictures leaves the
+    // field out of the body altogether rather than sending an empty list.
+    final tokens = [
+      for (final file in _files)
+        if (file.token != null) file.token!,
+    ];
     final written = _description.text.trim();
     final receipt = await reportVisitPhoto(
       widget.placeId,
@@ -316,6 +370,7 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
       reason.key,
       (message) => messenger.showSnackBar(SnackBar(content: Text(message))),
       description: written.isEmpty ? null : written,
+      fileTokens: tokens.isEmpty ? null : tokens,
       clientRef: _clientRef,
     );
     if (!mounted) return;
@@ -397,6 +452,10 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
                 ],
               ),
             ],
+            if (_sending && _files.isNotEmpty) ...[
+              const SizedBox(height: GoYoSpace.section),
+              _progress(),
+            ],
             const SizedBox(height: GoYoSpace.xl),
             SoftButton.primary(
               label: 'Send report',
@@ -411,6 +470,29 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
           ],
         ),
       ),
+    );
+  }
+
+  /// How far the pictures have got, as a count of the ones that have landed
+  /// over the ones there are. Nothing finer is measurable here -- see
+  /// [_uploaded] -- and a bar that crept along on a timer would be showing an
+  /// invented number as a measurement.
+  Widget _progress() {
+    final total = _files.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SoftProgressBar(
+            value: _uploaded / total, semanticLabel: 'Pictures sent'),
+        const SizedBox(height: GoYoSpace.sm),
+        Text(
+          _uploaded < total
+              ? 'Picture ${_uploaded + 1} of $total'
+              : 'All $total ${total == 1 ? 'picture is' : 'pictures are'} up.',
+          style: GoYoType.caption,
+          textAlign: TextAlign.center,
+        ),
+      ],
     );
   }
 
@@ -481,7 +563,8 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(GoYoRadius.chip),
                 child: Image(
-                    image: MemoryImage(_files[index]), fit: BoxFit.cover),
+                    image: MemoryImage(_files[index].bytes),
+                    fit: BoxFit.cover),
               ),
             ),
             // Inside the corner, not over it: an overhanging control would be
@@ -500,4 +583,21 @@ class _PhotoReportPageState extends State<PhotoReportPage> {
           ],
         ),
       );
+}
+
+/// One picked picture: the bytes the strip draws, and the token the upload
+/// won for them, once it has.
+///
+/// The two travel as one object rather than as two lists side by side
+/// precisely so that taking a picture off the strip takes its token with it
+/// -- parallel lists would let the indexes slip, and the report would then
+/// name a token belonging to a picture the traveller had removed.
+class _Picked {
+  _Picked(this.bytes);
+
+  final Uint8List bytes;
+
+  /// What `/api/app/support/files` handed back, or null while it has not
+  /// been sent (or an attempt failed before reaching it).
+  String? token;
 }
