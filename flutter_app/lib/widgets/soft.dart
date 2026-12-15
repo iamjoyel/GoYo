@@ -1597,6 +1597,18 @@ Color _toneTint(SoftTone tone, Color over) => switch (tone) {
         Color.alphaBlend(GoYo.brass.withValues(alpha: 0.16), over),
     };
 
+/// The tint [SoftPill] and friends put behind a [SoftTone] label, for the
+/// rare widget that has to sit on the same wash without being a pill itself
+/// (the support mark in support_identity.dart). Exported so that wash lives
+/// in one place: a hand-copied `alphaBlend` is a near-miss waiting for the
+/// day the tone changes.
+/// [over] defaults to the inset surface the pills themselves sit on. It
+/// cannot be a constant default: `GoYo.surfaceInset` is a getter that answers
+/// to the light or dark ground, and freezing one of the two here would paint
+/// the mark for the wrong theme.
+Color softToneTint(SoftTone tone, {Color? over}) =>
+    _toneTint(tone, over ?? GoYo.surfaceInset);
+
 /// A small recessed label: a status, a count, a category.
 class SoftPill extends StatelessWidget {
   const SoftPill({

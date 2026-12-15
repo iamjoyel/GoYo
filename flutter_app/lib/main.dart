@@ -13,6 +13,7 @@ import 'profile_page.dart';
 import 'login_page.dart';
 import 'saved_page.dart';
 import 'connect_page.dart';
+import 'support_chat_page.dart';
 import 'models/itinerary_state.dart';
 import 'services/account_caches.dart';
 import 'services/api_cache.dart';
@@ -411,8 +412,13 @@ class _MainScreenState extends State<MainScreen> {
       // A notification left in the shade from before a sign-out: there is
       // nothing of theirs to open. The chat it asked for goes too, or the
       // next account to sign in would be sent to it on first opening Connect.
+      // The conversation with us is cleared for the same reason and it is
+      // the sharper one: a support ref left lying here would open the
+      // PREVIOUS account's case thread for whoever signs in next, which is
+      // one stranger reading another's correspondence with us.
       AppRouting.consumeChat();
       AppRouting.consumeChatsList();
+      AppRouting.consumeSupport();
       return;
     }
     if (target != NotificationTarget.stay) {
@@ -433,10 +439,49 @@ class _MainScreenState extends State<MainScreen> {
           _showItinerary = false;
           _selectedIndex = 3;
         });
+      case NotificationTarget.support:
+        // No tab change at all -- see _openSupportChat for why this case
+        // looks nothing like the two above it.
+        _openSupportChat();
       case NotificationTarget.stay:
       case NotificationTarget.explore:
         break;
     }
+  }
+
+  /// Open the conversation with us that a tapped notification asked for.
+  ///
+  /// On the root navigator and with no tab change, deliberately unlike the
+  /// `connect` case beside the call: that one opens the Connect tab and then
+  /// raises its challenge, so routing support through a tab would meet a
+  /// traveller who tapped "support has replied" with Connect's profile gate
+  /// or its lock screen -- on the one screen they reached precisely because
+  /// they needed help. The conversation with us holds nothing of another
+  /// traveller's, so it owes that gate nothing.
+  ///
+  /// The pop above the switch still applies, and should: the chat belongs
+  /// directly on the shell, not stacked on whatever settings page or place
+  /// sheet happened to be open, or backing out of it would land the
+  /// traveller somewhere they did not ask for. It also keeps this path and
+  /// the bell's agreeing about where the page sits, since the bell only
+  /// exists on Home with nothing over it, where the pop is a no-op.
+  ///
+  /// The ref is read defensively even though [AppRouting.openFromNotification]
+  /// returns this target only with a non-empty string already published: the
+  /// notifier is public, so a later caller could ask for the tab without it,
+  /// and an empty chat is worse than none. A missing ref opens nothing rather
+  /// than falling back to 'general', for the reason AppRouting gives at
+  /// length -- somebody who tapped a notice about their own case would land
+  /// in the shared thread and write their reply where nobody is looking.
+  void _openSupportChat() {
+    final ref = AppRouting.openSupportRef.value;
+    // Consumed whether or not it opens, like every other intent: a rotation
+    // or a theme change rebuilds this shell, and a replayed intent would put
+    // a second copy of the chat on the stack on top of the first.
+    AppRouting.consumeSupport();
+    if (ref == null || ref.isEmpty) return;
+    Navigator.of(context, rootNavigator: true).push(
+        MaterialPageRoute<void>(builder: (_) => SupportChatPage(ref: ref)));
   }
 
   Future<void> _refreshProfilePhoto() async {

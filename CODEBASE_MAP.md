@@ -370,23 +370,26 @@ Pages (root of `lib/`), largest first:
 
 | File | Lines | What it is |
 |---|---|---|
-| `connect_page.dart` | 5877 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
+| `connect_page.dart` | 6157 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
 | `saved_page.dart` | 3885 | Itinerary tab + saved-places grid: day timeline, drag-reorder, travel badges |
 | `explore_page.dart` | 3366 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck; past the map's floor (zoom 4) the map and the **globe are one Earth** (2026-12-07, `widgets/globe_view.dart`): a pointer `Listener` round the map feeds `PinchPastFloor`, and once `GlobeAssets.readyFor` the floor the Earth surface takes over from the map's own picture (`takeOver`/`pinchTo`/`settle`); at the floor `_onGlobeFloor` moves the map exactly under the surface (`_moveMapForGlobe`, guarded) and the surface stays over it until `MapTileWatch` (the TileLayer's `tileBuilder`) says the map's tiles have landed, 800 ms at most; `_onMapEvent` (MapOptions.onMapEvent) flies the surface to any `mapController` move (`_flyGlobeTo`, then `_mapGoOn` to the target zoom), so search, deep links, Share Place, my location and fit-all need no globe code of their own; light status-bar icons only where `showsSpaceAlong`; the map's long press does nothing while the surface is engaged or up; pins at the floor are chosen at the floor exactly, so the map and the surface leave out the same hidden ones (`services/pin_overlap.dart`) |
-| `home_page.dart` | 2366 | Home feed: highlights, upcoming-trip card, top destinations |
+| `home_page.dart` | 2469 | Home feed: highlights, upcoming-trip card, top destinations |
 | `itinerary_wizard.dart` | 2168 | 8-question trip builder |
 | `personal_info_page.dart` | 1085 | Edit personal data |
-| `main.dart` | 1060 | Entry, `GoYoApp`, `MainScreen` IndexedStack (Home · Explore · Connect · Profile, or `LoginPage` signed out; Saved/itinerary are overlays) + `_LiquidGlassNavBar` |
+| `main.dart` | 1156 | Entry, `GoYoApp`, `MainScreen` IndexedStack (Home · Explore · Connect · Profile, or `LoginPage` signed out; Saved/itinerary are overlays) + `_LiquidGlassNavBar` |
 | `app_theme.dart` | 1027 | **Design tokens** — `GoYoRadius`, `GoYoMotion`, `GoYoType`, `GoYoLayout`, palette, `ThemeController` |
 | `signup_flow_page.dart` | 895 | 4-step sign-up (name → dob → gender → email code + Terms tick) |
 | `itinerary_map_page.dart` | 833 | "Full" view: OSRM polylines, start/end pins, Google Maps hand-off |
+| `support_chat_page.dart` | 1371 | **One support conversation** (case-support): the case card, bubbles credited by the server's `sender_name`, centred `status` lines, `CaseImage` attachments, the composer, the owner's action and Appeal, and a 10 s `ForegroundPoller` merging by `key` |
+| `photo_report_page.dart` | 707 | **Report a photo** (case-support): reason, note, up to five pictures, then the in-page receipt. Becomes one of three receipts — case, case-with-no-conversation, or already-reported |
+| `support_inbox_page.dart` | 394 | **The conversations list** (case-support): general thread first, then reports headed by their spot. With only the general thread it replaces itself with the chat |
 | `trailhead_map_page.dart` | 375 | **Hiking route map** (2026-11-11): behind the Trailhead card's View Routes / thumbnail, pushed over the spot sheet; route polyline (dotted straight line with no route), start/spot/You markers, route chips, live position (`followPositionAfter`: a slow first fix still follows the stream, only a refusal stops it), Maps hand-off to the trailhead |
-| `profile_page.dart` | 808 | Profile hub, XP/level |
+| `profile_page.dart` | 957 | Profile hub, XP/level; a dot on Get help when support has written back (`supportClient`, its own seam — an unknown count draws no dot) |
 | `login_page.dart` | 638 | Social sign-in only (Google on Android, +Apple on iOS) + passkey shortcut |
 | `nearby_mesh_page.dart` | 532 | Offline Nearby: Conversations + Nearby now (one row per person), Blocked; Diagnostics in debug builds only |
 | `login_security_page.dart` | 468 | Device/login history |
 | `legal_pages.dart` | 462 | Privacy Policy + Terms |
-| `help_page.dart` | 390 | FAQ + support conversation |
+| `help_page.dart` | 276 | FAQ, then a row into `SupportInboxPage`. The hand-rolled thread and `/api/app/support/messages` are gone (case-support, 2026-12-15); `HelpPage(draft:)` still works and now goes straight to the chat with the words in the box |
 | `connect_search_page.dart` | 366 | Traveller search |
 | `refer_friend_page.dart` | 286 | Referral codes |
 | `travel_preferences_page.dart` | 258 | Pace/interest preferences feeding the planner |
@@ -398,7 +401,17 @@ Pages (root of `lib/`), largest first:
 | `api_config.dart` | — | Backend base URL + `mediaUrl()`; `mediaPath()` canonicalises a stored media URL (own-host absolute → `/uploads/<key>`) so the thumb variant applies |
 | `coming_soon_page.dart` | — | "Coming soon" stub, opened by a manual (admin-listed) Home destination card |
 
-`lib/services/` (64 files) — the ones worth knowing:
+`lib/services/` (67 files) — the ones worth knowing:
+`support_service.dart` (634 — **every call GoYo Chat Support makes**: the
+wire types, `conversations`/`messages`/`send`/`appeal`/`reportCategories`/
+`uploadFile`, and `kCaseFileMaxBytes` beside the route that enforces it. Only
+an ABSENT `from` is the traveller's own message; a file with no ref is dropped
+rather than drawn as a tile that can only fail) · `case_file_cache.dart` (145
+— evidence bytes, **memory only and never on disk**: the server seals them and
+sends `private, no-store`. Bounded by refs AND bytes, cleared through
+`AccountCaches`, and a fetch still in flight across a `clear()` does not store
+its answer) · `report_categories.dart` (the admins' reason list, falling back
+to the shipped six; an unknown key wears the neutral flag, never spam's icon) ·
 `secure_http.dart` (**the** HTTP client: SSL pinning, sanitizers, token
 attach) · `api_cache.dart` (TTL + stale-while-revalidate; `peek(key)` paints the
 last copy with no network, `cacheKey` names an entry independently of its URL —
@@ -505,10 +518,20 @@ the surface's both go through it).
 from**: `SoftSurface`, `SoftPressable`, `SoftButton`, `SoftIconButton`,
 `SoftChip`, `SoftMapPill`, `SoftSectionHeader`, `SoftListRow`, `SoftSheet`,
 `SoftSkeleton`, `SoftEmptyState`… — never a raw `BoxShadow`) ·
-`place_sheet.dart` (982 — **THE** one spot sheet, used by
+`place_sheet.dart` (1585 — **THE** one spot sheet, used by
 Explore, route map, itinerary timeline and saved grid; `DraggableScrollableSheet`
 with a 4-line "Read more" description; the Trailhead section sits below the description, fetched only when `trailheadsEnabled`) · `trailhead_section.dart` (the Trailhead card: recommended pill, `TrailThumbnail` painting the real path, distance line, Navigate to Trailhead / View Routes, "See all trailheads" `ActionPopover`; model in `models/trailhead.dart`, fetch in `services/trailheads_source.dart`, memory-only 1 h) · `message_bubble.dart` (562) ·
-`action_popover.dart` (378 — **the shared iOS-style context menu**;
+`case_image.dart` (249 — **the only way a support file is painted**: fetched
+through `secure_http` so the session token rides along, kept in memory alone,
+decode capped; a `deleted` ref paints the placeholder and asks for nothing. A
+case's reported PHOTO is not one of these — that is an ordinary public
+`/uploads/` path and goes through `PlaceImage`) · `support_identity.dart` (97 —
+the support face and the verified mark, in one place because the chat header,
+the inbox row and the pinned Connect row all draw them and a badge that
+disagrees with itself is worth nothing; `softToneTint` in soft.dart is where
+the wash comes from) · `appeal_popover.dart` (317 — where a photo's owner
+writes an appeal, capped at `APPEAL_MAX_CHARS`) · `action_popover.dart` (378 —
+**the shared iOS-style context menu**;
 use this, never a new bottom sheet, for action lists) · `offline_banner.dart`
 (`OfflineBannerLayer`: the one offline banner, which grows the page's top
 inset rather than floating over it — QA A-08) · `feedback_popover.dart` (Send
@@ -580,7 +603,28 @@ limits**; the approved changes are the width cap and, from 2026-12-05, the
 hold-to-refresh `Listener`, both applied around it at the Scaffold call site).
 Invoke the `apple-design` skill before any UI work.
 
-`test/` — 164 test files (the count read 105 until 2026-12-05, long out of date) plus
+### Reporting a photo and GoYo Chat Support, in the app (case-support, 2026-12-15)
+
+The app half of the feature mapped at §2. Version `1.0.5+57`; the design and
+the task list are in `.claude/workflow/case-support/`.
+
+| Where | What it does |
+|---|---|
+| `widgets/photo_viewer.dart` (938) | Report on someone else's photo opens `PhotoReportPage` with the reason already chosen, drawn from the admins' list so a key they switched off is never offered |
+| `widgets/place_sheet.dart` (1585) | `PlaceSheetDeps.reportPhoto(context, place, photo, reason)` — the place and the photo, not two ints and a key: the page needs the spot's name and the photo's path, and a bare key drops a reason added after this build shipped. Its bool is read by nobody today, and the declaration says so |
+| `services/visit_photos.dart` (390) | `reportVisitPhoto` carries `description`, `fileTokens` and `clientRef` and answers a `PhotoReportReceipt`. A 409 is a receipt too — the report is in, with no case to point at — which is why the receipt screen has three shapes |
+| `services/app_routing.dart` (138) | `NotificationTarget.support` + `openSupportRef`. A bell row is `type: 'admin'` with `payload.kind == 'support_message'` so older builds still show it as a notice; a push is `type: 'support'`. A usable ref is a non-empty string and nothing else — never a fallback to the general thread, where a reply about somebody's own case would go unread |
+| `home_page.dart` · `main.dart` | Both open the chat on the **root** navigator with no tab change, so it never meets Connect's profile gate or lock. Signing out consumes the support intent with the chat ones, or the next account opens the last one's conversation |
+| `profile_page.dart` · `connect_page.dart` · `help_page.dart` | The three ways in. Connect's row **wraps** its screens rather than being pasted into them, so the Chats empty state is under it rather than instead of it — that screen is the one most likely to need support. Not on the guest invite: support is an account's own conversation |
+
+Traps worth knowing: the server titles **every** conversation row "GoYo Chat
+Support", so a list must head a case by its spot; `_case_image` hands a photo's
+OWNER the url *and* `"hidden"`, so what to paint follows the url and what to say
+follows the state; and evidence is never checked by `PhotoSafety` on the phone,
+because a picture of explicit content is the point of an explicit-content
+report (the server skips it too).
+
+`test/` — 192 test files (the count read 105 until 2026-12-05, long out of date) plus
 `flutter_test_config.dart`, `test/support/contrast.dart` and `test/fixtures/`.
 
 ---

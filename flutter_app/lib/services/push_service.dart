@@ -102,15 +102,41 @@ class PushService {
   ///
   /// A team notice stays where the app opened: the message is the whole point
   /// and there is no screen behind it.
+  ///
+  /// `ref` names the conversation with us a support push belongs to, and the
+  /// server puts it in the data block only for `type` 'support'
+  /// (backend/push_service.py:149-159); every other push simply has none, so
+  /// reading it unconditionally costs a map lookup and changes nothing.
+  ///
+  /// It is passed on untouched, unlike `match_id` above. A match id is a
+  /// number FCM is forced to send as text, so it is parsed back; a ref is
+  /// already the opaque name the server stores, and `AppRouting._openSupport`
+  /// deliberately refuses anything that is not a non-empty string rather than
+  /// landing somebody in the wrong thread. A `.toString()` here would turn
+  /// exactly the values that guard exists to catch into strings that pass it.
+  ///
+  /// Nothing else is needed for a support tap to reach the shell: the
+  /// conversation ref is published on `AppRouting.openSupportRef` by
+  /// `openFromNotification` itself, and the tab below is already set for every
+  /// target that is not `stay`, support included. Reading the ref back out
+  /// here to hand it on would be a second, competing copy of a hand-off that
+  /// has already happened.
   void _openTapped(RemoteMessage message) {
     final target = AppRouting.openFromNotification(
       message.data['type']?.toString(),
       message.data['match_id']?.toString(),
+      ref: message.data['ref'],
     );
     if (target != NotificationTarget.stay) {
       AppRouting.openTab.value = target;
     }
   }
+
+  /// [_openTapped], for tests: in production it is reached only from the two
+  /// Firebase entry points wired in [_initialise], neither of which can be
+  /// driven without a real Firebase app.
+  @visibleForTesting
+  void openTappedForTest(RemoteMessage message) => _openTapped(message);
 
   /// Registers this phone for the signed-in account's pushes.
   ///

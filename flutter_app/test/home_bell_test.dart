@@ -7,6 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/home_page.dart';
 import 'package:flutter_app/services/api_cache.dart';
+import 'package:flutter_app/services/app_routing.dart';
+import 'package:flutter_app/services/support_service.dart';
+import 'package:flutter_app/support_chat_page.dart';
+import 'package:flutter_app/services/case_file_cache.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -23,6 +27,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// and never touched the bell.
 void main() {
   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
+
+  /// Both support seams are left refusing. Reading either shipped seam
+  /// once builds the real IOClient, so a test added later that forgets to
+  /// install one fails loudly instead of reaching api.goyonders.com.
+  tearDown(() {
+    SupportService.client =
+        MockClient((_) async => http.Response('no client in this test', 503));
+    CaseFileCache.instance.client =
+        MockClient((_) async => http.Response('no client in this test', 503));
+  });
 
   group('source guards', () {
     String source() =>
@@ -812,6 +826,242 @@ void main() {
         sent.where((r) => r.method == 'DELETE' && r.url.path.endsWith('/7')),
         hasLength(1),
       );
+    });
+
+    // ── A message from us ──────────────────────────────────────────────
+    //
+    // The bell row `_support_bell` writes for a conversation with us
+    // (backend/main.py:7838). Its type stays 'admin' on purpose, so a build
+    // that knows nothing about support still renders it as a plain notice —
+    // which is the trap worth pinning here twice over. The discriminator is
+    // payload['kind'], so an ordinary team notice, a path that has shipped
+    // for months, must still stay put when it is tapped; and the payload
+    // carries no message text at all, because a notification shade is read
+    // over somebody's shoulder.
+
+    /// One bell row exactly as the server sends it. [kind] null is an
+    /// ordinary notice; [extra] adds a field the server never sends, so a
+    /// test can say the row does not reach for one.
+    Map<String, dynamic> supportRow(
+      int id,
+      String title, {
+      Object? ref = 'general',
+      String? kind = 'support_message',
+      Map<String, dynamic> extra = const {},
+    }) => {
+      'id': id,
+      'type': 'admin',
+      'payload': {
+        'title': title,
+        // SUPPORT_NOTICE_BODY (backend/main.py:7811): one fixed line for
+        // every conversation, never the message.
+        'body': 'Sent you a message.',
+        'kind': ?kind,
+        'ref': ?ref,
+        ...extra,
+      },
+      'created_at': '2026-12-13 09:00:00',
+      'seen': false,
+      'pinned': false,
+    };
+
+    String bell(List<Map<String, dynamic>> list) =>
+        jsonEncode({'notifications': list});
+
+    /// A conversation with nothing in it yet, so the chat a tap opens builds
+    /// as itself rather than as its offline line.
+    void serveThread() => SupportService.client = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'conversation': {
+            'ref': 'general',
+            'kind': 'general',
+            'title': 'GoYo Chat Support',
+            'status': null,
+            'unread': 0,
+            'last_at': '2026-12-13T10:00:00',
+            'last_text': 'Sent you a message.',
+            'last_from': 'support',
+            'case': null,
+          },
+          'messages': <Object>[],
+        }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      ),
+    );
+
+    /// Home with [list] in the bell and its sheet open.
+    Future<void> openWith(
+      WidgetTester tester,
+      List<Map<String, dynamic>> list,
+    ) async {
+      seed();
+      serve(
+        notifs: ok(bell(list)),
+        updates: ok(noUpdates),
+        home: ok(lastFeed),
+      );
+      await pumpHome(tester);
+      await openSheet(tester, 'Notifications, ${list.length} new');
+    }
+
+    testWidgets('a message from us wears the chat icon', (tester) async {
+      await openWith(tester, [supportRow(11, 'GoYo Chat Support')]);
+
+      expect(
+        find.byIcon(Icons.chat_bubble_rounded),
+        findsOneWidget,
+        reason: 'the one admin row that is also a conversation',
+      );
+      expect(
+        find.byIcon(Icons.campaign_rounded),
+        findsNothing,
+        reason: 'the megaphone is a team notice, which this is not',
+      );
+    });
+
+    testWidgets('it says what the server said and nothing else', (
+      tester,
+    ) async {
+      // The text of the message, in the payload the server would never put
+      // it in: a row that reached for a preview would find this.
+      await openWith(tester, [
+        supportRow(
+          11,
+          'GoYo Chat Support',
+          extra: const {'text': 'About the card ending 4321'},
+        ),
+      ]);
+
+      expect(find.text('GoYo Chat Support'), findsOneWidget);
+      expect(find.text('Sent you a message.'), findsOneWidget);
+      expect(
+        find.text('About the card ending 4321'),
+        findsNothing,
+        reason:
+            'a shade is read over somebody\'s shoulder, so the payload '
+            'carries no message text and the row invents none',
+      );
+    });
+
+    testWidgets('tapping one opens that conversation', (tester) async {
+      serveThread();
+      // Two conversations with their own refs, and the SECOND is tapped: a
+      // row that opened a hardcoded ref, or the first row's, would pass a
+      // test that only ever had one.
+      await openWith(tester, [
+        supportRow(11, 'Dunluce Castle', ref: 'qK3n8dX1yR0bTfU7sPzLm2A'),
+        supportRow(12, 'GoYo Chat Support', ref: 'general'),
+      ]);
+
+      await tester.tap(find.text('GoYo Chat Support'));
+      await settle(tester);
+      await settle(tester);
+
+      expect(find.byType(SupportChatPage), findsOneWidget);
+      expect(
+        tester.widget<SupportChatPage>(find.byType(SupportChatPage)).ref,
+        'general',
+        reason: 'the tapped row\'s own ref, not the first row\'s',
+      );
+      expect(
+        AppRouting.openSupportRef.value,
+        isNull,
+        reason:
+            'left set, the next rebuild would push this chat again over '
+            'somebody who has already arrived',
+      );
+      expect(tester.takeException(), isNull);
+      // Down, so nothing the chat started leaves a pending Timer.
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('the other conversation opens too', (tester) async {
+      serveThread();
+      // The same two rows, tapped the other way round, so neither ref can be
+      // the one this page always opens.
+      await openWith(tester, [
+        supportRow(11, 'Dunluce Castle', ref: 'qK3n8dX1yR0bTfU7sPzLm2A'),
+        supportRow(12, 'GoYo Chat Support', ref: 'general'),
+      ]);
+
+      await tester.tap(find.text('Dunluce Castle'));
+      await settle(tester);
+      await settle(tester);
+
+      expect(
+        tester.widget<SupportChatPage>(find.byType(SupportChatPage)).ref,
+        'qK3n8dX1yR0bTfU7sPzLm2A',
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('an ordinary team notice still stays put', (tester) async {
+      seed();
+      serve(notifs: ok(oneUnseen), updates: ok(noUpdates), home: ok(lastFeed));
+      await pumpHome(tester);
+      await openSheet(tester, 'Notifications, 1 new');
+
+      await tester.tap(find.text('Ridge path closed'));
+      await settle(tester);
+      await settle(tester);
+
+      expect(
+        find.byType(SupportChatPage),
+        findsNothing,
+        reason:
+            'a notice with no kind is the message; sending somebody who '
+            'tapped one into a chat with us is the live regression',
+      );
+      expect(
+        find.text('Ridge path closed'),
+        findsOneWidget,
+        reason: 'the sheet it was read in is still open',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('so does a kind this build has never heard of', (tester) async {
+      await openWith(tester, [
+        supportRow(11, 'Something new', kind: 'future_thing'),
+      ]);
+
+      expect(
+        find.byIcon(Icons.campaign_rounded),
+        findsOneWidget,
+        reason: 'from a newer server, and a notice until this build knows it',
+      );
+      await tester.tap(find.text('Something new'));
+      await settle(tester);
+      await settle(tester);
+
+      expect(find.byType(SupportChatPage), findsNothing);
+      expect(find.text('Something new'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a message from us with no usable ref stays put', (
+      tester,
+    ) async {
+      // No ref at all, and a ref that is not a string: 'general' is a real
+      // thread we read, so falling back to it would land somebody's reply
+      // about their own case where nobody is looking for it.
+      await openWith(tester, [
+        supportRow(11, 'No ref at all', ref: null),
+        supportRow(12, 'A number for a ref', ref: 42),
+      ]);
+
+      for (final title in ['No ref at all', 'A number for a ref']) {
+        await tester.tap(find.text(title));
+        await settle(tester);
+        await settle(tester);
+        expect(find.byType(SupportChatPage), findsNothing, reason: title);
+        expect(find.text(title), findsOneWidget, reason: title);
+      }
+      expect(AppRouting.openSupportRef.value, isNull);
+      expect(tester.takeException(), isNull);
     });
   });
 }

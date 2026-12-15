@@ -9,6 +9,7 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/app_sync.dart';
 import 'services/avatar_cache.dart';
+import 'services/json_body.dart';
 import 'services/load_state.dart';
 import 'services/photo_crop.dart';
 import 'services/photo_safety.dart';
@@ -38,6 +39,16 @@ class ProfilePage extends StatefulWidget {
   @visibleForTesting
   static http.Client uploadClient = http.pinnedClient;
 
+  /// The same seam for the support badge read, kept apart from
+  /// [uploadClient]: that one is named for the multipart avatar PUT and is
+  /// stubbed by tests that are about a picture going up, which would then be
+  /// answering a GET they know nothing about -- and an upload test's
+  /// stand-in would be the thing deciding whether a dot appears. Static and
+  /// built on first read, so a test that swaps it never builds the real
+  /// pinned client.
+  @visibleForTesting
+  static http.Client supportClient = http.pinnedClient;
+
   @override
   State<ProfilePage> createState() => _ProfilePageState();
 }
@@ -64,6 +75,11 @@ class _ProfilePageState extends State<ProfilePage> {
   /// rendered ungated, so every cold open said "0 saved spots" until the
   /// request came back.
   int? _savedCount;
+
+  /// Support messages waiting to be read, across the general thread and
+  /// every case. Null until the server has said -- not asked, or asked and
+  /// not answered -- and null is never zero: see [_loadSupportUnread].
+  int? _supportUnread;
   bool _isUploading = false;
 
   /// Photo uploads that have landed. A refresh that began before one may
@@ -216,6 +232,12 @@ class _ProfilePageState extends State<ProfilePage> {
 
     if (email.isEmpty) return;
 
+    // Out in parallel and never awaited: the badge is one small mark on one
+    // row, and nothing else on the page should wait behind it. Signed out,
+    // the line above has already returned -- the route is addressed by the
+    // account and refuses anyone else's.
+    unawaited(_loadSupportUnread(email));
+
     // Paint what is already known before asking: the live copy if another
     // page has applied one (it is newer than any disk write), else the last
     // numbers on disk. Read after the await, so a completion that lands
@@ -274,6 +296,36 @@ class _ProfilePageState extends State<ProfilePage> {
       ProgressSync.instance.apply(progress);
     } catch (_) {
       setState(() => _showProgress(progress));
+    }
+  }
+
+  /// What support is waiting on, from `GET /api/app/support/unread/{email}`
+  /// (backend/main.py:7705). That route counts support-sent unread messages
+  /// in every conversation of the account, the general thread and each case
+  /// alike, which is exactly what one mark on Get help should mean.
+  ///
+  /// Every way of not knowing leaves the count untouched, so no dot appears:
+  /// a transport failure, a deadline, a non-200, a body that is not a JSON
+  /// object, and an `unread` that is not a number. A dot is a claim that
+  /// something is waiting, and only the server can make it -- drawing one
+  /// because the request failed is this project's "network failure as fact",
+  /// and it would teach the traveller that the dot means nothing.
+  ///
+  /// Decoded only after the status check, never before: a 500 answers with an
+  /// HTML error page, and decoding first is how one of those once became a
+  /// "no network" branch (see [decodeJsonMap]).
+  Future<void> _loadSupportUnread(String email) async {
+    try {
+      final r = await ProfilePage.supportClient
+          .get(Uri.parse('${ApiConfig.baseUrl}/api/app/support/unread/'
+              '${Uri.encodeComponent(email)}'))
+          .timeout(http.kRequestTimeout);
+      if (!mounted || r.statusCode != 200) return;
+      final n = decodeJsonMap(r.body)?['unread'];
+      if (n is! num) return;
+      setState(() => _supportUnread = n.toInt());
+    } catch (_) {
+      // Unknown. Unknown shows nothing.
     }
   }
 
@@ -654,6 +706,13 @@ class _ProfilePageState extends State<ProfilePage> {
                     context,
                     MaterialPageRoute(builder: (_) => HelpPage()),
                   ),
+                  trailing: _supportMark(),
+                  // The dot is invisible to a screen reader, so the count
+                  // rides on the row's own announcement -- the same place the
+                  // home page's bell puts it.
+                  semanticLabel: (_supportUnread ?? 0) > 0
+                      ? 'Get help, $_supportUnread new from support'
+                      : null,
                 ),
                 _menuItem(
                   Icons.rate_review_rounded,
@@ -763,12 +822,45 @@ class _ProfilePageState extends State<ProfilePage> {
   Widget _menuCard(List<Widget> children) => SoftGroup(children: children);
 
   Widget _menuItem(
-      IconData icon, String title, String subtitle, VoidCallback onTap) {
+      IconData icon, String title, String subtitle, VoidCallback onTap,
+      {Widget? trailing, String? semanticLabel}) {
     return SoftListRow(
       icon: icon,
       title: title,
       subtitle: subtitle,
       onTap: onTap,
+      trailing: trailing,
+      semanticLabel: semanticLabel,
+    );
+  }
+
+  /// The mark on Get help, or null when there is nothing to mark.
+  ///
+  /// A dot and not the bell's number: the bell badges a list you scan, while
+  /// this row raises one question -- is support waiting on me -- and one dot
+  /// answers it. It keeps the bell's colour, so the two are one visual
+  /// language, and it is drawn beside the chevron rather than instead of it,
+  /// because [SoftListRow] gives trailing the chevron's place and the row
+  /// still goes somewhere.
+  ///
+  /// Null for an unknown count as much as for zero: the row is then built
+  /// exactly as it was before any of this existed.
+  Widget? _supportMark() {
+    if ((_supportUnread ?? 0) <= 0) return null;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          key: const Key('support-unread-dot'),
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(
+              color: GoYo.danger, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: GoYoSpace.sm),
+        Icon(Icons.chevron_right_rounded,
+            size: GoYoIconSize.regular, color: GoYo.textMuted),
+      ],
     );
   }
 

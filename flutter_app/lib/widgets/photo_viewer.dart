@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../api_config.dart';
 import '../app_theme.dart';
 import '../models/photo_report_reason.dart';
+import '../services/report_categories.dart';
 import 'action_popover.dart';
 import 'place_image.dart';
 import 'soft.dart';
@@ -84,9 +85,15 @@ class PhotoViewer extends StatefulWidget {
   /// Returns whether the photo is gone.
   final Future<bool> Function(ViewerPhoto photo)? onDelete;
 
-  /// Report someone else's photo for a reason ([PhotoReportReason.key]);
-  /// returns whether the report is in.
-  final Future<bool> Function(ViewerPhoto photo, String reason)? onReport;
+  /// Report someone else's photo for [reason]; returns whether a case was
+  /// opened. The whole reason travels, not its key: a category the admins
+  /// added after this build shipped has no entry in [kPhotoReportReasons] to
+  /// be looked up in, and the report page preselects what it is handed.
+  ///
+  /// Nothing here reads the answer -- see PlaceSheetDeps.reportPhoto, which
+  /// says what it means for the hosts that might.
+  final Future<bool> Function(ViewerPhoto photo, PhotoReportReason reason)?
+      onReport;
 
   /// Whether a photo is held for review now: asked after a replace, because
   /// the new file is judged afresh.
@@ -106,7 +113,8 @@ class PhotoViewer extends StatefulWidget {
     int initialIndex = 0,
     Future<String?> Function(ViewerPhoto photo)? onReplace,
     Future<bool> Function(ViewerPhoto photo)? onDelete,
-    Future<bool> Function(ViewerPhoto photo, String reason)? onReport,
+    Future<bool> Function(ViewerPhoto photo, PhotoReportReason reason)?
+        onReport,
     bool Function(ViewerPhoto photo)? isPending,
   }) {
     if (photos.isEmpty) return Future<void>.value();
@@ -141,6 +149,13 @@ class _PhotoViewerState extends State<PhotoViewer>
   late final PageController _pages =
       PageController(initialPage: widget.initialIndex);
   final _menuKey = GlobalKey();
+
+  /// What the report popover offers. The shipped six until the admins' list
+  /// lands, and still the shipped six if it never does ([fetchReportReasons]
+  /// falls back for every failure): a chooser with nothing in it is a dead
+  /// end the traveller cannot act on.
+  List<PhotoReportReason> _reasons = kPhotoReportReasons;
+  bool _reasonsAsked = false;
 
   bool _zoomed = false;
   bool _chrome = true;
@@ -268,9 +283,26 @@ class _PhotoViewerState extends State<PhotoViewer>
 
   // ── Your own photo ─────────────────────────────────────────────────────
 
+  /// Read once a viewer, as the menu over someone else's photo opens: one
+  /// tap before the reasons are shown, so the admins' wording is usually
+  /// there by the time the popover is, and never spent at all by a
+  /// traveller who only looks at photos.
+  ///
+  /// No `setState`: nothing the viewer paints reads [_reasons]. The popover
+  /// reads it when it opens, which is after this lands or not at all, and a
+  /// rebuild claiming the screen had changed would be a rebuild for nothing.
+  void _loadReasons() {
+    if (_reasonsAsked) return;
+    _reasonsAsked = true;
+    fetchReportReasons().then((reasons) {
+      if (mounted) _reasons = reasons;
+    });
+  }
+
   Future<void> _openMenu() async {
     final photo = _photos[_index];
     if (!photo.mine) {
+      _loadReasons();
       await ActionPopover.show(
         context: context,
         anchorKey: _menuKey,
@@ -322,7 +354,9 @@ class _PhotoViewerState extends State<PhotoViewer>
     });
   }
 
-  // Choosing a reason sends the report; the backdrop is the cancel.
+  // Choosing a reason opens the page the report is written and sent on
+  // (task B7); the backdrop is the cancel, and nothing has reached the
+  // server by the time one is chosen.
   void _askToReport(ViewerPhoto photo) => ActionPopover.show(
         context: context,
         anchorKey: _menuKey,
@@ -336,16 +370,22 @@ class _PhotoViewerState extends State<PhotoViewer>
           ],
         ),
         actions: [
-          for (final reason in kPhotoReportReasons)
+          for (final reason in _reasons)
             PopoverAction(
               icon: reason.icon,
               label: reason.label,
-              onSelected: () => _report(photo, reason.key),
+              onSelected: () => _report(photo, reason),
             ),
         ],
       );
 
-  Future<void> _report(ViewerPhoto photo, String reason) async {
+  /// The await here spans a pushed route, not a request: since task B7 the
+  /// traveller writes the report on a page of their own, and [_busy] stays
+  /// set for as long as they spend on it. Nothing of that shows while the
+  /// page covers the viewer -- it is the spinner in place of the menu button
+  /// (photo_viewer.dart:528) -- and it is shared with the replace and delete
+  /// paths, so it is left exactly as it was.
+  Future<void> _report(ViewerPhoto photo, PhotoReportReason reason) async {
     setState(() => _busy = true);
     await widget.onReport!(photo, reason);
     if (mounted) setState(() => _busy = false);

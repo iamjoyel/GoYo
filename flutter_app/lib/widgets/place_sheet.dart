@@ -7,6 +7,7 @@ import '../services/map_chooser.dart';
 
 import '../api_config.dart';
 import '../app_theme.dart';
+import '../models/photo_report_reason.dart';
 import '../models/place_hours.dart';
 import '../models/place_model.dart';
 import '../models/trailhead.dart';
@@ -18,6 +19,7 @@ import '../services/secure_http.dart' as http;
 import '../services/share_links.dart';
 import '../services/trailheads_source.dart';
 import '../services/visit_photos.dart';
+import '../photo_report_page.dart';
 import '../trailhead_map_page.dart';
 import 'action_popover.dart';
 import 'category_illustration.dart';
@@ -54,10 +56,24 @@ class PlaceSheetDeps {
   final Future<bool> Function(BuildContext context, int placeId, int slotsLeft)?
       uploadPhotos;
 
-  /// Report someone else's visit photo to the admins; [reportVisitPhoto]
-  /// unless a host passes its own (tests do).
-  final Future<bool> Function(int placeId, int photoId, String reason)
-      reportPhoto;
+  /// Take the traveller to the page someone else's visit photo is reported
+  /// on, with [reason] already chosen there; [PhotoReportPage] unless a host
+  /// passes its own (tests do).
+  ///
+  /// True means a case was opened -- the page sends, not this, and the
+  /// receipt it hands back on the way out is the only evidence of one. False
+  /// covers both "they left without sending" and "the send failed", which
+  /// the page has already said in its own words.
+  ///
+  /// No caller reads that answer today: the viewer awaits this only to clear
+  /// an invisible busy flag (photo_viewer.dart:388) and marks nothing as
+  /// reported. It is typed and documented all the same because this contract
+  /// is the hosts' as much as ours, and because the fact is real at the
+  /// moment it is known -- see `_openConversation`
+  /// (photo_report_page.dart:423) for the one path where answering it
+  /// honestly needed work.
+  final Future<bool> Function(BuildContext context, PlaceModel place,
+      ViewerPhoto photo, PhotoReportReason reason) reportPhoto;
 
   /// Put a new file in place of one of the traveller's own visit photos
   /// (the new image path, or null when nothing was replaced), or delete one
@@ -103,7 +119,9 @@ class PlaceSheetDeps {
     Future<void> Function(String text, Rect? origin)? shareText,
     Future<String?> Function(int placeId, int photoId)? replacePhoto,
     Future<bool> Function(int placeId, int photoId)? deletePhoto,
-    Future<bool> Function(int placeId, int photoId, String reason)? reportPhoto,
+    Future<bool> Function(BuildContext context, PlaceModel place,
+            ViewerPhoto photo, PhotoReportReason reason)?
+        reportPhoto,
     this.uploadPhotos,
     required this.userEmail,
     required this.savedPlaceIds,
@@ -128,8 +146,24 @@ class PlaceSheetDeps {
             ((placeId, photoId) =>
                 deleteVisitPhoto(placeId, photoId, showSnack)),
         reportPhoto = reportPhoto ??
-            ((placeId, photoId, reason) =>
-                reportVisitPhoto(placeId, photoId, reason, showSnack));
+            // The page sends; this only takes the traveller there and reads
+            // whether a receipt came back with them. `photo.id` is unwrapped
+            // here because the viewer offers Report on nothing else
+            // (photo_viewer.dart:528), and a path that is not a string is
+            // the empty one [PlaceImage] already draws its fallback tile
+            // for -- neither is worth refusing a report over.
+            ((context, place, photo, reason) async =>
+                await Navigator.of(context)
+                    .push(MaterialPageRoute<PhotoReportReceipt>(
+                      builder: (_) => PhotoReportPage(
+                        placeId: place.id,
+                        photoId: photo.id!,
+                        placeName: place.placeName,
+                        photoPath: photo.path is String ? photo.path : '',
+                        reason: reason,
+                      ),
+                    )) !=
+                null);
 
   /// Self-contained deps for hosts outside the Explore page. Uses the same
   /// backend endpoints and completion rules (server-side GPS verification).
@@ -534,8 +568,7 @@ void showPlaceSheet(
                     originKey: photoKeys[p['id'] as int],
                   ),
               ],
-              onReport: (p, reason) =>
-                  deps.reportPhoto(place.id, p.id!, reason),
+              onReport: (p, reason) => deps.reportPhoto(ctx, place, p, reason),
               // Read from the card's list, which replaceOne has reloaded by
               // the time the viewer asks.
               isPending: (p) => photos.any(

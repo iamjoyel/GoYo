@@ -14,6 +14,7 @@ import 'widgets/category_illustration.dart';
 import 'widgets/home_map_backdrop.dart';
 import 'widgets/soft.dart';
 import 'coming_soon_page.dart';
+import 'support_chat_page.dart';
 import 'models/itinerary_state.dart';
 import 'models/place_model.dart';
 import 'services/api_cache.dart';
@@ -1072,12 +1073,27 @@ class _HomePageState extends State<HomePage> {
           payload['text']?.toString() ?? 'Someone said hi without connecting.',
         );
       case 'admin':
-        return (
-          Icons.campaign_rounded,
-          GoYo.brass,
-          payload['title']?.toString() ?? 'A note from GoYo',
-          payload['body']?.toString() ?? '',
-        );
+        {
+          // One admin row is also a conversation with us. The server keeps
+          // the type 'admin' on purpose, so a build that knows nothing of
+          // support still shows it as a notice, and marks it with `kind`
+          // instead (backend/main.py:7838) — that is the discriminator here,
+          // never the type.
+          //
+          // Title and body stay the server's own generic strings for both:
+          // the payload of a support row carries no message text at all,
+          // because a notification shade is read over somebody's shoulder
+          // (backend/main.py:7838 sends a fixed SUPPORT_NOTICE_BODY). So
+          // there is nothing to preview, and inventing a preview would
+          // defeat the reason there is none.
+          final chat = payload['kind']?.toString() == 'support_message';
+          return (
+            chat ? Icons.chat_bubble_rounded : Icons.campaign_rounded,
+            chat ? GoYo.accent : GoYo.brass,
+            payload['title']?.toString() ?? 'A note from GoYo',
+            payload['body']?.toString() ?? '',
+          );
+        }
       case 'place_rejected':
         final place = payload['place_name']?.toString() ?? 'Your place';
         final reason = payload['reason']?.toString() ?? 'No reason provided.';
@@ -1108,18 +1124,56 @@ class _HomePageState extends State<HomePage> {
         ? Map<String, dynamic>.from(n['payload'])
         : <String, dynamic>{};
     switch (AppRouting.openFromNotification(
-        n['type']?.toString(), payload['match_id'])) {
+        n['type']?.toString(), payload['match_id'],
+        kind: payload['kind'], ref: payload['ref'])) {
       case NotificationTarget.connect:
         widget.onOpenConnect?.call();
         break;
       case NotificationTarget.profile:
         widget.onOpenProfile?.call();
         break;
+      case NotificationTarget.support:
+        // The sheet is closed first and this returns, because the
+        // maybePop() below takes whatever is on top: run after the push it
+        // would close the chat it had just opened.
+        Navigator.of(context).maybePop();
+        _openSupportChat();
+        return;
       case NotificationTarget.stay:
       case NotificationTarget.explore:   // share links only; never a notification's
         return;   // team notices stay put
     }
     Navigator.of(context).maybePop();
+  }
+
+  /// Open the conversation a tapped support notice belongs to.
+  ///
+  /// The ref is read from [AppRouting.openSupportRef] and not from the
+  /// payload this page still holds, even though the payload is where it came
+  /// from. [AppRouting.openFromNotification] is the single place that decides
+  /// whether a ref is usable at all — a missing, empty or non-string one is
+  /// refused there and never published (services/app_routing.dart) — so
+  /// reading the payload again here would be a second idea of the same thing,
+  /// free to drift from it. The notifier is the source of truth; the payload
+  /// is only how it reached it.
+  ///
+  /// It is consumed as it is read, which is what the consume-once rule is
+  /// for: left set, the next rebuild of anything listening — a rotation, a
+  /// theme change, coming back from another tab — would push this chat again
+  /// over a traveller who has already arrived.
+  ///
+  /// The push goes on the root navigator, where the push-tap path puts the
+  /// same page: the conversation with us is not part of Connect, and opening
+  /// it inside that tab would take it through Connect's profile gate and its
+  /// lock. Two ways into one screen must not disagree about where it lands.
+  void _openSupportChat() {
+    final ref = AppRouting.openSupportRef.value;
+    AppRouting.consumeSupport();
+    // Unreachable while support is only returned for a published ref, and
+    // cheap insurance against opening the chat on nothing if that changes.
+    if (ref == null || ref.isEmpty) return;
+    Navigator.of(context, rootNavigator: true).push(
+        MaterialPageRoute<void>(builder: (_) => SupportChatPage(ref: ref)));
   }
 
   /// What shows behind a notification as it is swiped away.

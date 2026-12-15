@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'api_cache.dart';
 import 'avatar_cache.dart';
+import 'case_file_cache.dart';
 import 'offline_visit_queue.dart';
 import 'people_cache.dart';
 import 'profile_cache.dart';
@@ -32,6 +33,10 @@ class AccountCaches {
     // Other travellers' faces, seen in Connect from this account: on a
     // shared phone they should not outlive it, any more than its own does.
     unawaited(PeopleCache.clear());
+    // One traveller's evidence on a case, held in memory while the thread
+    // is read: on a shared phone the next account must ask the server for
+    // it and be refused, not paint it out of this process's RAM.
+    CaseFileCache.instance.clear();
   }
 
   /// Right after `prefs.clear()`.

@@ -1,13 +1,20 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/api_config.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/models/photo_report_reason.dart';
+import 'package:flutter_app/services/support_service.dart';
 import 'package:flutter_app/widgets/photo_viewer.dart';
 import 'package:flutter_app/widgets/place_image.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 /// The full-screen viewer for travellers' spot photos (owner request,
 /// 2026-11-27): it opens on the photo tapped, swipes between the spot's
@@ -17,6 +24,33 @@ void main() {
   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
   setUp(() => PhotoViewer.showLoadingSpinner = false);
   tearDown(() => PhotoViewer.showLoadingSpinner = true);
+
+  /// The reasons the report popover offers come from the admins\' list
+  /// (report_categories.dart), asked for as the menu opens. Refusing it is
+  /// the default here, which is what leaves the shipped six on screen for
+  /// every test that is about something else; a test that wants the admins\'
+  /// wording installs its own client below.
+  ///
+  /// Installed in both hooks so nothing has to be put back: reading the
+  /// shipped field even once would build the real pinned client that the
+  /// seam exists to avoid, and a test added later that reaches the network
+  /// has to fail here rather than at api.goyonders.com.
+  http.Client refuse() =>
+      MockClient((_) async => http.Response('no categories in this test', 503));
+  setUp(() => SupportService.client = refuse());
+  tearDown(() => SupportService.client = refuse());
+
+  /// Answer the categories call with [rows] of key and label.
+  void serveCategories(List<List<String>> rows) {
+    SupportService.client = MockClient((_) async => http.Response(
+        jsonEncode({
+          'categories': [
+            for (final row in rows) {'key': row[0], 'label': row[1]},
+          ],
+        }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'}));
+  }
 
   ViewerPhoto p(int id, {bool mine = false}) => ViewerPhoto(
         path: '/uploads/p$id.jpg',
@@ -33,7 +67,7 @@ void main() {
     int at = 0,
     Future<String?> Function(ViewerPhoto)? onReplace,
     Future<bool> Function(ViewerPhoto)? onDelete,
-    Future<bool> Function(ViewerPhoto, String)? onReport,
+    Future<bool> Function(ViewerPhoto, PhotoReportReason)? onReport,
     bool calm = false,
   }) async {
     tester.view.physicalSize = const Size(1080, 2340);
@@ -65,7 +99,7 @@ void main() {
       (tester) async {
     final reported = <(int?, String)>[];
     await open(tester, [p(1), p(2, mine: true)], onReport: (ph, reason) async {
-      reported.add((ph.id, reason));
+      reported.add((ph.id, reason.key));
       return true;
     }, onReplace: (_) async => null, onDelete: (_) async => false);
     await tester.tap(find.bySemanticsLabel('Photo options'));
@@ -115,7 +149,7 @@ void main() {
       (tester) async {
     final reported = <String>[];
     await open(tester, [p(1)], onReport: (_, reason) async {
-      reported.add(reason);
+      reported.add(reason.key);
       return true;
     });
     tester.view.physicalSize = const Size(2340, 1080);
@@ -130,6 +164,74 @@ void main() {
     await tester.tap(last);
     await tester.pumpAndSettle();
     expect(reported, ['legal']);
+  });
+
+  testWidgets("the popover offers the admins' list once it arrives",
+      (tester) async {
+    // 'dangerous' is the case the key alone cannot carry: this build has no
+    // entry for it in kPhotoReportReasons, so a reason handed on as a key and
+    // looked up again would arrive at the report page as nothing chosen --
+    // and the page drops a key its own list does not hold
+    // (photo_report_page.dart:164). The whole reason travels instead.
+    serveCategories([
+      ['spam', 'Junk or advertising'],
+      ['dangerous', 'Dangerous activity'],
+    ]);
+    final reported = <(String, String)>[];
+    await open(tester, [p(1)], onReport: (_, reason) async {
+      reported.add((reason.key, reason.label));
+      return true;
+    });
+    await tester.tap(find.bySemanticsLabel('Photo options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Report photo'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Junk or advertising'), findsOneWidget);
+    expect(find.text('Spam'), findsNothing,
+        reason: 'the shipped wording is stale once admins have renamed it');
+    expect(find.text('Wrong place'), findsNothing,
+        reason: 'a category the admins switched off is not offered');
+
+    await tester.tap(find.text('Dangerous activity'));
+    await tester.pumpAndSettle();
+    expect(reported, [('dangerous', 'Dangerous activity')]);
+  });
+
+  testWidgets('before the admins\' list lands, the shipped reasons are offered',
+      (tester) async {
+    // The window the fallback in fetchReportReasons cannot cover: the call
+    // is still out. An empty popover here would be a dead end on the one tap
+    // that matters, so the shipped six stand in until the answer arrives.
+    final hold = Completer<http.Response>();
+    SupportService.client = MockClient((_) => hold.future);
+    await open(tester, [p(1)], onReport: (_, _) async => true);
+    await tester.tap(find.bySemanticsLabel('Photo options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Report photo'));
+    await tester.pumpAndSettle();
+
+    for (final reason in kPhotoReportReasons) {
+      expect(find.text(reason.label), findsOneWidget);
+    }
+    // Let the call finish before the test ends: its own deadline is a timer,
+    // and flutter_test refuses to end a test with one still pending.
+    hold.complete(http.Response('too late', 503));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a dead zone leaves the shipped reasons in place', (tester) async {
+    SupportService.client =
+        MockClient((_) async => throw const SocketException('no route'));
+    await open(tester, [p(1)], onReport: (_, _) async => true);
+    await tester.tap(find.bySemanticsLabel('Photo options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Report photo'));
+    await tester.pumpAndSettle();
+
+    for (final reason in kPhotoReportReasons) {
+      expect(find.text(reason.label), findsOneWidget);
+    }
   });
 
   testWidgets('without a way to report, others\' photos have no menu',

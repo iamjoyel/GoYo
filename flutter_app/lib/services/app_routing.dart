@@ -2,8 +2,11 @@ import 'package:flutter/foundation.dart';
 
 /// The tab a tapped notification leaves you on. [explore] is never a
 /// notification's: an opened share link asks for it (services/share_links.dart),
-/// with the spot itself waiting on ExploreFocus.
-enum NotificationTarget { connect, profile, stay, explore }
+/// with the spot itself waiting on ExploreFocus. [support] is the Connect tab
+/// too, with the conversation with us waiting on [AppRouting.openSupportRef];
+/// it is its own value so that a caller can tell it apart from a chat with
+/// another traveller.
+enum NotificationTarget { connect, profile, stay, explore, support }
 
 /// Where a tapped notification wants to go.
 ///
@@ -36,12 +39,19 @@ class AppRouting {
   static final ValueNotifier<NotificationTarget?> openTab =
       ValueNotifier(null);
 
+  /// Switch to the Connect tab and open this conversation with us. The value
+  /// is a conversation ref, not an id: 'general' for the one everybody has, or
+  /// a case's own opaque name (backend/main.py:7842 sends it as `ref`).
+  static final ValueNotifier<String?> openSupportRef = ValueNotifier(null);
+
   static void goToChat(int matchId) => openChatMatchId.value = matchId;
   static void goToChatsList() => openChatsList.value = true;
+  static void goToSupport(String ref) => openSupportRef.value = ref;
 
   static void consumeChat() => openChatMatchId.value = null;
   static void consumeChatsList() => openChatsList.value = false;
   static void consumeTab() => openTab.value = null;
+  static void consumeSupport() => openSupportRef.value = null;
 
   /// Publishes the chat intent a notification asks for and returns the tab it
   /// belongs on. It does not switch tabs itself: the caller does, because the
@@ -51,8 +61,19 @@ class AppRouting {
   /// value as a string, and an int-only check sent every push to the Chats
   /// list instead of the conversation. A missing or unreadable id still lands
   /// on the Chats list rather than nowhere.
-  static NotificationTarget openFromNotification(
-      String? type, Object? matchId) {
+  ///
+  /// [kind] and [ref] are named and optional because the two callers that
+  /// have shipped for months pass neither: a build that knows nothing about
+  /// support must keep compiling and keep behaving exactly as it did.
+  /// A support notification arrives in one of two shapes, both ending in
+  /// [NotificationTarget.support] through [_openSupport]:
+  ///  * a push, where `type` is 'support' and the ref is in `data['ref']`
+  ///    (backend/push_service.py:155);
+  ///  * a bell row, where `type` stays 'admin' so that an older build still
+  ///    shows it as a plain notice, and `payload['kind']` is the
+  ///    discriminator (backend/main.py:7838).
+  static NotificationTarget openFromNotification(String? type, Object? matchId,
+      {Object? kind, Object? ref}) {
     switch (type) {
       case 'match':
       case 'message':
@@ -71,10 +92,47 @@ class AppRouting {
         return NotificationTarget.connect;
       case 'place_rejected':
         return NotificationTarget.profile;
+      case 'support':
+        // The push shape. Its ref reading is shared with the bell row below,
+        // because two entry shapes for one destination must not grow two
+        // different ideas of what a usable ref is.
+        return _openSupport(ref);
+      case 'admin':
+        // The bell shape. Every admin row is a notice first, and only this
+        // one kind is also a conversation. An admin row with no kind is an
+        // ordinary team notice, and one with a kind this build has never
+        // heard of comes from a newer server — both stay put, for the same
+        // reason as the unknown type below: sending somebody who tapped a
+        // team notice into a chat with us would be a regression in a path
+        // that has shipped for months, and guessing a screen is worse than
+        // leaving them on the notice, which carries the whole message.
+        if (kind?.toString() == 'support_message') return _openSupport(ref);
+        return NotificationTarget.stay;
       default:
         // Team notices are the message, so there is nowhere else to go. An
         // unknown type is from a newer server; guessing a screen is worse.
         return NotificationTarget.stay;
     }
+  }
+
+  /// Publishes the support intent both shapes share.
+  ///
+  /// A usable [ref] is a non-empty string, and nothing else. It arrives out of
+  /// a JSON payload, so it may be absent, null, empty, or not a string at all;
+  /// every one of those is refused and the tap stays put. Unlike a match id
+  /// there is nothing to parse back: a ref is an opaque name the server always
+  /// sends as text (FCM rejects a message whose data holds a non-string at
+  /// all, backend/push_service.py:158), so a number here is not a ref written
+  /// another way — it is a ref this build cannot make sense of.
+  ///
+  /// Refusing is deliberately not a fallback to 'general'. The general
+  /// conversation is a real thread we read: somebody who tapped a notice about
+  /// their own case would land in it and write their reply where nobody is
+  /// looking for it. Staying put leaves them on the notice, which carries the
+  /// text, with the conversation still one tap away under Get help.
+  static NotificationTarget _openSupport(Object? ref) {
+    if (ref is! String || ref.isEmpty) return NotificationTarget.stay;
+    goToSupport(ref);
+    return NotificationTarget.support;
   }
 }
