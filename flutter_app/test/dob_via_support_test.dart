@@ -52,9 +52,19 @@ void main() {
     });
   });
 
-  test('Help starts its message box with the draft', () {
+  /// This used to read `_input.text = widget.draft`, the line that filled the
+  /// composer Get help drew itself. That composer is gone: the hand-rolled
+  /// support thread under the FAQ became GoYo Chat Support, and the draft is
+  /// now carried to the chat's own composer instead. The intent is unchanged
+  /// and so is what is pinned -- that a "?" beside a date of birth reaches
+  /// support with the request already written -- so the assertion moved to
+  /// the line that carries it today: the hand-over that passes `draft` into
+  /// SupportChatPage. Drop `draft:` there and the request arrives as an empty
+  /// box. The behaviour itself is pumped in help_page_support_test.dart,
+  /// which reads the words back out of the chat's field.
+  test('Help hands the draft to the support chat', () {
     final help = read('lib/help_page.dart');
     expect(help, contains('this.draft'));
-    expect(help, contains('_input.text = widget.draft'));
+    expect(help, contains("SupportChatPage(ref: 'general', draft: draft)"));
   });
 }

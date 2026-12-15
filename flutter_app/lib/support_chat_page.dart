@@ -41,12 +41,18 @@ const int kSupportFilesPerMessage = 3;
 /// when it answers [SupportService.messages], so there is no second call and
 /// no state here to keep in step with it.
 class SupportChatPage extends StatefulWidget {
-  const SupportChatPage({super.key, required this.ref});
+  const SupportChatPage({super.key, required this.ref, this.draft});
 
   /// `general` for the thread every account has, else the conversation's
   /// opaque name. Passed through untouched: it is the server's string, not
   /// something to parse.
   final String ref;
+
+  /// What the composer starts with, for a traveller who arrived with the
+  /// message already written -- today the date-of-birth correction Get help
+  /// hands over (help_page.dart's `_load`). It is a starting text and nothing
+  /// more: it is theirs to edit or clear, and nothing here sends it.
+  final String? draft;
 
   /// What a screen reader is told the verified mark means, in words no
   /// message can be mistaken for. Named rather than inline because the test
@@ -115,6 +121,14 @@ class _SupportChatPageState extends State<SupportChatPage> {
   @override
   void initState() {
     super.initState();
+    // Before anything is read, so the words are in the box while the thread
+    // is still loading: a traveller handed here with a request already
+    // composed should see it, not watch a spinner and wonder whether it
+    // survived the hand-over. Assigned rather than given to the constructor
+    // because the controller is the page's for its whole life and the draft
+    // is only its first value -- after this the field is theirs.
+    final draft = widget.draft;
+    if (draft != null) _draft.text = draft;
     _poller = ForegroundPoller(
       period: _pollPeriod,
       onTick: () {

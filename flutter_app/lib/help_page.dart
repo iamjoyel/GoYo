@@ -1,14 +1,12 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'api_config.dart';
 import 'app_theme.dart';
+import 'support_chat_page.dart';
+import 'support_inbox_page.dart';
 import 'widgets/feedback_popover.dart';
 import 'widgets/soft.dart';
-import 'services/auth_service.dart';
-import 'services/secure_http.dart' as http;
+import 'widgets/support_identity.dart';
 
 /// Answers first, a person second.
 ///
@@ -16,6 +14,15 @@ import 'services/secure_http.dart' as http;
 /// traveller can read immediately beats one they wait a day for. So the FAQ
 /// leads and the conversation sits underneath it — reached by anyone the
 /// answers did not help, rather than being the only route.
+///
+/// The conversation itself is no longer drawn here. It used to be a thread of
+/// its own, hand-rolled on this page against a support endpoint only this
+/// page spoke to; it is now GoYo Chat Support, which has an inbox, cases,
+/// pictures and an appeal in it, and none of that could live under a FAQ. So
+/// what is left of it here is a way in: one row, carrying the same face and
+/// the same verified mark the chat header and the Connect row carry, because
+/// a traveller tells us from somebody wearing our name by recognising the
+/// mark in all three.
 class HelpPage extends StatefulWidget {
   /// A message to start the box with, for a request the app already knows
   /// the shape of (a date-of-birth correction). The traveller still sends it.
@@ -102,109 +109,66 @@ const List<_Faq> _faqs = [
   ),
 ];
 
-class _Msg {
-  final String sender; // "user" | "support"
-  final String text;
-  final String at;
-  const _Msg(this.sender, this.text, this.at);
-}
-
 class _HelpPageState extends State<HelpPage> {
-  final _input = TextEditingController();
-  final _scroll = ScrollController();
+  /// Whether there is an account to converse from. The FAQ is for everybody,
+  /// but support conversations belong to an account: a guest offered the row
+  /// would be sent to a screen that can only answer "sign in", so they are
+  /// pointed at feedback and the mailbox instead.
+  bool _signedIn = false;
 
-  String _email = '';
-  List<_Msg> _messages = [];
+  /// Up until the one local read below has answered. It is a hair long, but
+  /// drawing the signed-out wording first and swapping it a frame later tells
+  /// a signed-in traveller to sign in.
   bool _loading = true;
-  bool _sending = false;
-  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _input.text = widget.draft ?? '';
     _load();
   }
 
-  @override
-  void dispose() {
-    _input.dispose();
-    _scroll.dispose();
-    super.dispose();
-  }
-
+  /// Who is reading, and — when they arrived with a request already
+  /// written — hand straight over to the chat to send it.
+  ///
+  /// The two callers that pass a draft (personal_info_page.dart:617 and
+  /// connect_page.dart:1574) open this page for one purpose: the traveller
+  /// tapped "?" beside a date of birth they cannot edit, and the request is
+  /// already composed. Making them read a FAQ and then find a row would be
+  /// this page answering a question they did not ask, with the message they
+  /// came to send hidden one tap further on. So a draft goes straight to the
+  /// composer with the words in it.
+  ///
+  /// It replaces this route rather than pushing over it, the same way
+  /// SupportInboxPage hands over to a single conversation and for the same
+  /// reason: Back from the chat belongs on Personal information, where the
+  /// "?" was tapped, and never on a Get help page the traveller never chose
+  /// to open and would have to leave twice.
+  ///
+  /// Straight to the conversation, not to the inbox: there is one message to
+  /// send and it is a general one, and an inbox between them and the composer
+  /// is a list to read on the way to a box that is already full.
+  ///
+  /// Only for an account. A guest with a draft keeps the FAQ and the mailbox
+  /// line below it, because a composer they cannot post from is worse than
+  /// the address of somebody who will read it.
+  ///
+  /// `mounted` is checked after the await because this page is pushed: a
+  /// traveller who presses Back while a local read is out leaves a dead State
+  /// holding a Navigator.
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
-    final email = prefs.getString('user_email') ?? '';
-    if (email.isEmpty) {
-      // Signed out: the FAQ still works, the conversation cannot.
-      if (mounted) setState(() { _loading = false; _email = ''; });
+    final signedIn = (prefs.getString('user_email') ?? '').isNotEmpty;
+    if (!mounted) return;
+    final draft = widget.draft;
+    if (signedIn && draft != null && draft.trim().isNotEmpty) {
+      Navigator.of(context).pushReplacement(MaterialPageRoute(
+          builder: (_) => SupportChatPage(ref: 'general', draft: draft)));
       return;
     }
-    try {
-      final res = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/support/messages/'
-            '${Uri.encodeComponent(email)}'),
-        headers: await AuthService.authHeaders(),
-      ).timeout(const Duration(seconds: 20));
-      if (!mounted) return;
-      if (res.statusCode == 200) {
-        final list = (jsonDecode(res.body)['messages'] as List)
-            .map((m) => _Msg((m['sender'] ?? '').toString(),
-                (m['text'] ?? '').toString(), (m['created_at'] ?? '').toString()))
-            .toList();
-        setState(() { _email = email; _messages = list; _loading = false; });
-      } else {
-        setState(() { _email = email; _loading = false; });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _email = email;
-          _loading = false;
-          _error = "Couldn't load your messages. Check your connection.";
-        });
-      }
-    }
-  }
-
-  Future<void> _send() async {
-    final text = _input.text.trim();
-    if (text.isEmpty || _sending) return;
-    setState(() { _sending = true; _error = null; });
-    try {
-      final res = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/api/app/support/messages'),
-        headers: {
-          'Content-Type': 'application/json',
-          ...await AuthService.authHeaders(),
-        },
-        body: jsonEncode({'email': _email, 'text': text}),
-      ).timeout(const Duration(seconds: 20));
-      if (!mounted) return;
-      if (res.statusCode == 200) {
-        _input.clear();
-        setState(() {
-          _messages = [
-            ..._messages,
-            _Msg('user', text, DateTime.now().toIso8601String()),
-          ];
-        });
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_scroll.hasClients) {
-            _scroll.animateTo(_scroll.position.maxScrollExtent,
-                duration: GoYoMotion.quick,
-                curve: Curves.easeOut);
-          }
-        });
-      } else {
-        setState(() => _error = "Couldn't send that. Please try again.");
-      }
-    } catch (_) {
-      if (mounted) setState(() => _error = 'No connection. Please try again.');
-    } finally {
-      if (mounted) setState(() => _sending = false);
-    }
+    setState(() {
+      _signedIn = signedIn;
+      _loading = false;
+    });
   }
 
   @override
@@ -213,7 +177,6 @@ class _HelpPageState extends State<HelpPage> {
       backgroundColor: GoYo.ground,
       body: SafeArea(
         child: ListView(
-        controller: _scroll,
         padding: const EdgeInsets.fromLTRB(
             GoYoSpace.xl, GoYoSpace.md, GoYoSpace.xl, GoYoSpace.xxl),
         children: [
@@ -255,9 +218,9 @@ class _HelpPageState extends State<HelpPage> {
           const SoftSectionHeader(title: 'Still stuck? Ask us'),
           const SizedBox(height: GoYoSpace.xs),
           Text(
-            _email.isEmpty
-                ? 'Sign in to chat with us, send feedback below, or email $kSupportEmail.'
-                : "We usually reply within a day. Your replies appear here.",
+            _signedIn
+                ? 'We usually reply within a day.'
+                : 'Sign in to chat with us, send feedback below, or email $kSupportEmail.',
             style: GoYoType.caption,
           ),
           const SizedBox(height: GoYoSpace.md),
@@ -273,30 +236,9 @@ class _HelpPageState extends State<HelpPage> {
                   FeedbackPopover.show(context: context, screen: 'help'),
             ),
           ),
-          const SizedBox(height: GoYoSpace.md),
-          if (_loading)
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: Center(
-                  child: CircularProgressIndicator(color: GoYo.accent)),
-            )
-          else ...[
-            if (_messages.isEmpty && _email.isNotEmpty)
-              _bubbleShell(
-                child: Text(
-                  'No messages yet. Tell us what went wrong and include the '
-                  'spot or screen it happened on — it helps us answer '
-                  'properly first time.',
-                  style: GoYoType.subtle,
-                ),
-              ),
-            for (final m in _messages) _bubble(m),
-            if (_error != null) ...[
-              const SizedBox(height: GoYoSpace.sm),
-              SoftNotice.error(message: _error!),
-            ],
+          if (!_loading && _signedIn) ...[
             const SizedBox(height: GoYoSpace.md),
-            if (_email.isNotEmpty) _composer(),
+            SoftGroup(children: [_supportRow()]),
           ],
         ],
         ),
@@ -304,91 +246,30 @@ class _HelpPageState extends State<HelpPage> {
     );
   }
 
-  Widget _bubbleShell({required Widget child}) => Padding(
-        padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
-        child: SoftSurface(
-          depth: GoYoDepth.inset,
-          lite: true,
-          radius: GoYoRadius.control,
-          padding: const EdgeInsets.all(14),
-          child: SizedBox(width: double.infinity, child: child),
-        ),
-      );
-
-  /// Messages stay flat, for reading: yours in the call-to-action fill,
-  /// support's on the floating surface with a hairline.
-  Widget _bubble(_Msg m) {
-    final mine = m.sender == 'user';
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: GoYoSpace.sm),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        constraints:
-            BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
-        decoration: BoxDecoration(
-          color: mine ? GoYo.ctaFill : GoYo.floatSurface,
-          borderRadius: BorderRadius.circular(GoYoRadius.control),
-          border: mine ? null : Border.all(color: GoYo.line),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (!mine)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Text('GoYo support',
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        color: GoYo.accent)),
-              ),
-            Text(m.text,
-                style: GoYoType.body
-                    .copyWith(color: mine ? GoYo.onCta : GoYo.ink)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _composer() => Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: SoftSurface(
-              depth: GoYoDepth.inset,
-              edge: true,
-              radius: GoYoRadius.card,
-              child: TextField(
-                controller: _input,
-                style: GoYoType.body,
-                minLines: 1,
-                maxLines: 5,
-                maxLength: 2000,
-                textInputAction: TextInputAction.newline,
-                decoration: InputDecoration(
-                  hintText: 'Describe the problem…',
-                  hintStyle: GoYoType.body.copyWith(color: GoYo.textMuted),
-                  counterText: '',
-                  border: InputBorder.none,
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: GoYoSpace.sm),
-          SoftIconButton(
-            icon: Icons.send_rounded,
-            tooltip: 'Send',
-            filled: true,
-            circle: true,
-            size: 46,
-            busy: _sending,
-            onPressed: _send,
-          ),
-        ],
+  /// The way in to GoYo Chat Support.
+  ///
+  /// It opens the inbox and not the conversation, even though most travellers
+  /// have only the one: the inbox hands over to a single conversation itself
+  /// (SupportInboxPage._load), so a traveller with nothing but the general
+  /// thread lands in the chat either way — while one who has reported a
+  /// photo gets the list their reports are on, which this row cannot know
+  /// about without asking the same question the inbox asks. Opening the chat
+  /// from here would be this page deciding, without looking, that they have
+  /// filed nothing.
+  ///
+  /// The face and the mark come from support_identity.dart, which the chat
+  /// header and the inbox row draw too: a second copy of a badge is a badge
+  /// that can disagree with itself.
+  Widget _supportRow() => SoftListRow(
+        leading: const SupportAvatar(),
+        title: 'GoYo Chat Support',
+        subtitle: 'Message us about anything the answers above did not cover.',
+        // The bare tick, not the pill: the row names us in the line beside
+        // it, and "Official Support" spelled out under a FAQ would be louder
+        // than the FAQ.
+        trailing: const SupportVerifiedBadge(),
+        onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const SupportInboxPage())),
       );
 }
 
