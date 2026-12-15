@@ -15,6 +15,7 @@ void main() {
     AppRouting.consumeChat();
     AppRouting.consumeChatsList();
     AppRouting.consumeTab();
+    AppRouting.consumeSupport();
   }
 
   setUp(reset);
@@ -88,6 +89,102 @@ void main() {
       expect(AppRouting.openChatsList.value, isFalse, reason: '$type');
       expect(AppRouting.openTab.value, isNull, reason: '$type');
     }
+  });
+
+  group('a notification about a conversation with us', () {
+    // One destination, two entry shapes. A push says so in its type; a bell
+    // row cannot, because its type has to stay 'admin' for older builds that
+    // would otherwise not show it at all (backend/main.py:7838).
+    test('a push carries the ref in its data', () {
+      final target = AppRouting.openFromNotification('support', null,
+          ref: 'c-9');
+
+      expect(target, NotificationTarget.support);
+      expect(AppRouting.openSupportRef.value, 'c-9');
+      expect(AppRouting.openChatMatchId.value, isNull);
+      expect(AppRouting.openChatsList.value, isFalse);
+    });
+
+    test('a bell row says so in its payload kind', () {
+      final target = AppRouting.openFromNotification('admin', null,
+          kind: 'support_message', ref: 'general');
+
+      expect(target, NotificationTarget.support);
+      expect(AppRouting.openSupportRef.value, 'general');
+      expect(AppRouting.openChatsList.value, isFalse);
+    });
+
+    test('a plain team notice still stays put and sets no ref', () {
+      // The path that has shipped for months: an admin row with no kind at
+      // all is the message itself. Sending it to a chat with us would be the
+      // regression this whole discriminator exists to avoid.
+      final target = AppRouting.openFromNotification('admin', 42);
+
+      expect(target, NotificationTarget.stay);
+      expect(AppRouting.openSupportRef.value, isNull);
+      expect(AppRouting.openChatMatchId.value, isNull);
+      expect(AppRouting.openChatsList.value, isFalse);
+      expect(AppRouting.openTab.value, isNull);
+
+      // Even one that happens to carry a ref: it is the kind that says this
+      // row is a conversation, and a newer server may well put a ref on an
+      // admin row of its own that this build knows nothing about.
+      reset();
+      expect(AppRouting.openFromNotification('admin', 42, ref: 'c-9'),
+          NotificationTarget.stay);
+      expect(AppRouting.openSupportRef.value, isNull);
+    });
+
+    test('an admin kind from a newer server stays put as well', () {
+      // A ref is even present, so this is a refusal and not a lack of data.
+      final target = AppRouting.openFromNotification('admin', null,
+          kind: 'something_new', ref: 'c-9');
+
+      expect(target, NotificationTarget.stay);
+      expect(AppRouting.openSupportRef.value, isNull);
+    });
+
+    test('without a usable ref it stays put rather than guessing general', () {
+      // Absent, null, empty, or not a string at all. Falling back to the
+      // general conversation would put a reply about a case where nobody is
+      // looking for it, so nothing is published and the notice stays open.
+      for (final ref in <Object?>[null, '', 7, 4.5, true]) {
+        reset();
+        expect(AppRouting.openFromNotification('support', null, ref: ref),
+            NotificationTarget.stay, reason: '$ref');
+        expect(AppRouting.openSupportRef.value, isNull, reason: '$ref');
+
+        reset();
+        expect(
+            AppRouting.openFromNotification('admin', null,
+                kind: 'support_message', ref: ref),
+            NotificationTarget.stay,
+            reason: '$ref');
+        expect(AppRouting.openSupportRef.value, isNull, reason: '$ref');
+      }
+    });
+
+    test('the intent is consumed once', () {
+      AppRouting.openFromNotification('support', null, ref: 'c-9');
+      expect(AppRouting.openSupportRef.value, 'c-9');
+
+      AppRouting.consumeSupport();
+
+      // A rebuild reads the same notifier, so a ref left behind here would
+      // send somebody back into the conversation they just left.
+      expect(AppRouting.openSupportRef.value, isNull);
+    });
+
+    test('every other notification leaves the support intent alone', () {
+      for (final type in <String?>[
+        'match', 'message', 'intro', 'place_rejected', 'something_new', null
+      ]) {
+        reset();
+        AppRouting.openFromNotification(type, 42);
+
+        expect(AppRouting.openSupportRef.value, isNull, reason: '$type');
+      }
+    });
   });
 
   group('the open-tab intent', () {
