@@ -275,3 +275,84 @@ diff. It belongs in `ci-admin.yml`, not bolted onto this branch.
 the page and a 403 from its first fetch. The server is the enforcement point
 and refuses correctly, so this is honesty in the UI rather than a hole — but it
 is the one place where the nav's promise and the router's behaviour differ.
+
+
+---
+
+# Case support, PR 3 (Flutter app) — code review
+
+`/code-review high` over `feat/case-support-app` at `df9d329`, 28 commits,
+diff against `main`. High because uploads, privacy and moderation are all
+touched. **Zero critical.** Three findings, all fixed in `49c425c`, each with
+a test confirmed by reverting the fix.
+
+| # | Severity | Where | What |
+|---|---|---|---|
+| 1 | Important | `support_chat_page.dart:226` | A poll already in flight when an appeal is filed reinstated **Appeal** over an appeal already filed |
+| 2 | Nit | `support_service.dart:460` | A reason with a key but no label became an icon with no words, choosable |
+| 3 | Nit | `case_file_cache.dart:129` | After `clear()`, a completing fetch retired an in-flight entry it no longer owned |
+
+## 1 — Important · a poll could undo an appeal
+
+`_poll`'s guard stops a poll **starting** beside an appeal and can do nothing
+about one already in the air; `_merged` keeps a message this page holds but
+takes the conversation **whole**, because the case's status and the appeal's
+standing are the server's to state. So an answer that left before the appeal
+was filed reinstated `can_appeal: true`.
+
+What makes it worth fixing rather than shrugging at: the method's own doc
+names this exact failure as the reason the guard exists. The reasoning was
+right and the mitigation stopped one step short. It self-healed — tapping
+Appeal 409s and re-reads — but a moderation screen had shown somebody a
+control for something they had already done.
+
+Fixed with a reading counter: `_load` moves it on, `_poll` captures it before
+its await and drops an answer older than what is on screen. Two mutants, both
+killed: removing the check, and removing the bump.
+
+## 2 — Nit · a reason with no words
+
+`reportCategories` dropped a row with no key — "a choice that can only fail" —
+but not one with no label. The rule is the same read the other way round, and
+the label case is the worse of the two: a key-less reason cannot be sent at
+all, while a label-less one **can**, so the report goes in under a reason the
+traveller never read. Trimmed, so spaces count as none.
+
+## 3 — Nit · an entry retired by a call that no longer owned it
+
+`clear()` empties `_inFlight` wholesale, so a fetch of the same ref started
+afterwards owns that entry; the older call's `finally` removed it by key and
+cut a live request loose. The next mount then asked again for a file already
+on its way. Guarded by the same `session == _session` test the store above it
+already makes.
+
+## Checked and clean
+
+The four things the review was pointed at came back clean on direct reading,
+and they are worth naming because they are the ones that would matter:
+
+- **No message text or evidence is logged** anywhere in the new code — no
+  `debugPrint`, no `print`.
+- **Evidence does not outlive an account.** `CaseFileCache` is memory-only
+  (the server sends `private, no-store`), registered in
+  `AccountCaches.clearBeforeWipe`, and carries a session counter so a fetch
+  crossing a sign-out cannot store into the next account's cache.
+- **The bell never carries message text.** The row renders the server's own
+  generic title and body; the payload has no text to reach for, by design.
+- **An intent cannot route one account to another's conversation.** Signing
+  out consumes the support intent beside the chat ones — which was a live bug
+  found during the build, not a guard that already existed.
+
+## Results
+
+| Check | Phase-2 baseline | After the fixes |
+|---|---|---|
+| `flutter analyze --no-fatal-infos` | No issues found | **No issues found** |
+| `flutter test` | 2,078 tests, 179 files | **2,370 tests, 190 files** |
+| Debug APK (OnePlus AC2001) | — | **Built**; all three `goyo_mark.png` densities bundled at their on-disk sizes |
+
+The device was not driven: the OnePlus carries the Play-signed production
+build, and installing a debug APK over it needs an uninstall that would take
+that phone's Nearby database, keystore token and local caches with it. The
+owner declined, correctly — the build and the APK's asset listing were what
+that step was for.
