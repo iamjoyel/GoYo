@@ -126,7 +126,14 @@ class CaseFileCache {
     } finally {
       // Whether it arrived or failed, nothing is waiting on this one any
       // more — leaving it would make a retry hand back the same failure.
-      _inFlight.remove(ref);
+      //
+      // Only while the session is the one that asked, which is the same test
+      // the store above makes and for a neighbouring reason: [clear] empties
+      // this map wholesale, so a fetch of the same ref started after it owns
+      // the entry now, and removing it by key would cut that one loose while
+      // it is still out. The next caller would then start a second request
+      // for a file already on its way.
+      if (session == _session) _inFlight.remove(ref);
     }
   }
 

@@ -118,6 +118,20 @@ class _SupportChatPageState extends State<SupportChatPage> {
   /// the same thread on a connection that is already not answering.
   bool _polling = false;
 
+  /// Which reading of the thread the page is showing. [_load] moves it on,
+  /// so a poll can tell whether the thread it is about to merge into is
+  /// still the one it left.
+  ///
+  /// Not starting a poll is not the same as none landing, and the difference
+  /// matters for the card rather than the messages: [_merged] keeps a
+  /// message this page holds, but takes the conversation whole, because the
+  /// case's status and the appeal's standing are the server's to state. So a
+  /// poll that left before an appeal was filed answers with the header as it
+  /// was BEFORE it, and installing that would put Appeal back under an
+  /// appeal already with us -- the very thing `_poll`'s guard is there to
+  /// stop, which it cannot do for a request already in the air.
+  int _reading = 0;
+
   @override
   void initState() {
     super.initState();
@@ -160,6 +174,7 @@ class _SupportChatPageState extends State<SupportChatPage> {
       setState(() {
         _thread = thread;
         _loading = false;
+        _reading++;
       });
     } on SupportFailure catch (e) {
       if (!mounted) return;
@@ -220,9 +235,13 @@ class _SupportChatPageState extends State<SupportChatPage> {
     if (_polling || _sending || _appealing) return;
     if (_loading || _failure != null || _thread == null) return;
     _polling = true;
+    final reading = _reading;
     try {
       final thread = await const SupportService().messages(widget.ref);
-      if (!mounted) return;
+      // A read that finished while this one was out has said something newer
+      // than this answer can: see [_reading]. Dropped rather than merged,
+      // because what it would overwrite is the card.
+      if (!mounted || reading != _reading) return;
       setState(() => _thread = _merged(thread));
     } on SupportFailure {
       // No news. See this method's own doc: the page is already proof that

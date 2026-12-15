@@ -457,11 +457,19 @@ class SupportService {
         .timeout(http.kRequestTimeout));
     return [
       for (final row in _rows(body, 'categories'))
-        if (_str(row['key']).isNotEmpty)
+        if (_str(row['key']).isNotEmpty &&
+            _str(row['label']).trim().isNotEmpty)
           // A reason with no key cannot be reported under, so it is dropped
           // rather than offered as a choice that can only fail -- the same
-          // rule a file with no ref gets.
-          (key: _str(row['key']), label: _str(row['label'])),
+          // rule a file with no ref gets. One with no label is dropped by the
+          // same rule read the other way round: it can be chosen, and that is
+          // worse. The popover would offer an icon with no words beside it,
+          // and a report would go in under a reason the traveller could not
+          // read. Trimmed, so a label of nothing but spaces counts as
+          // none -- and `_text`, the top-level reader that would say the
+          // same thing, is not reachable here: inside this class that name
+          // is the static one that takes a Response.
+          (key: _str(row['key']), label: _str(row['label']).trim()),
     ];
   }
 

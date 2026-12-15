@@ -1853,6 +1853,57 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('a poll that left before the appeal cannot put Appeal back',
+      (tester) async {
+    // The guard on _poll stops a poll STARTING beside an appeal; it can do
+    // nothing about one already in the air. That one answers with the header
+    // as it was before the appeal existed, and _merged takes the
+    // conversation whole -- so without a check on which reading it belongs
+    // to, it reinstates Appeal over an appeal already with us.
+    final held = Completer<http.Response>();
+    var gets = 0;
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      if (req.method != 'GET') {
+        posts.add(req);
+        return ok(json.encode({'status': 'Open'}));
+      }
+      gets++;
+      final body = ownerThread([message('k1', 'We have looked at your photo.')]);
+      // 1: the page's own first read. 2: the poll, held open across the
+      // appeal. 3: the re-read the appeal ends in, which has the news.
+      if (gets == 1) return ok(body);
+      if (gets == 2) return held.future;
+      return ok(appealedThread([message('k1', 'We have looked at your photo.')]));
+    });
+
+    await open(tester, ref: caseRef);
+    // `tick` itself is declared further down this file, so the poll period
+    // is pumped here by hand: ten seconds, then frames enough for the GET to
+    // leave. Never `pumpAndSettle`, which would run the clock on through
+    // every poll the deadline allows.
+    await tester.pump(const Duration(seconds: 10));
+    for (var frame = 0; frame < 8; frame++) {
+      await tester.pump();
+    }
+    expect(gets, 2, reason: 'it is in the air before the appeal is written');
+
+    await openAppeal(tester);
+    await writeAppeal(tester, 'I was not there.');
+    await tester.tap(sendAppeal);
+    await tester.pumpAndSettle();
+    expect(appealRow, findsNothing, reason: 'the re-read says it is filed');
+
+    // Now the older answer lands.
+    held.complete(ok(ownerThread([message('k1', 'We have looked at your photo.')])));
+    await tester.pump();
+    await tester.pump();
+
+    expect(appealRow, findsNothing,
+        reason: 'an answer older than the filing cannot undo it');
+    expect(find.text('Your appeal'), findsOneWidget);
+  });
+
   testWidgets('a 409 is the already-appealed state, not an error',
       (tester) async {
     // Both answers mean one thing: an appeal exists. The screen was simply

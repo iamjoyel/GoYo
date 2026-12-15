@@ -146,4 +146,24 @@ void main() {
 
     expect([for (final r in reasons) r.key], ['spam']);
   });
+
+  test('a row with no words is dropped too: it could be chosen, unread',
+      () async {
+    // The other way round from the key. A reason with no key cannot be sent
+    // at all; one with no label CAN be, which is worse -- the popover offers
+    // an icon with nothing beside it and the report goes in under a reason
+    // the traveller never read. Spaces count as none.
+    serve(jsonEncode({
+      'categories': [
+        {'key': 'blank', 'label': ''},
+        {'key': 'spaces', 'label': '   '},
+        {'key': 'missing'},
+        {'key': 'spam', 'label': 'Spam'},
+      ],
+    }));
+
+    final reasons = await fetchReportReasons();
+
+    expect([for (final r in reasons) r.key], ['spam']);
+  });
 }

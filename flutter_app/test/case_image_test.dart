@@ -352,4 +352,41 @@ void main() {
         reason: "the previous account's evidence must be asked for again, "
             'so the server can refuse it, not painted out of this process');
   });
+
+  test('a fetch finishing after a sign-out leaves the next one joinable',
+      () async {
+    // clear() empties the in-flight map wholesale, so the fetch that was
+    // already out no longer owns its entry. Retiring it by key on the way
+    // through would cut loose the fetch started since -- and the next mount
+    // of that ref would ask for a file already on its way.
+    final gates = <Completer<http.Response>>[];
+    var asked = 0;
+    CaseFileCache.instance.client = MockClient((_) async {
+      asked++;
+      final gate = Completer<http.Response>();
+      gates.add(gate);
+      return gate.future;
+    });
+
+    // A turn of the loop after each: MockClient answers on a microtask, so
+    // the handler has not run the moment `bytes` hands back its future.
+    final first = CaseFileCache.instance.bytes('r');
+    await Future<void>.delayed(Duration.zero);
+    CaseFileCache.instance.clear();          // the account goes
+    final second = CaseFileCache.instance.bytes('r');   // the next one asks
+    await Future<void>.delayed(Duration.zero);
+    expect(asked, 2);
+
+    // The signed-out account's answer lands last.
+    gates[0].complete(http.Response.bytes(const [1, 2, 3], 200));
+    await first;
+
+    // A third mount joins the request still out rather than starting one.
+    final third = CaseFileCache.instance.bytes('r');
+    await Future<void>.delayed(Duration.zero);
+    expect(asked, 2, reason: 'the second fetch is still the one in flight');
+
+    gates[1].complete(http.Response.bytes(const [4, 5, 6], 200));
+    expect(await second, await third);
+  });
 }
