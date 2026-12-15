@@ -90,6 +90,13 @@ void main() {
     SavedSpotsStore.instance.resetForTest();
     SavedSpotsStore.instance.client =
         MockClient((req) => cache.client.get(req.url, headers: req.headers));
+    // The unread count behind the Get help dot goes out through its own
+    // seam. Stubbed refusing rather than left alone: unstubbed it reaches
+    // the shipped pinned client, and although flutter_test answers that 400
+    // -- no dot, nothing leaked, these tests still green -- it is a live
+    // request on a real seam, which is the thing a stub exists to stop.
+    ProfilePage.supportClient =
+        MockClient((_) async => http.Response('no client in this test', 503));
     // No CacheManager, sqflite or path_provider: nothing on disk, and the
     // network is down.
     avatars.readDisk = (url) async {
@@ -100,6 +107,10 @@ void main() {
   });
 
   tearDown(() {
+    // Left refusing rather than put back: reading the shipped field even
+    // once builds the real IOClient the lazy seam exists to avoid.
+    ProfilePage.supportClient =
+        MockClient((_) async => http.Response('no client in this test', 503));
     cache.client = realClient;
     ProgressSync.instance.client = realProgressClient;
     avatars.readDisk = realReadDisk;
