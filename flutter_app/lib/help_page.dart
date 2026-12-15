@@ -269,7 +269,7 @@ class _HelpPageState extends State<HelpPage> {
         // than the FAQ.
         trailing: const SupportVerifiedBadge(),
         onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const SupportInboxPage())),
+            MaterialPageRoute(builder: (_) => SupportInboxPage())),
       );
 }
 

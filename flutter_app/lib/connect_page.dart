@@ -12,6 +12,7 @@ import 'connect_search_page.dart';
 import 'help_page.dart';
 import 'personal_info_page.dart' show dobChangeRequestDraft;
 import 'nearby_mesh_page.dart';
+import 'support_inbox_page.dart';
 import 'services/auth_service.dart';
 import 'package:flutter/services.dart';
 import 'services/connect_crypto.dart';
@@ -28,6 +29,7 @@ import 'widgets/user_avatar.dart';
 import 'widgets/people_image.dart';
 import 'widgets/place_image.dart';
 import 'widgets/soft.dart';
+import 'widgets/support_identity.dart';
 import 'services/location_access.dart';
 import 'services/field_limits.dart';
 import 'services/load_state.dart';
@@ -412,38 +414,15 @@ class _ConnectPageState extends State<ConnectPage> {
           child: CircularProgressIndicator(color: GoYo.accent));
     }
     if (_email == null) return _guestInvite();
-    if (_adultsOnly) return _adultsOnlyNotice();
-    if (_profile == null && _profileLoadFailed) {
-      return SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(32),
-            child: SoftEmptyState(
-              icon: Icons.cloud_off_rounded,
-              title: "Couldn't load your traveller card",
-              message:
-                  'Check your connection and try again. Nothing has been lost.',
-              action: SoftButton.primary(
-                label: 'Try again',
-                onPressed: () {
-                  setState(() => _loading = true);
-                  _init();
-                },
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    if (_profile == null) {
-      return SafeArea(
-        child: _ProfileSetupForm(
-          email: _email!,
-          existing: null,
-          onSaved: (p) => setState(() => _profile = p),
-        ),
-      );
-    }
+    // Connect can be closed to a signed-in traveller for three reasons --
+    // too young, the card could not be read, or there is no card yet -- and
+    // on each of those screens Connect offers nobody to ask about it. The
+    // way to reach us is added once, here, because which of the three is
+    // showing is not a reason for a different way to reach us; a guest is
+    // above this line because support is an account's own conversation and
+    // there is no account yet to hold it.
+    final closed = _closedNotice();
+    if (closed != null) return ConnectSupportRow(child: closed);
 
     // Chats is built the first time it is shown, then kept, as the shell
     // does for its tabs: built with the page, it sent its three GETs the
@@ -593,6 +572,46 @@ class _ConnectPageState extends State<ConnectPage> {
     );
   }
 
+  /// The screen Connect shows instead of itself, or null when Connect is
+  /// open to this traveller. The three live together because one caller
+  /// pins the support row above all of them, and reading them in a row is
+  /// also the only way to see that they are mutually exclusive.
+  Widget? _closedNotice() {
+    if (_adultsOnly) return _adultsOnlyNotice();
+    if (_profile == null && _profileLoadFailed) {
+      return SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: SoftEmptyState(
+              icon: Icons.cloud_off_rounded,
+              title: "Couldn't load your traveller card",
+              message:
+                  'Check your connection and try again. Nothing has been lost.',
+              action: SoftButton.primary(
+                label: 'Try again',
+                onPressed: () {
+                  setState(() => _loading = true);
+                  _init();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    if (_profile == null) {
+      return SafeArea(
+        child: _ProfileSetupForm(
+          email: _email!,
+          existing: null,
+          onSaved: (p) => setState(() => _profile = p),
+        ),
+      );
+    }
+    return null;
+  }
+
   Widget _guestInvite() {
     return Center(
       child: Padding(
@@ -637,6 +656,67 @@ class _ConnectPageState extends State<ConnectPage> {
       ),
     );
   }
+}
+
+/// GoYo Chat Support, pinned above whatever Connect is showing.
+///
+/// It wraps a screen instead of being written into one because four screens
+/// want the same row in the same place -- the conversations, the empty state
+/// behind them, and the three notices Connect shows instead of itself -- and
+/// a row copied into each of them is a row that goes missing from the next
+/// screen somebody adds. Wrapping is also what makes it a pin: the row sits
+/// outside the body's own scroll, so it cannot slide away up a long list of
+/// conversations at the moment it is wanted.
+class ConnectSupportRow extends StatelessWidget {
+  const ConnectSupportRow({super.key, required this.child});
+
+  /// The screen the row sits above. It takes the rest of the height, so a
+  /// list still scrolls its own and a centred notice stays centred in what
+  /// is left.
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        children: [
+          // Only the row is held out of the status bar. Inside Connect's own
+          // shell an ancestor has already taken that inset, so this consumes
+          // nothing; on the notices, which are not inside it, it is the only
+          // thing standing between the row and the clock.
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+              child: SoftGroup(
+                children: [
+                  SoftListRow(
+                    // The face and the mark come from support_identity.dart,
+                    // which the chat header and the conversations inbox draw
+                    // too: a traveller tells us from somebody wearing our
+                    // name by meeting the same mark in all three.
+                    leading: const SupportAvatar(),
+                    title: 'GoYo Chat Support',
+                    subtitle: 'Ask us anything, or follow up a report',
+                    // The bare tick, not the pill: the line beside it already
+                    // says who this is, and a second "Official Support" in a
+                    // row that names us would only be louder.
+                    trailing: const SupportVerifiedBadge(),
+                    // The inbox, never a chat: a traveller who has filed a
+                    // report has more than one conversation with us, and the
+                    // inbox is the page that knows whether to show the list
+                    // or hand straight over to the single thread.
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => SupportInboxPage()),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(child: child),
+        ],
+      );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -4267,6 +4347,18 @@ class _ChatsViewState extends State<_ChatsView> {
       return Center(
           child: CircularProgressIndicator(color: GoYo.accent));
     }
+    // The row goes above the body rather than into it, because the body is
+    // two bodies: the conversations, and the empty state a traveller with no
+    // matches, no intros and nobody waiting gets instead. Written into the
+    // list alone it would have been missing from exactly that screen -- the
+    // one with nothing on it, reached by the account most likely to be
+    // asking us something, and until now a dead end.
+    return ConnectSupportRow(child: _conversations());
+  }
+
+  /// Whatever Chats has to show under the support row: the conversations, or
+  /// the empty state when there are none of any kind.
+  Widget _conversations() {
     if (_matches.isEmpty && _intros.isEmpty && _likedYou.isEmpty) {
       return const Center(
         child: SoftEmptyState(
