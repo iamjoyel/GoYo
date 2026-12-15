@@ -1996,6 +1996,455 @@ void main() {
     expect(find.text('GY-7F3K2M'), findsOneWidget,
         reason: 'the card is still the case card it always was');
   });
+
+  // ── Live while on screen ───────────────────────────────────────────────────
+  //
+  // A support thread is the one screen in the app whose other half somebody
+  // is typing right now, so it re-reads itself every ten seconds while it is
+  // on screen. Everything pinned below is about what that refresh must NOT
+  // do, because each of those is a way of taking something away from the
+  // traveller to replace it with less:
+  //
+  //  * it must not blink -- no spinner, because nobody asked for one;
+  //  * it must not turn a working page into "Try again" when one request
+  //    times out, which is the house's "network failure as fact" shape;
+  //  * it must not lose a message the traveller has just sent, which a
+  //    wholesale replacement does whenever the poll's request left first;
+  //  * it must not paint the same message twice, which is a thread that
+  //    looks wrong for good;
+  //  * and it must stop -- with the app behind something else, and with the
+  //    page popped. The second is why the poller is held in a field and
+  //    disposed: a WidgetsBinding observer left behind outlives the page.
+
+  /// How often the page re-reads itself. A copy of the page's own private
+  /// constant on purpose: a test that imported it could not notice the day
+  /// the period changed, and the whole claim here is six reads a minute.
+  const pollPeriod = Duration(seconds: 10);
+
+  /// Let one period pass, then let the read it starts run to its answer.
+  ///
+  /// Not `pumpAndSettle` for the reason [runSend] gives, and doubly so here:
+  /// settling pumps the fake clock forward until nothing is scheduled, which
+  /// with a ten-second timer is as many polls as the deadline allows.
+  Future<void> tick(WidgetTester tester) async {
+    await tester.pump(pollPeriod);
+    for (var frame = 0; frame < 8; frame++) {
+      await tester.pump();
+    }
+  }
+
+  /// Answer the nth read from [bodies], and go on answering the last one once
+  /// they run out -- so a test says what changes between two reads and does
+  /// not have to say how many more follow.
+  void serveReads(List<String> bodies) {
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      final nth = sent.length - 1;
+      return ok(bodies[nth < bodies.length ? nth : bodies.length - 1]);
+    });
+  }
+
+  /// [serveReads] with the composer's own two routes behind it, so one test
+  /// can both write a message and let a poll land while it is being written.
+  void serveChatReads(List<String> bodies) {
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      if (req.method == 'GET') {
+        final nth = sent.where((r) => r.method == 'GET').length - 1;
+        return ok(bodies[nth < bodies.length ? nth : bodies.length - 1]);
+      }
+      if (req.url.path.endsWith('/api/app/support/files')) {
+        uploads.add(req);
+        return uploaded('tok-${uploads.length}');
+      }
+      posts.add(req);
+      return stored(message('srv-1', 'Thanks, we have it.', mine: true));
+    });
+  }
+
+  /// Every read of the conversation, which on this page is every GET.
+  int reads() => sent.where((r) => r.method == 'GET').length;
+
+  /// Put the app behind something else, and bring it back. Through `hidden`
+  /// in both directions, because `inactive` alone is a system prompt over a
+  /// page that is still on screen and the poller deliberately keeps ticking
+  /// through that one.
+  void background(WidgetTester tester) {
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+  }
+
+  void foreground(WidgetTester tester) {
+    for (final state in [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+  }
+
+  testWidgets('ten seconds on screen is one more read, and nothing else',
+      (tester) async {
+    serveReads([thread([message('k1', 'How can we help?')])]);
+
+    await open(tester);
+    expect(reads(), 1, reason: 'the page loaded itself and nothing more');
+
+    await tick(tester);
+
+    expect(reads(), 2, reason: 'one period, one read');
+    expect(find.byType(CircularProgressIndicator), findsNothing,
+        reason: 'nobody asked for this read, so nothing may spin for it');
+    expect(find.text('How can we help?'), findsOneWidget);
+    expect(sendButton, findsOneWidget,
+        reason: 'and the composer is where it was');
+  });
+
+  testWidgets('a reply written while they are reading arrives on its own',
+      (tester) async {
+    serveReads([
+      thread([message('k1', 'How can we help?')]),
+      thread([
+        message('k1', 'How can we help?'),
+        message('k2', 'We have put your photo back.',
+            stamp: '2026-12-13T10:05:00'),
+      ]),
+    ]);
+
+    await open(tester);
+    expect(find.text('We have put your photo back.'), findsNothing);
+
+    await tick(tester);
+
+    expect(find.text('We have put your photo back.'), findsOneWidget);
+    expect(
+        tester.getTopLeft(find.text('How can we help?')).dy,
+        lessThan(
+            tester.getTopLeft(find.text('We have put your photo back.')).dy),
+        reason: 'the newer message belongs under the older one');
+  });
+
+  testWidgets('a message the page already has is not painted twice',
+      (tester) async {
+    // The same key in both answers, which is every message in every poll:
+    // appending what comes back would double the whole thread every ten
+    // seconds.
+    serveReads([thread([message('k1', 'How can we help?')])]);
+
+    await open(tester);
+    await tick(tester);
+
+    expect(find.text('How can we help?'), findsOneWidget);
+    expect(find.byKey(const ValueKey('k1')), findsOneWidget);
+  });
+
+  testWidgets("the server's copy of a key is the one kept", (tester) async {
+    // One key, two texts: the server has edited or redacted the message since
+    // we read it. Of the two the server's is the record, so the change has to
+    // reach the screen -- and only one of them may be on it.
+    serveReads([
+      thread([message('k1', 'Your photo showed a car number plate.')]),
+      thread([message('k1', 'Your photo showed a vehicle registration.')]),
+    ]);
+
+    await open(tester);
+    await tick(tester);
+
+    expect(find.text('Your photo showed a vehicle registration.'),
+        findsOneWidget);
+    expect(find.text('Your photo showed a car number plate.'), findsNothing,
+        reason: 'ours was the older reading of the same message');
+  });
+
+  testWidgets('a message sent while a poll was in flight survives its answer',
+      (tester) async {
+    // The shape a wholesale replacement loses: the poll's request left before
+    // Send was pressed, so the answer it brings back cannot know about the
+    // message -- and the traveller would watch their own words vanish and
+    // come back ten seconds later, which reads as a send that failed.
+    final hold = Completer<http.Response>();
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      if (req.method == 'GET') {
+        return reads() == 1
+            ? ok(thread([message('k1', 'How can we help?')]))
+            : hold.future;
+      }
+      posts.add(req);
+      return stored(message('srv-9f2a', 'My photo was taken down',
+          mine: true, stamp: '2026-12-14T08:30:00'));
+    });
+
+    await open(tester);
+    // The poll leaves first and is still out.
+    await tester.pump(pollPeriod);
+    expect(reads(), 2);
+
+    await write(tester, 'My photo was taken down');
+    await tester.tap(sendButton);
+    await runSend(tester);
+    expect(posts, hasLength(1));
+    expect(find.text('My photo was taken down'), findsOneWidget);
+
+    // And now the poll answers, from before the send.
+    hold.complete(ok(thread([message('k1', 'How can we help?')])));
+    await runSend(tester);
+
+    expect(find.text('My photo was taken down'), findsOneWidget,
+        reason: "the traveller's own message, which the answer never had");
+    expect(find.byKey(const ValueKey('srv-9f2a')), findsOneWidget);
+    expect(find.text('How can we help?'), findsOneWidget);
+  });
+
+  testWidgets('a poll that fails leaves the thread exactly as it was',
+      (tester) async {
+    // A failed poll is no news, never news. The page in front of the
+    // traveller is already proof that this conversation opens, and one
+    // request that did not come back is not evidence against it -- replacing
+    // the thread with "Try again" would be the unmeasured read as zero, in a
+    // lift, mid-sentence.
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      if (reads() > 1) throw const SocketException('no route to host');
+      return ok(thread([message('k1', 'We have put your photo back.')]));
+    });
+
+    await open(tester);
+    await tick(tester);
+
+    expect(reads(), 2, reason: 'it did ask');
+    expect(find.text('We have put your photo back.'), findsOneWidget,
+        reason: 'and nothing it failed to learn may take this away');
+    expect(find.text(SupportFailure.offlineMessage), findsNothing);
+    expect(find.text('Try again'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(sendButton, findsOneWidget,
+        reason: 'still a conversation to write in');
+  });
+
+  testWidgets('nothing is read with the app behind something else',
+      (tester) async {
+    serveReads([thread([message('k1', 'How can we help?')])]);
+
+    await open(tester);
+    background(tester);
+    await tick(tester);
+    await tick(tester);
+
+    expect(reads(), 1,
+        reason: "a screen nobody is looking at is nobody's data to spend");
+
+    foreground(tester);
+    await tick(tester);
+
+    expect(reads(), 2, reason: 'and it picks up again when they come back');
+  });
+
+  testWidgets('disposing the page stops the timer', (tester) async {
+    // The recurring shape this whole page is one exception to: a timer armed
+    // in initState and never cancelled. This route IS popped, so the proof is
+    // in two halves -- no read after the page is gone, and flutter_test
+    // refusing to end any test in this file at all while a timer is still
+    // pending, which an undisposed poller would leave behind on every one of
+    // them.
+    serveReads([thread([message('k1', 'How can we help?')])]);
+
+    await open(tester);
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    await tester.pump();
+
+    await tick(tester);
+    await tick(tester);
+
+    expect(reads(), 1, reason: 'the page is gone, and so is its refresh');
+  });
+
+  testWidgets('no second read is started while one is still out',
+      (tester) async {
+    // Ten seconds between reads and sixty before one gives up: without a
+    // guard a dead zone stacks six readings of one thread on a connection
+    // that is already not answering.
+    final hold = Completer<http.Response>();
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      return reads() == 1
+          ? ok(thread([message('k1', 'How can we help?')]))
+          : hold.future;
+    });
+
+    await open(tester);
+    await tick(tester);
+    expect(reads(), 2, reason: 'the first poll is out');
+
+    await tick(tester);
+    await tick(tester);
+
+    expect(reads(), 2, reason: 'and no second one is sent after it');
+
+    hold.complete(ok(thread([message('k1', 'How can we help?')])));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('nothing is read while a message is going up', (tester) async {
+    // A send is pictures and words on the same wire, and on the weak
+    // connection that makes a send slow it is the one request worth the
+    // bandwidth.
+    final hold = Completer<http.Response>();
+    serveChat(thread([message('k1', 'How can we help?')]),
+        post: () => hold.future);
+
+    await open(tester);
+    await write(tester, 'Please take another look');
+    await tester.tap(sendButton);
+    await runSend(tester);
+
+    await tick(tester);
+
+    expect(reads(), 1, reason: 'the send has the wire until it answers');
+
+    hold.complete(
+        stored(message('srv-1', 'Please take another look', mine: true)));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('nothing is read while an appeal is going up', (tester) async {
+    // [_appeal] ends in a re-read of its own, so a poll beside it is two
+    // readings of the same card racing -- and the poll's left before the
+    // appeal was filed, so half the time it would put Appeal back under an
+    // appeal that is already with us.
+    final hold = Completer<http.Response>();
+    serveAppeal(ownerThread([message('k1', 'We have looked at your photo.')]),
+        post: () => hold.future);
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+    await writeAppeal(tester, 'I was not there.');
+    await tester.tap(sendAppeal);
+    await runSend(tester);
+
+    await tick(tester);
+
+    expect(reads(), 1, reason: 'the appeal answers first, then it re-reads');
+
+    hold.complete(ok(json.encode({'status': 'Open'})));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('nothing is read while the thread is being re-read',
+      (tester) async {
+    // A read is already out and its answer is the newer of the two, so a poll
+    // beside it is a second request for the same thing.
+    final hold = Completer<http.Response>();
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      if (req.method == 'GET') {
+        return reads() == 1
+            ? ok(ownerThread([message('k1', 'We have looked at your photo.')]))
+            : hold.future;
+      }
+      posts.add(req);
+      return ok(json.encode({'status': 'Open'}));
+    });
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+    await writeAppeal(tester, 'I was not there.');
+    await tester.tap(sendAppeal);
+    // The appeal has answered and the re-read it asks for is out.
+    await runSend(tester);
+    expect(reads(), 2);
+
+    await tick(tester);
+
+    expect(reads(), 2,
+        reason: 'the re-read already out is the one to wait for');
+
+    hold.complete(ok(
+        appealedThread([message('k1', 'We have looked at your photo.')])));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a conversation that is no longer theirs is not asked again',
+      (tester) async {
+    // The settled refusal: a 404 for a conversation that is not theirs can
+    // only ever answer 404 again, so polling it is six requests a minute for
+    // an answer we have already been given.
+    serve(jsonEncode({'detail': 'Conversation not found'}), status: 404);
+
+    await open(tester);
+    await tick(tester);
+    await tick(tester);
+
+    expect(reads(), 1);
+    expect(find.text("This conversation isn't available"), findsOneWidget);
+  });
+
+  testWidgets('a thread held under a failed re-read is not polled either',
+      (tester) async {
+    // The state the clause is really for: a re-read that failed leaves the
+    // error notice over a thread this page still holds. Try again is the one
+    // control that can change that, and a poll healing it underneath would be
+    // the page changing which state it is in behind the traveller's back.
+    SupportService.client = MockClient((req) async {
+      sent.add(req);
+      if (req.method == 'GET') {
+        if (reads() == 1) {
+          return ok(ownerThread([message('k1', 'We have looked at it.')]));
+        }
+        throw const SocketException('no route to host');
+      }
+      posts.add(req);
+      // "Nothing to appeal" is the card being out of date, which [_appeal]
+      // answers with a re-read -- the one that then fails.
+      return refused(404, 'Nothing to appeal');
+    });
+
+    await open(tester, ref: caseRef);
+    await openAppeal(tester);
+    await writeAppeal(tester, 'I was not there.');
+    await tester.tap(sendAppeal);
+    await tester.pumpAndSettle();
+
+    expect(reads(), 2, reason: 'the appeal asked for the re-read that failed');
+    expect(find.text('Try again'), findsOneWidget);
+
+    await tick(tester);
+    await tick(tester);
+
+    expect(reads(), 2, reason: 'it waits to be asked');
+  });
+
+  testWidgets('a poll does not disturb what is being written', (tester) async {
+    // The draft and the strip are the traveller's, and a refresh of somebody
+    // else's half of the conversation may not reach across and empty them.
+    serveChatReads([
+      thread([message('k1', 'How can we help?')]),
+      thread([
+        message('k1', 'How can we help?'),
+        message('k2', 'One moment.', stamp: '2026-12-13T10:05:00'),
+      ]),
+    ]);
+    serveGallery([somePng]);
+
+    await open(tester);
+    await attach(tester, 'Choose from gallery');
+    await write(tester, 'Here is what I meant');
+
+    await tick(tester);
+
+    expect(find.text('One moment.'), findsOneWidget, reason: 'the poll landed');
+    expect(tester.widget<TextField>(draftField).controller?.text,
+        'Here is what I meant',
+        reason: 'the words are theirs, and nothing here may throw them away');
+    expect(strip(), findsOneWidget, reason: 'and so is the picture');
+    expect(sendAction(tester), isNotNull);
+  });
 }
 
 /// The cropper's output, without a file on disk: [PhotoCrop.pick] reads the

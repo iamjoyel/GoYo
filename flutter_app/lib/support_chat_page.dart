@@ -6,6 +6,7 @@ import 'api_config.dart';
 import 'app_theme.dart';
 import 'services/photo_crop.dart';
 import 'services/server_time.dart';
+import 'services/foreground_poller.dart';
 import 'services/support_service.dart';
 import 'services/visit_photos.dart';
 import 'widgets/action_popover.dart';
@@ -93,14 +94,43 @@ class _SupportChatPageState extends State<SupportChatPage> {
   /// finger reads as a tap that went somewhere unknown.
   bool _appealing = false;
 
+  /// Re-reads the conversation while it is on screen, so a reply written by
+  /// support while the traveller sits here arrives without them leaving and
+  /// coming back. Ten seconds is a chat's own tempo: the thread is the one
+  /// screen in the app where the other half of what is on it is being typed
+  /// by somebody right now.
+  ///
+  /// Through [ForegroundPoller] and never a `Timer.periodic` of its own, for
+  /// the reason its doc gives (QA A-09): a bare timer runs with the app in
+  /// the background. This page is pushed, so it IS disposed and the timer
+  /// goes with it -- which is exactly what the tab pages the poller was
+  /// written for could not promise, and what the suite pins here.
+  late final ForegroundPoller _poller;
+
+  /// A poll is out. One at a time: the period is ten seconds and a request
+  /// may take sixty, so without this a dead zone would stack six readings of
+  /// the same thread on a connection that is already not answering.
+  bool _polling = false;
+
   @override
   void initState() {
     super.initState();
+    _poller = ForegroundPoller(
+      period: _pollPeriod,
+      onTick: () {
+        if (!mounted) return;
+        _poll();
+      },
+    );
     _load();
   }
 
   @override
   void dispose() {
+    // Before the field it holds: the poller carries a live timer AND a
+    // WidgetsBinding observer, and an observer left on the binding is a dead
+    // page woken by every lifecycle change the app ever sees again.
+    _poller.dispose();
     _draft.dispose();
     super.dispose();
   }
@@ -128,6 +158,112 @@ class _SupportChatPageState extends State<SupportChatPage> {
         _loading = false;
       });
     }
+  }
+
+  /// The same read as [_load], made quietly: nobody asked for it, so nothing
+  /// on screen may move except the thread itself growing a message.
+  ///
+  /// Deliberately NOT [_load]. That one raises `_loading`, which swaps the
+  /// conversation for a spinner, and records `_failure`, which replaces it
+  /// with "Try again" -- so polling through it would blink the page every ten
+  /// seconds and, the first time one request timed out, throw away a thread
+  /// the traveller was reading in a lift. A poll that fails is no news, not
+  /// news: it is the house's "network failure as fact" shape, and the fact we
+  /// would be asserting is that this conversation cannot be opened, which the
+  /// page on screen already disproves. So the failure is swallowed whole and
+  /// the next tick asks again.
+  ///
+  /// Only while the loaded thread is what is on screen, which is the same
+  /// test [_composer] applies. The two states it skips are both deliberate.
+  /// A failure already offers Try again -- the one control that CAN change
+  /// the answer -- and a settled refusal offers nothing, because a 404 for a
+  /// conversation that is no longer theirs can only ever 404 again: six
+  /// requests a minute for an answer we have already been given. And while
+  /// `_loading` is up a read of this very conversation is already out, and
+  /// its answer is the newer of the two.
+  ///
+  /// Only two of those three can be told apart by a test today, and the
+  /// suite says so beside the same admission [_composer] makes about its
+  /// own: a null thread with nothing loading and nothing failed is not a
+  /// state this page can reach, because [_load] is the only thing that fills
+  /// it and it raises `_loading` on the way in and records `_failure` on the
+  /// way out. It is written out because it is the clause that says what the
+  /// other two only imply -- there has to be a thread for a refresh to be a
+  /// refresh of anything -- and because the day either of them stops holding,
+  /// this is what keeps a poll from inventing a conversation under a
+  /// spinner.
+  ///
+  /// A send or an appeal in flight stops it too, and that is a stronger
+  /// reason than tidiness: [_appeal] ends in [_load], so a poll running
+  /// beside it is two readings of the card racing, and the poll's -- which
+  /// left before the appeal was filed -- would win half the time and put
+  /// Appeal back under an appeal that is already with us. A send is the same
+  /// shape with pictures on the wire, which on the weak connection that makes
+  /// a send slow is the one request worth the bandwidth. Not starting one is
+  /// not the same as none landing: a poll that left BEFORE the send still
+  /// answers during it, which is what [_merged] is for.
+  Future<void> _poll() async {
+    if (_polling || _sending || _appealing) return;
+    if (_loading || _failure != null || _thread == null) return;
+    _polling = true;
+    try {
+      final thread = await const SupportService().messages(widget.ref);
+      if (!mounted) return;
+      setState(() => _thread = _merged(thread));
+    } on SupportFailure {
+      // No news. See this method's own doc: the page is already proof that
+      // the conversation opens, and one request that did not come back is
+      // not evidence against it.
+    } finally {
+      _polling = false;
+    }
+  }
+
+  /// [fresh] as the server sent it, with anything this page holds that the
+  /// server did not mention kept on the end.
+  ///
+  /// Not a wholesale replacement, because of exactly one shape: [_send]
+  /// appends the server's own stored message the moment the post answers, and
+  /// a poll whose request LEFT before that post landed answers without it. A
+  /// replacement would make the traveller's own message vanish and reappear
+  /// ten seconds later, which reads as a message that failed to send.
+  ///
+  /// Matched on [SupportMessageItem.key], the field whose own doc names it as
+  /// what a re-fetch dedupes against. A key that arrives twice keeps the
+  /// server's copy and drops ours: the server is the record, and the one way
+  /// the two differ in practice is that it has since edited or redacted the
+  /// message, which is a change that has to reach the screen. Ours is never
+  /// the newer of the two -- every message here came from the server to begin
+  /// with.
+  ///
+  /// The order is the server's list, untouched, and the leftovers after it.
+  /// [_body] reads the list back to front into a reversed sliver, so the end
+  /// of it is the bottom of the screen -- and a leftover can only be a
+  /// message posted since the poll's request left, which is the newest thing
+  /// in the conversation. Sorting by `createdAt` instead is the thing the
+  /// suite's clock-skew test refuses: two writers have two clocks, and the
+  /// order on screen is the one the server holds them in.
+  ///
+  /// A message with no key at all cannot be deduped -- that is what having no
+  /// key means -- so an empty key matching another empty key drops ours. It
+  /// is the right way round of the two: the message is in the server's list
+  /// on the next poll either way, and a duplicate bubble is a thread that
+  /// looks wrong for good.
+  SupportThread _merged(SupportThread fresh) {
+    final held = _thread;
+    if (held == null) return fresh;
+    final sent = {for (final m in fresh.messages) m.key};
+    return (
+      // The conversation itself comes from the answer whole: the case card's
+      // status, the action and the appeal's own standing are what support is
+      // changing while this page is open, and they are the server's to state.
+      conversation: fresh.conversation,
+      messages: [
+        ...fresh.messages,
+        for (final m in held.messages)
+          if (!sent.contains(m.key)) m,
+      ],
+    );
   }
 
   @override
@@ -1204,6 +1340,16 @@ const double _casePhotoSize = 64;
 /// of a bubble on a phone: 3 x 84 and two 8 px gaps is 268, inside the 276 a
 /// 390 px screen leaves between the bubble's padding.
 const double _filePreviewSize = 84;
+
+/// How often the conversation is re-read while it is on screen and the app
+/// is in front. Ten seconds against Home's thirty and Explore's five
+/// minutes: a support thread is a conversation somebody is answering now, so
+/// a reply that took half a minute to appear would have the traveller
+/// reaching for Back to see whether anything had come. Six requests a minute
+/// is affordable because this is a pushed route nobody sits on for long, and
+/// because the poll stops dead the moment the page is popped or the app goes
+/// behind something else.
+const Duration _pollPeriod = Duration(seconds: 10);
 
 /// Where [SoftPageHeader] starts its title: past the back control and the gap
 /// it leaves after it. Read off the control rather than written down, so the
