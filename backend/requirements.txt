@@ -24,7 +24,7 @@ numpy==2.5.5
 onnxruntime==1.32.0
 # Production: managed Postgres driver + Cloudflare R2 (S3) client + .env loader.
 psycopg2-binary==2.9.13
-boto3==1.44.12
+boto3==1.44.21
 python-dotenv==1.2.4
 # Key wrapping for Connect chat keys (key_service). Pinned explicitly rather
 # than relied on transitively: it arrives today via another package, and a
@@ -49,7 +49,7 @@ cryptography==50.0.2
 annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
-botocore==1.44.12
+botocore==1.44.21
 certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.3
