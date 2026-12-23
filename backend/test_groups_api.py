@@ -1347,3 +1347,487 @@ def test_list_is_the_same_on_postgres(PG, monkeypatch):
         test_list_hides_somebody_the_caller_blocked_from_the_caller_alone(db)
         test_list_says_when_somebody_the_caller_blocked_is_in_the_group(db)
         test_list_puts_the_latest_activity_first(db)
+
+
+# ── Inviting people, and taking an invitation back ───────────────────────────
+
+NO_INVITATION = (404, {"detail": "Invitation not found"})
+
+
+def _send_invites(person, group, invite):
+    """The answer to this person inviting `invite` (people or handles)."""
+    return client.post(
+        f"/api/connect/groups/{getattr(group, 'ref', group)}/invites",
+        # Written out for the reason _create gives.
+        content=json.dumps({"ids": [getattr(p, "handle", p) for p in invite]}),
+        headers={**_headers(person), "content-type": "application/json"})
+
+
+def _cancel(person, group, invited):
+    return client.delete(
+        f"/api/connect/groups/{getattr(group, 'ref', group)}/invites/"
+        f"{getattr(invited, 'handle', invited)}", headers=_headers(person))
+
+
+def _told(answer):
+    return answer.status_code, answer.json()
+
+
+def _standing(db, group, person):
+    """Every column of this person's row in the group."""
+    row = _members(db, group.id)[person.id]
+    return {c.name: getattr(row, c.name) for c in row.__table__.columns}
+
+
+def _everything(db):
+    """Every membership and counted action, to show that nothing changed."""
+    db.rollback()
+    return [db.execute(table.__table__.select().order_by(table.id)).all()
+            for table in (main.ConnectGroupMember, main.ConnectGroupAction)]
+
+
+def _invites_counted(db, person):
+    db.rollback()
+    return db.query(main.ConnectGroupAction).filter_by(
+        user_id=person.id, kind="invite").count()
+
+
+def _days_ago(days, seconds=0):
+    at = datetime.now() - timedelta(days=days, seconds=seconds)
+    return at.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _fill(db, group, places, status="active"):
+    """Put this many new people in the group."""
+    for _ in range(places):
+        _join(db, group, _person(db, "Filler"), status=status)
+
+
+def _restrict(db, person):
+    db.add(main.ModerationAction(subject_email=person.email,
+                                 kind="connect_restricted",
+                                 created_at=main._iso_now()))
+    db.commit()
+
+
+def test_invite_adds_friends_who_then_see_the_invitation(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _group(db, asha)
+    answer = _send_invites(asha, group, [cy, ben, cy])
+    assert _told(answer) == (200, {"invited": [cy.handle, ben.handle],
+                                   "people": 1, "open_invitations": 2})
+    for friend in (ben, cy):
+        row = _standing(db, group, friend)
+        assert row.pop("invited_at") and row.pop("id")
+        assert row == {
+            "group_id": group.id, "user_id": friend.id, "role": "member",
+            "status": "invited", "invited_by_id": asha.id, "declines": 0,
+            "muted": False, **dict.fromkeys((
+                "notified_at", "responded_at", "joined_at", "first_message_id",
+                "first_key_version", "last_read_id", "left_at",
+                "muted_until"))}
+        assert _list(friend)["invitations"][0]["ref"] == group.ref
+    assert _invites_counted(db, asha) == 2
+    # An invitation puts no line in the chat.
+    assert db.query(main.ConnectGroupMessage).filter_by(
+        group_id=group.id).count() == 0
+
+
+def test_invite_is_for_admins_and_nobody_outside_learns_of_the_group(db):
+    asha = _person(db)
+    member, invited, outsider, left = (_friend(db, asha) for _ in range(4))
+    group = _group(db, asha, member)
+    _join(db, group, invited, status="invited")
+    _join(db, group, left, status="left", role="admin")
+    friend = _person(db)
+    for person in (member, invited, outsider, left):
+        _match(db, person, friend)
+    before = _everything(db)
+    for act in (lambda who, where: _send_invites(who, where, [friend]),
+                lambda who, where: _cancel(who, where, invited)):
+        assert act(member, group).status_code == 403
+        for person in (invited, outsider, left):
+            assert _told(act(person, group)) == _told(
+                act(person, "made-up")) == (404, {"detail": "Group not found"})
+    assert client.post(f"/api/connect/groups/{group.ref}/invites",
+                       json={"ids": [friend.handle]}).status_code == 401
+    assert client.delete(f"/api/connect/groups/{group.ref}/invites/"
+                         f"{invited.handle}").status_code == 401
+    assert _everything(db) == before
+
+
+def test_invite_needs_someone_and_no_more_than_a_group_holds(db):
+    asha = _person(db)
+    group = _group(db, asha)
+    many = [uuid.uuid4().hex for _ in range(50)]
+    before = _everything(db)
+    for bad in ([], many):
+        refused = _send_invites(asha, group, bad)
+        assert refused.status_code == 400 and "49" in refused.json()["detail"]
+    # Forty-nine are looked at, and a repeat is not one more.
+    refused = _send_invites(asha, group, many[1:] * 2)
+    assert _told(refused) == (400, {"detail": main._GROUP_INVITE_COPY})
+    assert _everything(db) == before
+
+
+def test_invite_refuses_everyone_it_may_not_invite_in_the_same_words(db):
+    """In the words of making a group, and one bad handle stops the good ones."""
+    asha = _person(db)
+    good, blocked, blocker, deleted = (_friend(db, asha) for _ in range(4))
+    _block(db, asha, blocked)
+    _block(db, blocker, asha)
+    db.query(main.User).filter_by(id=deleted.id).update({"status": "Deleted"})
+    db.commit()
+    stranger = _person(db)
+    group = _group(db, asha)
+    before = _everything(db)
+    for who in (stranger, uuid.uuid4().hex, blocked, blocker, deleted,
+                "", "\ud800", "a\u0000b", stranger.email, asha):
+        assert _told(_send_invites(asha, group, [good, who])) == (
+            400, {"detail": main._GROUP_INVITE_COPY}), who
+    assert _everything(db) == before
+
+
+def test_invite_skips_whoever_is_in_or_invited_already(db):
+    """The admin's screen may be out of date, or this may be a retry."""
+    asha = _person(db)
+    ben, cy, dee = (_friend(db, asha) for _ in range(3))
+    group = _group(db, asha, ben)
+    assert _send_invites(asha, group, [cy]).json()["invited"] == [cy.handle]
+    before = _everything(db)
+    # Even with nothing left for today: nothing is being sent.
+    _spent(db, asha, "invite", 48)
+    assert _told(_send_invites(asha, group, [cy, ben])) == (
+        200, {"invited": [], "people": 2, "open_invitations": 1})
+    assert _everything(db)[0] == before[0]
+    assert _invites_counted(db, asha) == 49
+    # One left, and only the new one uses it.
+    assert _told(_send_invites(asha, group, [ben, cy, dee])) == (
+        200, {"invited": [dee.handle], "people": 2, "open_invitations": 2})
+    assert _invites_counted(db, asha) == 50
+
+
+def test_invite_reaches_somebody_with_two_cards_once(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    spare = uuid.uuid4().hex
+    db.add(main.ConnectProfile(
+        user_email=ben.email.replace("@groups", "@Groups"),
+        display_name="Left behind", public_id=spare))
+    db.commit()
+    group = _group(db, asha)
+    assert _told(_send_invites(asha, group, [ben.handle, spare])) == (
+        200, {"invited": [ben.handle], "people": 1, "open_invitations": 1})
+    assert _invites_counted(db, asha) == 1
+    # Either card leads to the invitation.
+    assert _cancel(asha, group, spare).status_code == 200
+
+
+def test_invite_after_a_decline_waits_and_never_says_why(db):
+    """Too soon and never again are told apart by nothing in the answer, and
+    neither says that the person declined."""
+    asha = _person(db)
+    good, soon, final, gone = (_friend(db, asha) for _ in range(4))
+    group = _group(db, asha)
+    _join(db, group, soon, status="declined")
+    _set_member(db, group, soon, declines=1, responded_at=_days_ago(7, -60))
+    _join(db, group, final, status="declined")
+    _set_member(db, group, final, declines=2, responded_at=_days_ago(400))
+    # Twice is final whatever came after, a cancelled invitation included.
+    _join(db, group, gone, status="cancelled")
+    _set_member(db, group, gone, declines=2, responded_at=_days_ago(400))
+    before = _everything(db)
+    answers = [_send_invites(asha, group, [good, who])
+               for who in (soon, final, gone)]
+    assert {a.status_code for a in answers} == {409}
+    assert len({a.content for a in answers}) == 1
+    assert "declin" not in answers[0].text.lower()
+    assert _everything(db) == before
+
+    _set_member(db, group, soon, responded_at=_days_ago(7, 1))
+    assert _send_invites(asha, group, [good, soon]).json()["invited"] == [
+        good.handle, soon.handle]
+    row = _standing(db, group, soon)
+    assert (row["status"], row["declines"]) == ("invited", 1)
+
+
+def test_invite_fills_the_last_place_and_refuses_the_next(db):
+    asha = _person(db)
+    ben, cy, dee = (_friend(db, asha) for _ in range(3))
+    group = _group(db, asha)
+    _fill(db, group, 30)
+    _fill(db, group, 17, status="invited")
+    _fill(db, group, 3, status="left")               # who hold no place
+    before = _everything(db)
+    refused = _send_invites(asha, group, [ben, cy, dee])
+    assert refused.status_code == 409 and "50" in refused.json()["detail"]
+    assert _everything(db) == before
+    assert _told(_send_invites(asha, group, [ben, cy])) == (
+        200, {"invited": [ben.handle, cy.handle], "people": 31,
+              "open_invitations": 19})
+    before = _everything(db)
+    assert _send_invites(asha, group, [dee]).status_code == 409
+    assert _everything(db) == before
+    # A full group still answers a retry.
+    assert _told(_send_invites(asha, group, [ben]))[1]["invited"] == []
+
+
+def test_invite_keeps_the_place_of_somebody_who_may_still_come_back(db):
+    """A deleted account can be restored for 30 days, and its membership or
+    invitation with it, which must not make 51."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _group(db, asha)
+    _fill(db, group, 47)
+    for status in ("active", "invited"):
+        _join(db, group, _person(db, status="Deleted"), status=status)
+    refused = _send_invites(asha, group, [ben])
+    assert refused.status_code == 409
+
+
+def test_invite_stops_at_fifty_a_day(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha)
+    group = _group(db, asha)
+    _spent(db, asha, "invite", 49)
+    _spent(db, asha, "invite", 5, hours_ago=25)
+    before = _everything(db)
+    refused = _send_invites(asha, group, [ben, cy])
+    assert _told(refused) == (
+        429, {"detail": main._GROUP_ALLOWANCES["invite"][1]})
+    assert _everything(db) == before
+    assert _send_invites(asha, group, [ben]).status_code == 200
+    assert _send_invites(asha, group, [cy]).status_code == 429
+
+
+def test_invite_cancelled_and_sent_again_counts_twice(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _group(db, asha)
+    _join(db, group, ben, status="declined")
+    answered, notified = _days_ago(9), _days_ago(9, 60)
+    _set_member(db, group, ben, declines=1, responded_at=answered,
+                notified_at=notified)
+    kept = {"declines": 1, "responded_at": answered, "notified_at": notified}
+    for status, act in (("invited", lambda: _send_invites(asha, group, [ben])),
+                        ("cancelled", lambda: _cancel(asha, group, ben))) * 2:
+        answer = act()
+        assert answer.status_code == 200, answer.text
+        row = _standing(db, group, ben)
+        assert row["status"] == status
+        assert {k: row[k] for k in kept} == kept
+        assert len(_list(ben)["invitations"]) == (status == "invited")
+    assert _told(answer) == (200, {"ok": True, "open_invitations": 0})
+    assert _invites_counted(db, asha) == 2
+
+
+def test_invite_gives_somebody_coming_back_a_fresh_start(db):
+    """Where they read from before, or what they were, must not outlast their
+    leaving: they would see what was said while they were away."""
+    asha = _person(db)
+    group = _group(db, asha)
+    for status in ("left", "removed"):
+        ben, cy = _friend(db, asha), _friend(db, asha)
+        _join(db, group, ben, status=status, role="admin")
+        before = dict(
+            invited_by_id=cy.id, invited_at=_days_ago(30), joined_at=_days_ago(30),
+            first_message_id=3, first_key_version=1, last_read_id=9,
+            left_at=_days_ago(1), muted=True, muted_until=_days_ago(-1),
+            declines=1, responded_at=_days_ago(30), notified_at=_days_ago(30))
+        _set_member(db, group, ben, **before)
+        was = _standing(db, group, ben)
+        # Together with somebody new.
+        assert _send_invites(asha, group, [cy, ben]).json()["invited"] == [
+            cy.handle, ben.handle]
+        row = _standing(db, group, ben)
+        assert row.pop("invited_at") > was.pop("invited_at")
+        assert row == {**was, "status": "invited", "role": "member",
+                       "invited_by_id": asha.id, "muted": False,
+                       **dict.fromkeys((
+                           "joined_at", "first_message_id", "last_read_id",
+                           "first_key_version", "left_at", "muted_until"))}
+
+
+def test_invite_that_is_not_open_cannot_be_cancelled(db):
+    """All one answer, so it does not say who answered how."""
+    asha = _person(db)
+    group = _group(db, asha)
+    others = []
+    for status in ("active", "declined", "cancelled", "left", "removed"):
+        others.append(_friend(db, asha))
+        _join(db, group, others[-1], status=status)
+    # Invited, but to another group.
+    elsewhere = _friend(db, asha)
+    _join(db, _group(db, asha), elsewhere, status="invited")
+    before = _everything(db)
+    for who in (*others, elsewhere, asha, _person(db), uuid.uuid4().hex,
+                "a%00b", "%20", "%ED%A0%80"):
+        assert _told(_cancel(asha, group, who)) == NO_INVITATION, who
+    assert _everything(db) == before
+
+
+def test_invite_can_be_cancelled_whatever_became_of_the_person(db):
+    """No longer friends, blocked, deleted, or with a card from long ago."""
+    asha = _person(db)
+    unmatched, blocked, blocker = (_friend(db, asha) for _ in range(3))
+    deleted, old = _friend(db, asha), _with_old_card(db)
+    group = _group(db, asha)
+    everyone = [unmatched, blocked, blocker, deleted, old]
+    for person in everyone:
+        _join(db, group, person, status="invited")
+    db.query(main.ConnectMatch).filter(main.ConnectMatch.user_a.in_(
+        [asha.email, unmatched.email]), main.ConnectMatch.user_b.in_(
+        [asha.email, unmatched.email])).delete(synchronize_session=False)
+    _block(db, asha, blocked)
+    _block(db, blocker, asha)
+    db.query(main.User).filter_by(id=deleted.id).update({"status": "Deleted"})
+    db.commit()
+    # Four to begin with: a deleted account is not shown as waiting.
+    for person, still_open in zip(everyone, (3, 2, 1, 1, 0)):
+        assert _told(_cancel(asha, group, person)) == (
+            200, {"ok": True, "open_invitations": still_open})
+        assert _standing(db, group, person)["status"] == "cancelled"
+
+
+def test_invite_is_never_cancelled_on_a_guess_between_two_accounts(
+        legacy_case_twins, db):
+    asha, old = _person(db), _with_old_card(db)
+    group = _group(db, asha)
+    _join(db, group, old, status="invited")
+    db.add(main.User(user_name=uuid.uuid4().hex, email=old.email,
+                     password="x", role="User", status="Active"))
+    db.commit()
+    assert _told(_cancel(asha, group, old)) == NO_INVITATION
+
+
+def test_invite_is_closed_to_a_restricted_admin_but_cancelling_is_not(db):
+    """Taking one back reaches nobody."""
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha)
+    group = _group(db, asha)
+    _join(db, group, ben, status="invited")
+    _restrict(db, asha)
+    before = _everything(db)
+    assert _told(_send_invites(asha, group, [cy])) == (
+        403, {"detail": main._RESTRICTED_COPY})
+    assert _everything(db) == before
+    assert _cancel(asha, group, ben).status_code == 200
+
+
+def test_invite_costs_the_same_for_one_and_for_thirty(db):
+    asha = _person(db)
+    friends = [_friend(db, asha) for _ in range(30)]
+    back = [_friend(db, asha) for _ in range(15)]
+    first, second = _group(db, asha), _group(db, asha)
+    for group in (first, second):
+        for person in back:
+            _join(db, group, person, status="left")
+
+    def queries(group, invite):
+        main._TOKEN_VERSIONS.clear()     # or the second finds the session known
+        return _queries(db, lambda: answers.append(
+            _send_invites(asha, group, invite)))
+
+    answers = []
+    assert queries(first, friends[:1]) == queries(second, friends)
+    # Tomorrow, or the day's fifty would run out.
+    db.query(main.ConnectGroupAction).filter_by(user_id=asha.id).delete()
+    db.commit()
+    assert queries(first, [friends[1], back[0]]) == queries(
+        first, friends[2:17] + back[1:])
+    assert [a.status_code for a in answers] == [200] * 4
+
+
+@pg_only
+def test_invite_by_two_admins_into_the_last_place_lets_one_in(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha, dee = _person(db), _person(db, "Dee")
+        ben, cy = _friend(db, asha), _friend(db, dee)
+        group = _group(db, asha)
+        _join(db, group, dee, role="admin")
+        _fill(db, group, 47)
+        answers = _together(monkeypatch,
+                            lambda: _send_invites(asha, group, [ben]),
+                            lambda: _send_invites(dee, group, [cy]))
+        assert sorted(a.status_code for a in answers) == [200, 409]
+        assert len(_members(db, group.id)) == 50
+        assert _invites_counted(db, asha) + _invites_counted(db, dee) == 1
+
+
+@pg_only
+def test_invite_by_two_admins_of_one_person_makes_one_invitation(
+        PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha, dee = _person(db), _person(db, "Dee")
+        ben = _friend(db, asha)
+        _match(db, dee, ben)
+        group = _group(db, asha)
+        _join(db, group, dee, role="admin")
+        answers = _together(monkeypatch,
+                            lambda: _send_invites(asha, group, [ben]),
+                            lambda: _send_invites(dee, group, [ben]))
+        assert [a.status_code for a in answers] == [200, 200], answers
+        assert sorted(a.json()["invited"] for a in answers) == [
+            [], [ben.handle]]
+        assert len(_members(db, group.id)) == 3
+        assert _invites_counted(db, asha) + _invites_counted(db, dee) == 1
+
+
+@pg_only
+def test_invite_of_each_other_into_two_groups_at_once_both_succeed(
+        PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        hers, his = _group(db, asha), _group(db, ben)
+        answers = _together(monkeypatch,
+                            lambda: _send_invites(asha, hers, [ben]),
+                            lambda: _send_invites(ben, his, [asha]))
+        assert [a.status_code for a in answers] == [200, 200], answers
+
+
+@pg_only
+def test_invite_of_somebody_erased_meanwhile_is_not_an_error(PG, monkeypatch):
+    """Erasing an account takes no lock on the groups it was asked into."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    allowed = main._refuse_over_group_allowance
+    with PG() as db:
+        asha = _person(db)
+        for been_before in (False, True):
+            ben, cy = _friend(db, asha), _friend(db, asha)
+            group = _group(db, asha)
+            if been_before:
+                _join(db, group, ben, status="left")
+            before = _everything(db)
+
+            def erased_meanwhile(*args):
+                with PG() as other:
+                    other.query(main.ConnectProfile).filter_by(
+                        user_id=ben.id).delete()
+                    other.query(main.User).filter_by(id=ben.id).delete()
+                    other.commit()
+                return allowed(*args)
+
+            monkeypatch.setattr(main, "_refuse_over_group_allowance",
+                                erased_meanwhile)
+            refused = _send_invites(asha, group, [cy, ben])
+            monkeypatch.setattr(main, "_refuse_over_group_allowance", allowed)
+            assert _told(refused) == (409, {"detail": "Please try again."})
+            after = _everything(db)
+            assert after[0] == [r for r in before[0] if r.user_id != ben.id]
+            assert after[1] == before[1]
+
+
+@pg_only
+def test_invite_answers_the_same_on_postgres(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        test_invite_refuses_everyone_it_may_not_invite_in_the_same_words(db)
+        test_invite_gives_somebody_coming_back_a_fresh_start(db)
+        test_invite_that_is_not_open_cannot_be_cancelled(db)
+        test_invite_can_be_cancelled_whatever_became_of_the_person(db)
+        test_invite_costs_the_same_for_one_and_for_thirty(db)

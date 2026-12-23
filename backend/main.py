@@ -20585,6 +20585,155 @@ def connect_groups(request: Request, db: Session = Depends(get_db)):
         } for r in invitations],
     }
 
+# ── Groups: inviting people ──────────────────────────────────────────────────
+
+class GroupInviteSchema(BaseModel):
+    ids: List[str]                       # profile handles
+
+# One sentence for somebody asked too recently and for somebody who has said no
+# for good. It must not say that they declined, nor which of the two it is.
+_GROUP_NOT_NOW_COPY = "Someone you chose can't be invited right now."
+
+def _open_invitations(db: Session, group_id: int) -> int:
+    """How many people are invited to the group and have yet to answer. Counted
+    as _group_sizes counts members: only accounts that are Active."""
+    return (db.query(func.count(ConnectGroupMember.id))
+              .join(User, User.id == ConnectGroupMember.user_id)
+              .filter(ConnectGroupMember.group_id == group_id,
+                      ConnectGroupMember.status == social_groups.INVITED,
+                      User.status == "Active").scalar() or 0)
+
+def _account_behind(db: Session, public_id: str) -> Optional[int]:
+    """The account id behind a profile handle, or None. Whatever became of the
+    person: for a group's admin acting on somebody already in it or invited,
+    who may since have been blocked, unmatched or had their account deleted.
+    Use _invitable to decide who may be asked in."""
+    # Cleaned as _group_for cleans a ref.
+    handle = sanitize_text(public_id or "").strip()
+    card = (db.query(ConnectProfile.user_id,
+                     func.lower(ConnectProfile.user_email))
+              .filter(ConnectProfile.public_id == handle).first()
+            if handle else None)
+    if card is None or card[0] is not None:
+        return card and card[0]
+    # An older card, tied by address alone: nobody's if two accounts share it,
+    # as in _invitable. lower(trim()) is USERS_EMAIL_INDEX's own expression.
+    holders = db.query(User.id).filter(
+        func.lower(func.trim(User.email)) == card[1]).limit(2).all()
+    return holders[0][0] if len(holders) == 1 else None
+
+@app.post("/api/connect/groups/{ref}/invites")
+@_one_at_a_time
+def connect_group_invite(ref: str, data: GroupInviteSchema, request: Request,
+                         db: Session = Depends(get_db)):
+    """Invite some of an admin's connected friends. All of it or nothing: one
+    person who cannot be invited refuses the request. Whoever is in the group
+    or invited already is passed over, since the admin's screen may be out of
+    date or this may be a retry; `invited` names only those invited now."""
+    caller, uid = _group_caller(request, db)
+    _refuse_if_restricted(db, caller)
+    handles = list(dict.fromkeys(data.ids))
+    most = social_groups.MAX_PEOPLE - 1
+    if not 1 <= len(handles) <= most:
+        raise HTTPException(status_code=400,
+                            detail=f"Choose between 1 and {most} people.")
+    # Every group route that takes both locks takes them in this order, the
+    # account and then the group: two that went opposite ways could each hold
+    # what the other is waiting for. Nothing commits until all is written.
+    _lock_account(db, uid)
+    group, _ = _group_for(db, uid, ref, need="admin", lock=True)
+
+    found = _invitable(db, caller, uid, handles)
+    if len(found) < len(handles):
+        raise HTTPException(status_code=400, detail=_GROUP_INVITE_COPY)
+    chosen = {}                          # account id -> the handle it was sent as
+    for handle in handles:
+        chosen.setdefault(found[handle], handle)
+    now = _now_str()
+    member = ConnectGroupMember
+    before = {row.user_id: row for row in db.query(
+        member.user_id, member.status, member.declines, member.responded_at)
+        .filter(member.group_id == group.id, member.user_id.in_(chosen))}
+    invitees = []
+    for person in chosen:
+        row = before.get(person)
+        why_not = (social_groups.may_invite(row.status, row.declines,
+                                            row.responded_at, now)
+                   if row else None)
+        if why_not is None:
+            invitees.append(person)
+        elif why_not not in ("already_in", "already_invited"):
+            raise HTTPException(status_code=409, detail=_GROUP_NOT_NOW_COPY)
+
+    # Every account, not only the Active ones: a deleted account can be
+    # restored for 30 days and its membership with it, so it keeps its place,
+    # or coming back would make the group too big.
+    places = db.query(func.count(member.id)).filter(
+        member.group_id == group.id,
+        member.status.in_([social_groups.ACTIVE, social_groups.INVITED])
+        ).scalar() or 0
+    if invitees and places + len(invitees) > social_groups.MAX_PEOPLE:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"A group can have up to {social_groups.MAX_PEOPLE} "
+                    "people, counting open invitations."))
+    _refuse_over_group_allowance(db, uid, "invite", len(invitees))
+
+    invitation = dict(role=social_groups.MEMBER, status=social_groups.INVITED,
+                      invited_by_id=uid, invited_at=now)
+    returning = [person for person in invitees if person in before]
+    try:
+        # Somebody coming back has a row already. What it says about their last
+        # time in the group goes, above all where they could read from; how
+        # often they declined and when they were last sent a notice stay.
+        came_back = db.query(member).filter(
+            member.group_id == group.id, member.user_id.in_(returning)).update({
+                **invitation, "joined_at": None, "first_message_id": None,
+                "first_key_version": None, "last_read_id": None,
+                "left_at": None, "muted": False, "muted_until": None},
+                synchronize_session=False)
+        # In bulk, for the reason connect_group_create gives.
+        db.bulk_insert_mappings(member, [
+            dict(group_id=group.id, user_id=person, **invitation)
+            for person in invitees if person not in before])
+        _count_group_actions(db, uid, "invite", len(invitees))
+        # Before the commit, after which the group would be read again.
+        answer = {"invited": [chosen[person] for person in invitees],
+                  "people": _group_sizes(db, [group.id]).get(group.id, 1),
+                  "open_invitations": _open_invitations(db, group.id)}
+        erased = came_back < len(returning)
+        if not erased:
+            db.commit()
+    except IntegrityError:
+        erased = True
+    if erased:
+        # An invited account was erased in between, which waits for no lock
+        # taken here. The next try finds it gone.
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Please try again.")
+    return answer
+
+@app.delete("/api/connect/groups/{ref}/invites/{public_id}")
+@_one_at_a_time
+def connect_group_invite_cancel(ref: str, public_id: str, request: Request,
+                                db: Session = Depends(get_db)):
+    """Take back an invitation nobody has answered. Open to an admin who is
+    restricted: it reaches no one. Anything else that could be asked for here
+    is one 404, so it does not say who answered, or how."""
+    _, uid = _group_caller(request, db)
+    group, _ = _group_for(db, uid, ref, need="admin", lock=True)
+    # Only an open invitation can become a cancelled one (social/groups.py).
+    cancelled = db.query(ConnectGroupMember).filter(
+        ConnectGroupMember.group_id == group.id,
+        ConnectGroupMember.user_id == _account_behind(db, public_id),
+        ConnectGroupMember.status == social_groups.INVITED).update(
+            {"status": social_groups.CANCELLED}, synchronize_session=False)
+    if not cancelled:
+        raise HTTPException(status_code=404, detail="Invitation not found")
+    answer = {"ok": True, "open_invitations": _open_invitations(db, group.id)}
+    db.commit()
+    return answer
+
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
     reporter_email: str
