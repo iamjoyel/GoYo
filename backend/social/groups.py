@@ -167,9 +167,16 @@ _BLANK = frozenset("\u3164\u115f\u1160\uffa0\u2800")
 
 def _joins(text: str, i: int) -> bool:
     """Whether the joiner at i has a character to join on each side: not the
-    end of the text, not a space, not another joiner."""
-    return 0 < i < len(text) - 1 and not any(
-        ch.isspace() or ch in _JOINERS for ch in (text[i - 1], text[i + 1]))
+    end of the text, not a space, not another joiner.
+
+    After a virama (combining class 9) the right side may be the end of the
+    word: older Malayalam spells its final consonants that way."""
+    before, after = text[i - 1:i], text[i + 1:i + 2]
+    if not before or before.isspace() or before in _JOINERS:
+        return False
+    if not after or after.isspace():
+        return unicodedata.combining(before) == 9
+    return after not in _JOINERS
 
 
 def _visible(ch: str) -> bool:

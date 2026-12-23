@@ -246,6 +246,8 @@ def test_no_usable_name_is_none(raw):
     "\U0001f468\u200d\U0001f469\u200d\U0001f467 trip",  # one family emoji
     "\u2764\ufe0f\u200d\U0001f525",  # heart on fire: a selector, then a joiner
     "\u0d28\u0d28\u0d4d\u200d\u0d2e",  # Malayalam, a joiner after the virama
+    "\u0d05\u0d35\u0d28\u0d4d\u200d",  # the older spelling, which ends a word with one
+    "\u0d05\u0d35\u0d28\u0d4d\u200d trip",
     "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",  # Persian, "I want"
 ])
 def test_a_joiner_inside_a_word_or_emoji_is_kept(name):
