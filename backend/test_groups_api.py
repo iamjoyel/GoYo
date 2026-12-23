@@ -4126,3 +4126,601 @@ def test_key_answers_are_the_same_on_postgres(PG, monkeypatch):
         test_key_with_no_joining_version_on_record_is_the_current_one_alone(db)
         test_key_is_for_members_and_nobody_else_learns_of_the_group(db)
         test_key_for_the_servers_own_use_is_the_same_one_or_none(db)
+
+
+# ── Messages: sending ────────────────────────────────────────────────────────
+KEY_CHANGED = (409, {"detail": {"code": "key_changed"}})
+TOO_MANY = (429, {"detail": "Too many requests — try again in a few minutes"})
+
+
+def _refused(detail):
+    return 400, {"detail": detail}
+
+
+NOT_HERE = _refused("Replying to a message that is not here")
+UNREADABLE = _refused("This message can't be read. Please send it again.")
+TOO_LONG = _refused("Message too long (2000 chars max)")
+RUDE = _refused("Message contains inappropriate language")
+EMPTY = _refused("Message is empty")
+
+
+def _send(person, group, sealed, version=1, **body):
+    """The answer to this person sending text already sealed."""
+    return _in_group(person, "POST", group, "messages", **{**dict(
+        text=sealed, encrypted=True, key_version=version,
+        client_id=uuid.uuid4().hex), **body})
+
+
+def _talk(person, group, words="the ferry at nine?", **body):
+    """...and sending words as the app does, with the newest key it is given."""
+    version, keys = _keys(person, group)
+    return _send(person, group, _seal(keys[str(version)], words), version,
+                 **body)
+
+
+def _sent(answer):
+    """The message a phone was told it sent."""
+    assert answer.status_code == 200, answer.text
+    assert "@" not in answer.text and BORN not in answer.text
+    return answer.json()
+
+
+def _said(db, group):
+    """The rows of what people sent, oldest first."""
+    db.rollback()
+    return (db.query(main.ConnectGroupMessage)
+              .filter_by(group_id=group.id, kind="text")
+              .order_by(main.ConnectGroupMessage.id).populate_existing().all())
+
+
+def _just_before_the_lock(monkeypatch, happens):
+    """Do this once, when the next message has been judged and not yet saved."""
+    people = main._people
+
+    def first(*args):
+        monkeypatch.setattr(main, "_people", people)
+        happens()
+        return people(*args)
+
+    monkeypatch.setattr(main, "_people", first)
+
+
+def test_send_reaches_the_group_sealed(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    key, ours = _keys(asha, group)[1]["1"], uuid.uuid4().hex
+    sealed = _seal(key, "the ferry at nine?")
+    told = _sent(_send(asha, group, sealed, client_id=ours))
+    (row,) = _said(db, group)
+    assert told == {
+        "id": row.id, "kind": "text", "mine": True,
+        "sender": {"public_id": asha.handle, "name": "Asha",
+                   "photo_url": asha.photo},
+        "subject": None, "text": sealed, "encrypted": True, "key_version": 1,
+        "client_id": ours, "reply_to_id": None, "created_at": row.created_at,
+        "edited_at": None, "deleted": False, "hidden": False, "likes": 0,
+        "liked": False}
+    assert (row.sender_id, row.subject_id, row.text, row.encrypted,
+            row.key_version, row.client_id) == (
+        asha.id, None, sealed, True, 1, ours)
+    seen = _listed(ben)
+    assert (seen["unread"], seen["last_message"]["id"]) == (1, row.id)
+    assert _opened(_keys(ben, group)[1]["1"],
+                   seen["last_message"]["text"]) == "the ferry at nine?"
+    assert _listed(asha)["unread"] == 0
+
+
+def test_send_is_for_members_and_nobody_else_learns_of_the_group(db):
+    asha = _person(db)
+    invited, outsider, declined, left, removed = (_person(db) for _ in range(5))
+    group, closed = _made_by(db, asha), _made_by(db, asha)
+    key = _keys(asha, group)[1]["1"]
+    old = _keys(asha, closed)[1]["1"]
+    for person, status in ((invited, "invited"), (declined, "declined"),
+                           (left, "left"), (removed, "removed")):
+        _join(db, group, person, status=status, role="admin")
+    assert _close(asha, closed).status_code == 200
+    before = _rows(db), _everything(db)
+    for person, where, sealed in (
+            *((p, group, _seal(key, "hello"))
+              for p in (invited, outsider, declined, left, removed)),
+            (asha, closed, _seal(old, "hello")),
+            # Nor by what is wrong with the message.
+            (outsider, group, "junk")):
+        refused = _send(person, where, sealed)
+        made_up = _send(person, "made-up", sealed)
+        assert _told(refused) == NO_GROUP
+        assert refused.content == made_up.content
+    assert client.post(f"/api/connect/groups/{group.ref}/messages",
+                       json={}).status_code == 401
+    assert (_rows(db), _everything(db)) == before
+
+
+def test_send_is_closed_to_somebody_restricted(db):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    _keys(asha, group)
+    _restrict(db, asha)
+    assert _told(_talk(asha, group)) == (403, {"detail": main._RESTRICTED_COPY})
+    assert _said(db, group) == []
+
+
+def test_send_takes_only_sealed_messages(db):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    sealed = _seal(_keys(asha, group)[1]["1"], "hello")
+    for text_, sealed_or_not in (("hello", False), (sealed, False)):
+        answer = _send(asha, group, text_, encrypted=sealed_or_not)
+        assert _told(answer) == _refused("Message must be encrypted")
+    for blank in ("", " \n "):
+        assert _told(_send(asha, group, blank)) == EMPTY
+    assert _said(db, group) == []
+
+
+def test_send_again_with_the_same_id_answers_with_the_same_message(db):
+    """The first answer never reached the phone. Asking again writes nothing
+    and is answered even when the minute's messages are used up."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group, other = _made_by(db, asha, ben), _made_by(db, asha, ben)
+    key, again = _keys(asha, group)[1]["1"], {"client_id": uuid.uuid4().hex}
+    first = _talk(asha, group, **again)
+    for _ in range(29):
+        _sent(_send(asha, group, _seal(key, "hello")))
+    assert _told(_send(asha, group, _seal(key, "hello"))) == TOO_MANY
+    before = _everything(db)
+    # A phone may well seal it afresh, or with a key that is new by now.
+    for retry in (_send(asha, group, _seal(key, "hello"), **again),
+                  _send(asha, group, "junk", version=9, **again)):
+        assert (retry.status_code, retry.content) == (200, first.content)
+    assert _everything(db) == before
+    # The id is that person's own, and only in that group.
+    assert _sent(_talk(ben, group, **again))["id"] != first.json()["id"]
+    main._RATE_STORES["group_message"].clear()
+    assert _sent(_talk(asha, other, **again))["id"] != first.json()["id"]
+
+
+def test_send_again_tells_how_the_message_is_now(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group, again = _made_by(db, asha, ben), {"client_id": uuid.uuid4().hex}
+    first = _sent(_talk(asha, group, **again))
+    db.add(main.ConnectGroupMessageLike(message_id=first["id"], user_id=ben.id))
+    row = db.query(main.ConnectGroupMessage).filter_by(id=first["id"])
+    row.update({"text": "bmV3", "edited_at": "2026-12-01 10:00:00"})
+    db.commit()
+    assert _sent(_talk(asha, group, **again)) == {
+        **first, "text": "bmV3", "edited_at": "2026-12-01 10:00:00", "likes": 1}
+    row.update({"deleted_at": "2026-12-01 10:01:00"})
+    db.commit()
+    told = _sent(_talk(asha, group, **again))
+    assert (told["id"], told["deleted"], told["text"], told["encrypted"],
+            told["key_version"]) == (first["id"], True, None, False, None)
+    assert len(_said(db, group)) == 1
+
+
+def test_send_needs_the_phones_own_id_for_the_message(db):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    for bad in (None, "", "short", "x" * 65, "has spaces in it", "émile-émile"):
+        answer = _talk(asha, group, client_id=bad)
+        assert _told(answer) == _refused("Invalid request key")
+    missing = _in_group(asha, "POST", group, "messages", text="hello")
+    assert _told(missing) == _refused("Invalid request key")
+    assert _said(db, group) == []
+
+
+def test_send_refuses_rude_words_though_they_are_sealed(db, monkeypatch):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    _keys(asha, group)
+    took, lock = [], main._lock_group
+    monkeypatch.setattr(main, "_lock_group",
+                        lambda *a: (took.append(a), lock(*a))[1])
+    for rude in ("well, shit", "SH1T!", "sh\u200dit", "s\u200ch\u200ci\u200ct",
+                 "sh\u00adit", "sh\u2060it"):
+        assert _told(_talk(asha, group, rude)) == RUDE, ascii(rude)
+    assert _said(db, group) == [] and took == []
+    # The joiners that a spelling needs are no reason to refuse.
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    for fine in (family, "\u0d05\u0d35\u0d28\u0d4d\u200d"):
+        _sent(_talk(asha, group, fine))
+    assert len(took) == 2
+
+
+def test_send_refuses_what_nobody_in_the_group_could_read(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group, other = _made_by(db, asha, ben), _made_by(db, asha, ben)
+    old = _keys(asha, group)[1]["1"]
+    _remove(asha, group, ben)
+    version, keys = _keys(asha, group)
+    another = _keys(asha, other)[1]["1"]
+    good = _seal(keys["2"], "hello")
+    broken = ("A" if good[40] != "A" else "B").join((good[:40], good[41:]))
+    for junk in ("junk", "hello there", "é" * 40, broken, good[:-8],
+                 _seal(another, "hello"), _seal(old, "hello"),
+                 # Python skips what is not base64 and stops at the padding, so
+                 # these would open, and be kept with words nobody checked.
+                 good[:8] + " " + good[8:], good[:8] + "!?" + good[8:],
+                 _seal(keys["2"], "hello!") + "=well,shit"):
+        assert _told(_send(asha, group, junk, version)) == UNREADABLE, junk
+    assert _said(db, group) == []
+
+
+def test_send_with_a_key_that_is_not_the_current_one_writes_nothing(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    old = _keys(asha, group)[1]["1"]
+    _remove(asha, group, ben)
+    before = _everything(db)
+    # Version 2 is the current one, and nobody was ever given its key.
+    for version in (1, 2, 3, 0, -1, None, 10 ** 30):
+        assert _told(_send(asha, group, _seal(old, "hello"),
+                           version)) == KEY_CHANGED
+    assert _everything(db) == before
+    assert set(_stored(db, group)) == {1}        # and none was made for it
+    # What the phone does about it.
+    assert _sent(_talk(asha, group))["key_version"] == 2
+
+
+def test_send_with_a_key_that_will_not_open_is_refused_and_reported(
+        db, sessions, monkeypatch):
+    noted = []
+    monkeypatch.setattr(main, "_audit", lambda *a, **k: noted.append(
+        ((a, k), sessions[-1].in_transaction())))
+    asha = _person(db)
+    group = _made_by(db, asha)
+    sealed = _seal(_keys(asha, group)[1]["1"], "hello")
+    _break_key(db, group, 1)
+    for _ in range(2):
+        assert _told(_send(asha, group, sealed)) == NO_KEYS
+    assert noted == [(_key_report(group, 1), False)]
+    assert _said(db, group) == []
+
+
+def test_send_refuses_a_message_that_is_empty_or_too_long(db, monkeypatch):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    key, grin = _keys(asha, group)[1]["1"], "\U0001f600"
+    for empty in ("", "  \n\t "):
+        assert _told(_send(asha, group, _seal(key, empty))) == EMPTY
+    for words in ("a" * 2001, grin * 2001, "a" + " " * 2000):
+        sealed = _seal(key, words)
+        assert len(sealed) < 12000
+        assert _told(_send(asha, group, sealed)) == TOO_LONG
+    longest = _sent(_send(asha, group, _seal(key, grin * 2000)))
+    assert _opened(key, longest["text"]) == grin * 2000
+    # One that is far too long is not even opened.
+    monkeypatch.setattr(main.key_service, "open_message", None)
+    assert _told(_send(asha, group, _seal(key, "a" * 9000))) == TOO_LONG
+    assert len(_said(db, group)) == 1
+
+
+def test_send_can_reply_only_to_a_message_they_can_see(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group, other = _made_by(db, asha, cy), _made_by(db, asha, ben)
+    early = _sent(_talk(asha, group))["id"]
+    elsewhere = _sent(_talk(asha, other))["id"]
+    _send_invites(asha, group, [ben])
+    _answer(ben, group, "accept")
+    joined = _lines(db, group)[-1][0]
+    gone, here = (_sent(_talk(asha, group))["id"] for _ in range(2))
+    db.query(main.ConnectGroupMessage).filter_by(id=gone).update(
+        {"deleted_at": main._now_str()})
+    db.commit()
+    count = len(_said(db, group))
+    for target in (elsewhere, early, gone, joined, here + 999, 0, -1, 10 ** 30):
+        assert _told(_talk(ben, group, reply_to_id=target)) == NOT_HERE, target
+    assert len(_said(db, group)) == count
+    assert _sent(_talk(ben, group, reply_to_id=here))["reply_to_id"] == here
+    # To somebody who was there it is a message like any other.
+    assert _sent(_talk(cy, group, reply_to_id=early))["reply_to_id"] == early
+    # With no joining point on record they can see none, as in the list.
+    _set_member(db, group, ben, first_message_id=None)
+    assert _told(_talk(ben, group, reply_to_id=here)) == NOT_HERE
+
+
+def test_send_allows_thirty_a_minute_to_each_person_in_all_their_groups(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    groups = _made_by(db, asha, ben), _made_by(db, asha, ben)
+    keys = [_keys(asha, g)[1]["1"] for g in groups]
+    for n in range(30):
+        _sent(_send(asha, groups[n % 2], _seal(keys[n % 2], "hello")))
+    for group, key in zip(groups, keys):
+        refused = _send(asha, group, _seal(key, "hello"))
+        assert _told(refused) == TOO_MANY
+        assert refused.headers["retry-after"] == "60"
+        _sent(_send(ben, group, _seal(key, "hello")))
+    assert [len(_said(db, g)) for g in groups] == [16, 16]
+    for times in main._RATE_STORES["group_message"].values():
+        times[:] = [at - 61 for at in times]     # a minute later
+    _sent(_send(asha, groups[0], _seal(keys[0], "hello")))
+
+
+def test_send_never_stores_repeats_or_logs_the_words(db, caplog, capfd):
+    caplog.set_level("DEBUG")
+    asha = _person(db)
+    group = _made_by(db, asha)
+    words = f"meet at {uuid.uuid4().hex}"
+    key = _keys(asha, group)[1]["1"]
+    answers = [_send(asha, group, _seal(key, said), **body) for said, body in (
+        (words, {}), (f"{words} shit", {}), (words + " " * 2000, {}),
+        (words, {"reply_to_id": 10 ** 9}), (words, {"key_version": 2}))]
+    assert [a.status_code for a in answers] == [200, 400, 400, 400, 409]
+    db.rollback()
+    held = "".join(repr(db.execute(table.select()).all())
+                   for table in main.Base.metadata.sorted_tables)
+    assert answers[0].json()["text"] in held     # looked in the right place
+    said = caplog.text + "".join(capfd.readouterr())
+    told = "".join(a.text + repr(a.headers) for a in answers)
+    for where in (held, said, told):
+        assert words not in where
+
+
+def test_send_never_waits_for_the_lock_everybody_shares(db, monkeypatch):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    monkeypatch.setattr(main, "_PAIR_LOCK", None)    # taking it would fail
+    _sent(_talk(asha, group))
+
+
+@pytest.mark.parametrize("change, answer", [
+    ("sender removed", NO_GROUP), ("closed", NO_GROUP),
+    ("somebody else removed", KEY_CHANGED), ("target deleted", NOT_HERE)])
+def test_send_is_judged_again_when_it_is_saved(db, monkeypatch, change, answer):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _made_by(db, asha, ben, cy)
+    target = _sent(_talk(asha, group))["id"]
+    sealed = _seal(_keys(ben, group)[1]["1"], "hello")
+
+    def change_it():
+        if change == "target deleted":
+            with main.SessionLocal() as other:
+                other.query(main.ConnectGroupMessage).filter_by(
+                    id=target).update({"deleted_at": main._now_str()})
+                other.commit()
+        elif change == "closed":
+            assert _close(asha, group).status_code == 200
+        else:
+            gone = ben if change == "sender removed" else cy
+            assert _remove(asha, group, gone).status_code == 200
+
+    _just_before_the_lock(monkeypatch, change_it)
+    assert _told(_send(ben, group, sealed, reply_to_id=target)) == answer
+    assert len(_said(db, group)) == 1
+
+
+def test_send_that_loses_a_race_with_its_own_retry_returns_that_message(
+        db, monkeypatch):
+    """SQLite has no row lock, so there the unique rule settles it."""
+    asha = _person(db)
+    group = _made_by(db, asha)
+    key, again, won = _keys(asha, group)[1]["1"], uuid.uuid4().hex, []
+    _just_before_the_lock(monkeypatch, lambda: won.append(
+        _send(asha, group, _seal(key, "hello"), client_id=again)))
+    lost = _send(asha, group, _seal(key, "hello"), client_id=again)
+    assert won[0].status_code == 200, won[0].text
+    assert (lost.status_code, lost.content) == (200, won[0].content)
+    assert len(_said(db, group)) == 1
+
+
+def test_send_answer_is_right_for_every_kind_of_message(db):
+    """The page of messages is built from the same rows."""
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _group(db, asha, ben)
+    people = main._people(db, {asha.id, ben.id})
+
+    def shown(uid=asha.id, blocked=(), likes=None, sender=ben, **columns):
+        row = db.get(main.ConnectGroupMessage, _say(
+            db, group, sender, **{**dict(
+                text="c2VhbGVk", encrypted=True, key_version=3, client_id=uuid.uuid4().hex,
+                reply_to_id=7), **columns}))
+        return row, main._group_message_out(row, uid, set(blocked), people,
+                                            likes and {row.id: likes})
+
+    row, theirs = shown(likes=(2, True))
+    assert theirs == {
+        "id": row.id, "kind": "text", "mine": False, "sender": people[ben.id],
+        "subject": None, "text": "c2VhbGVk", "encrypted": True,
+        "key_version": 3, "client_id": None, "reply_to_id": 7,
+        "created_at": row.created_at, "edited_at": None, "deleted": False,
+        "hidden": False, "likes": 2, "liked": True}
+    nothing = {"text": None, "encrypted": False, "key_version": None}
+    _, hidden = shown(blocked=[ben.id])
+    assert {k: hidden[k] for k in (*nothing, "sender", "hidden")} == {
+        **nothing, "sender": None, "hidden": True}
+    _, deleted = shown(deleted_at=main._now_str())
+    assert {k: deleted[k] for k in (*nothing, "sender", "deleted")} == {
+        **nothing, "sender": people[ben.id], "deleted": True}
+    row, own = shown(uid=ben.id)
+    assert (own["mine"], own["client_id"]) == (True, row.client_id)
+    _, erased = shown(sender=None, blocked=[ben.id])
+    assert (erased["sender"], erased["mine"], erased["hidden"]) == (
+        None, False, False)
+    _, line = shown(sender=None, kind="system", text="joined", encrypted=False,
+                    key_version=None, client_id=None, subject_id=ben.id,
+                    blocked=[ben.id])
+    assert (line["text"], line["sender"], line["subject"], line["hidden"],
+            line["encrypted"]) == ("joined", None, people[ben.id], False, False)
+
+
+def test_send_answer_counts_the_likes_of_many_messages_at_once(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _group(db, asha, ben)
+    ids = [_say(db, group, ben) for _ in range(5)]
+    db.add_all(main.ConnectGroupMessageLike(message_id=m, user_id=p.id)
+               for m, p in ((ids[0], asha), (ids[0], ben), (ids[1], ben)))
+    db.commit()
+    assert main._group_likes(db, asha.id, ids) == {
+        ids[0]: (2, True), ids[1]: (1, False)}
+    assert _queries(db, lambda: main._group_likes(db, asha.id, ids)) == 1
+
+
+# What the group's own lock is for, which only Postgres can show.
+
+def _while_sending(PG, db, send, *others):
+    """The answers to `send()` and to `others`, which arrive once the message
+    is written but not yet saved, and have to wait for it."""
+    waiting = [True]
+
+    def written(conn, cursor, statement, *rest):
+        if waiting and statement.startswith("INSERT INTO connect_group_messages"):
+            waiting.clear()
+            pid = conn.exec_driver_sql("SELECT pg_backend_pid()").scalar()
+            later.extend(pool.submit(call) for call in others)
+            _until_blocking(PG, pid)
+
+    later = []
+    event.listen(db.get_bind(), "after_cursor_execute", written)
+    try:
+        with ThreadPoolExecutor(len(others)) as pool:
+            return [send(), *(f.result(60) for f in later)]
+    finally:
+        event.remove(db.get_bind(), "after_cursor_execute", written)
+
+
+def _removed_by(db, group, person):
+    """A change for _overtaken_by: take them out, as the route does."""
+    def remove(session):
+        main._end_membership(
+            session, main._lock_group(session, group.id),
+            session.query(main.ConnectGroupMember).filter_by(
+                group_id=group.id, user_id=person.id).one(), "removed")
+    return remove
+
+
+@pg_only
+@pytest.mark.parametrize("who", ["the sender", "somebody else"])
+def test_send_racing_a_removal_is_never_sealed_with_the_old_key_after_it(
+        PG, monkeypatch, who):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+        gone = ben if who == "the sender" else cy
+        refusal = NO_GROUP if who == "the sender" else KEY_CHANGED
+
+        def start():
+            group = _made_by(db, asha, ben, cy)
+            sealed = _seal(_keys(ben, group)[1]["1"], "hello")
+            return group, lambda: _send(ben, group, sealed)
+
+        # The removal is there first.
+        group, send = start()
+        assert _told(_overtaken_by(
+            PG, _removed_by(db, group, gone), send)) == refusal
+        assert _said(db, group) == []
+
+        # The message is.
+        group, send = start()
+        monkeypatch.setattr(main, "_PAIR_LOCK", contextlib.nullcontext())
+        sent, removed = _while_sending(
+            PG, db, send, lambda: _remove(asha, group, gone))
+        assert removed.status_code == 200
+        assert _sent(sent)["id"] < _lines(db, group)[-1][0]
+
+        # Both at once.
+        group, send = start()
+        with monkeypatch.context() as racing:
+            sent, removed = _together(
+                racing, send, lambda: _remove(asha, group, gone),
+                at="_group_for")
+        assert removed.status_code == 200
+        (line, what, _) = _lines(db, group)[-1]
+        assert what == "removed"
+        if sent.status_code == 200:
+            assert sent.json()["id"] < line
+        else:
+            assert _told(sent) == refusal and _said(db, group) == []
+
+
+@pg_only
+def test_send_racing_somebody_joining_is_theirs_to_open_or_not_theirs_at_all(
+        PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+
+        def start():
+            group = _made_by(db, asha, cy)
+            sealed = _seal(_keys(asha, group)[1]["1"], "hello")
+            _send_invites(asha, group, [ben])
+            return group, lambda: _send(asha, group, sealed)
+
+        def check(group):
+            """How many messages are Ben's to read, all of which he can."""
+            first = _standing(db, group, ben)["first_message_id"]
+            _, keys = _keys(ben, group)
+            theirs = [m for m in _said(db, group) if m.id >= first]
+            for m in theirs:
+                assert _opened(keys[str(m.key_version)], m.text) == "hello"
+            return len(theirs)
+
+        def accept():
+            return _answer(ben, group, "accept")
+
+        # The message is there first, so he does not see it.
+        group, send = start()
+        sent, joined = _while_sending(PG, db, send, accept)
+        assert (sent.status_code, joined.status_code) == (200, 200)
+        assert (check(group), len(_said(db, group))) == (0, 1)
+
+        # Somebody is removed and he joins, all while it is on its way.
+        group, send = start()
+
+        def remove_and_join():
+            assert _remove(asha, group, cy).status_code == 200
+            assert accept().status_code == 200
+
+        with monkeypatch.context() as slow:
+            _just_before_the_lock(slow, remove_and_join)
+            assert _told(send()) == KEY_CHANGED
+        assert check(group) == 0
+        _sent(_talk(asha, group, "hello"))
+        assert check(group) == 1
+
+        # All three at once, in whatever order.
+        for _ in range(3):
+            group, send = start()
+            with monkeypatch.context() as racing:
+                sent, joined, removed = _together(
+                    racing, send, accept, lambda: _remove(asha, group, cy),
+                    at="_group_for")
+            assert (joined.status_code, removed.status_code) == (200, 200)
+            assert sent.status_code == 200 or _told(sent) == KEY_CHANGED
+            check(group)
+
+
+@pg_only
+def test_send_twice_at_once_with_one_id_is_one_message(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        group = _made_by(db, asha)
+        key, again = _keys(asha, group)[1]["1"], uuid.uuid4().hex
+        answers = _together(monkeypatch, *[
+            lambda: _send(asha, group, _seal(key, "hello"), client_id=again)
+        ] * 2, at="_group_message_sent")
+        assert [a.status_code for a in answers] == [200, 200], answers
+        assert answers[0].content == answers[1].content
+        assert len(_said(db, group)) == 1
+
+
+@pg_only
+def test_send_answers_are_the_same_on_postgres(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        test_send_reaches_the_group_sealed(db)
+        test_send_is_for_members_and_nobody_else_learns_of_the_group(db)
+        test_send_again_tells_how_the_message_is_now(db)
+        test_send_refuses_what_nobody_in_the_group_could_read(db)
+        test_send_with_a_key_that_is_not_the_current_one_writes_nothing(db)
+        test_send_can_reply_only_to_a_message_they_can_see(db)
+        test_send_answer_counts_the_likes_of_many_messages_at_once(db)

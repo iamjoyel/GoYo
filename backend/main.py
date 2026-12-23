@@ -20520,22 +20520,30 @@ def _group_unread(db: Session, uid: int, group_ids, blocked: set) -> dict:
             db.query(mine.group_id, waiting).filter(
                 mine.user_id == uid, mine.group_id.in_(group_ids)) if count}
 
-def _group_last_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
-                    people: dict) -> dict:
-    """A group's newest message as its line in the chat list. `people` is
-    _people's answer for whoever wrote it, or whom a system line is about."""
+def _group_text_out(msg: "ConnectGroupMessage", blocked: set) -> dict:
+    """What a member is shown of a message's words, wherever it is shown:
+    nothing when it was deleted, or written by somebody in `blocked`, whom the
+    caller blocked."""
     hidden, deleted = msg.sender_id in blocked, bool(msg.deleted_at)
     text = None if hidden or deleted else msg.text
     # As in connect_matches: words that are not sent are not called sealed, or
     # the phone would try to open them.
     sealed = bool(msg.encrypted) and text is not None
-    who = msg.subject_id if msg.kind == "system" else msg.sender_id
-    return {"id": msg.id, "kind": msg.kind, "text": text, "encrypted": sealed,
+    return {"text": text, "encrypted": sealed,
             "key_version": msg.key_version if sealed else None,
+            "deleted": deleted, "hidden": hidden}
+
+def _group_last_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
+                    people: dict) -> dict:
+    """A group's newest message as its line in the chat list. `people` is
+    _people's answer for whoever wrote it, or whom a system line is about."""
+    shown = _group_text_out(msg, blocked)
+    who = msg.subject_id if msg.kind == "system" else msg.sender_id
+    return {"id": msg.id, "kind": msg.kind, **shown,
             "mine": msg.sender_id == uid,
-            "sender_name": (None if hidden
+            "sender_name": (None if shown["hidden"]
                             else people.get(who, {}).get("name")),
-            "created_at": msg.created_at, "deleted": deleted, "hidden": hidden}
+            "created_at": msg.created_at}
 
 @app.get("/api/connect/groups")
 def connect_groups(request: Request, db: Session = Depends(get_db)):
@@ -21316,6 +21324,193 @@ def connect_group_key(ref: str, request: Request,
     return {"version": version,
             "keys": {str(v): key_service.b64(raw) for v, raw in keys.items()
                      if raw is not None}}
+
+# ── Groups: messages ─────────────────────────────────────────────────────────
+# Sending is the busiest thing people do in a group, so nothing here waits for
+# the lock everybody shares (_one_at_a_time), and the group's own is held only
+# while a message that has been judged already is saved.
+
+# What an app may write (connect_chat_send), and what 2,000 characters of four
+# bytes each come to once they are sealed and written as base64, with some room.
+_GROUP_WORDS_MAX = 2000
+_GROUP_SEALED_MAX = 12000
+_GROUP_TOO_LONG_COPY = f"Message too long ({_GROUP_WORDS_MAX} chars max)"
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+
+class GroupMessageSchema(BaseModel):
+    # What the route insists on is optional here for the reason
+    # GroupCreateSchema gives.
+    text: str = ""                       # sealed, as connect_crypto.dart does
+    encrypted: bool = False
+    key_version: Optional[int] = None
+    reply_to_id: Optional[int] = None
+    client_id: Optional[str] = None      # the phone's own id for this message
+
+def _group_key_changed() -> HTTPException:
+    """Sealed with a key that is not the group's current one. A code and not a
+    sentence, because nobody is to read it: the phone fetches the key and sends
+    the message again."""
+    return HTTPException(status_code=409, detail={"code": "key_changed"})
+
+def _group_text(db: Session, group: "ConnectGroup",
+                data: GroupMessageSchema) -> str:
+    """The sealed text of `data`, fit to store, or the refusal to send.
+
+    The server opens it to judge the words, for the reason connect_chat_send
+    gives: the filter on the phone is no use against somebody who changed the
+    app. Unlike there, one that will not open is refused, because every member
+    has the same key and nobody could read it. The words are dropped here, and
+    must never be logged, kept or repeated in a refusal."""
+    if not data.encrypted:
+        # No released app sends anything else to a group.
+        raise HTTPException(status_code=400, detail="Message must be encrypted")
+    text = data.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message is empty")
+    if len(text) > _GROUP_SEALED_MAX:
+        raise HTTPException(status_code=400, detail=_GROUP_TOO_LONG_COPY)
+    version = group.key_version
+    if data.key_version != version:
+        raise _group_key_changed()
+    keys = _group_keys(db, group, version, version)
+    if version not in keys:
+        # Nobody was ever given this one, so it cannot be what they used.
+        raise _group_key_changed()
+    if keys[version] is None:
+        _report_group_key(db, group.id, [version])
+        raise HTTPException(status_code=500,
+                            detail="Encryption keys are unavailable")
+    # Nothing but base64: Python skips what is not and stops at the padding, so
+    # words nobody checked could be stored around a message that opens.
+    words = (key_service.open_message(keys[version], text)
+             if _BASE64_RE.fullmatch(text) else None)
+    if words is None:
+        raise HTTPException(
+            status_code=400,
+            detail="This message can't be read. Please send it again.")
+    if not words.strip():
+        raise HTTPException(status_code=400, detail="Message is empty")
+    if len(words) > _GROUP_WORDS_MAX:
+        raise HTTPException(status_code=400, detail=_GROUP_TOO_LONG_COPY)
+    # As typed, and as read: a character that draws nothing can split a word.
+    if (contains_banned_words(words)
+            or contains_banned_words(social_groups.as_read(words))):
+        raise HTTPException(status_code=400,
+                            detail="Message contains inappropriate language")
+    return text
+
+def _group_message_here(db: Session, group: "ConnectGroup",
+                        mine: "ConnectGroupMember",
+                        message_id: int) -> Optional["ConnectGroupMessage"]:
+    """The message with this number, if the member `mine` can see it and it is
+    one that somebody wrote; else None, whatever the reason. Not for a page:
+    this is for acting on one."""
+    msg, first = ConnectGroupMessage, mine.first_message_id
+    # With no first_message_id they can see none, as in connect_groups. The
+    # upper end is where SQLite fails instead of finding nothing.
+    if first is None or not first <= message_id < 2 ** 63:
+        return None
+    return db.query(msg).filter(
+        msg.id == message_id, msg.group_id == group.id, msg.kind != "system",
+        msg.deleted_at.is_(None)).first()
+
+def _group_likes(db: Session, uid: int, message_ids) -> dict:
+    """{message id: (how many like it, whether the caller does)}. A message
+    nobody likes is missing."""
+    like = ConnectGroupMessageLike
+    return {message_id: (count, bool(own)) for message_id, count, own in
+            db.query(like.message_id, func.count(like.id),
+                     func.max(case((like.user_id == uid, 1), else_=0)))
+            .filter(like.message_id.in_(message_ids))
+            .group_by(like.message_id)}
+
+def _group_message_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
+                       people: dict, likes: Optional[dict] = None) -> dict:
+    """One message in a group's chat, or one line the server added, as the
+    member `uid` is shown it. `blocked` is _blocked_ids' answer for them,
+    `people` _people's for everybody who wrote one or whom a line is about, and
+    `likes` _group_likes', so a page asks for each once. `msg` may be a row of
+    its columns."""
+    shown, mine = _group_text_out(msg, blocked), msg.sender_id == uid
+    count, liked = (likes or {}).get(msg.id, (0, False))
+    return {"id": msg.id, "kind": msg.kind, "mine": mine,
+            "sender": (None if shown["hidden"]
+                       else people.get(msg.sender_id)),
+            "subject": (people.get(msg.subject_id) if msg.kind == "system"
+                        else None),
+            **shown,
+            # For the phone to know its own message by, and nobody else's.
+            "client_id": msg.client_id if mine else None,
+            "reply_to_id": msg.reply_to_id, "created_at": msg.created_at,
+            "edited_at": msg.edited_at, "likes": count, "liked": liked}
+
+def _group_message_sent(db: Session, group_id: int, uid: int,
+                        client_id: str) -> Optional[dict]:
+    """The answer for the message this account already sent to the group with
+    `client_id`, as it is now, or None if there is none."""
+    # Columns, not a row, for the reason connect_groups gives.
+    msg = db.query(*ConnectGroupMessage.__table__.columns).filter_by(
+        group_id=group_id, sender_id=uid, client_id=client_id).first()
+    if msg is None:
+        return None
+    return _group_message_out(msg, uid, set(), _people(db, {uid}),
+                              _group_likes(db, uid, [msg.id]))
+
+@app.post("/api/connect/groups/{ref}/messages")
+def connect_group_send(ref: str, data: GroupMessageSchema, request: Request,
+                       db: Session = Depends(get_db)):
+    """Say something in a group. Sent again with the same client_id, it answers
+    with the message it saved, as that is now, and neither saves nor counts
+    another."""
+    caller, uid = _group_caller(request, db)
+    _refuse_if_restricted(db, caller)
+    client_id = (data.client_id or "").strip()
+    if not _CLIENT_REF_RE.fullmatch(client_id):
+        raise HTTPException(status_code=400, detail="Invalid request key")
+    group, _ = _group_for(db, uid, ref)
+    group_id = group.id
+    sent = _group_message_sent(db, group_id, uid, client_id)
+    if sent is not None:
+        return sent
+    # One allowance for all their groups together.
+    _ration("group_message", request, social_groups.MESSAGES_PER_MINUTE,
+            social_groups.MESSAGES_PER_MINUTE, 60.0)
+    text = _group_text(db, group, data)
+    people = _people(db, {uid})          # here, because it may commit
+
+    # Everything that can change is asked again under the lock, which is held
+    # until the message is saved. Were the version checked before it, somebody
+    # could be removed in between, and the message be saved after that with a
+    # key they hold. Or somebody could join in between, whose first key is a
+    # newer one: the message would be numbered after their line, so theirs to
+    # read, and they could never open it (connect_group_accept).
+    group, mine = _group_for(db, uid, ref, lock=True)
+    if data.key_version != group.key_version:
+        raise _group_key_changed()
+    if (data.reply_to_id is not None and _group_message_here(
+            db, group, mine, data.reply_to_id) is None):
+        # One answer whatever the reason, so that trying numbers does not tell
+        # what is said in other groups, or was said here before they joined.
+        raise HTTPException(status_code=400,
+                            detail="Replying to a message that is not here")
+    msg = ConnectGroupMessage(
+        group_id=group_id, sender_id=uid, kind="text", text=text,
+        encrypted=True, key_version=data.key_version, client_id=client_id,
+        reply_to_id=data.reply_to_id, created_at=_now_str())
+    try:
+        db.add(msg)
+        db.flush()
+        # Before the commit, after which the row would be read again.
+        answer = _group_message_out(msg, uid, set(), people)
+        db.commit()
+    except IntegrityError:
+        # The same message got in first on another request.
+        db.rollback()
+        answer = _group_message_sent(db, group_id, uid, client_id)
+        if answer is None:
+            # Or the caller's account was erased in between.
+            raise HTTPException(status_code=409, detail="Please try again.")
+    return answer
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
