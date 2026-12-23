@@ -17106,7 +17106,9 @@ class SharedTrip(Base):
 
 class SharedTripTarget(Base):
     """One place a shared trip was sent to: a one-to-one chat or a group. This
-    row, and not the message, is what lets the people there open it."""
+    row is what lets the people there open it, for as long as the message that
+    carries it is there too: a release from before trips deletes a message
+    without setting revoked_at. _open_trips has the whole rule."""
     __tablename__ = "shared_trip_targets"
     id = Column(Integer, primary_key=True)
     shared_trip_id = Column(Integer, ForeignKey("shared_trips.id",
@@ -19613,6 +19615,7 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
     last_by_match = {
         msg.match_id: msg for msg in
         db.query(ConnectMessage).filter(ConnectMessage.id.in_(newest)).all()}
+    trips = _trip_cards(db, last_by_match.values(), SharedTripTarget.match_id)
     unread_by_match = dict(
         db.query(ConnectMessage.match_id, func.count(ConnectMessage.id))
         .filter(ConnectMessage.match_id.in_(match_ids),
@@ -19628,7 +19631,7 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
             "match_id": match_id,
             "matched_at": matched_at,
             "other": others[other_email],
-            "last_message": {
+            "last_message": _with_trip({
                 # Ciphertext when encrypted — the preview is decrypted on the
                 # device, because the server has nothing to decrypt it with.
                 # A voice note has no words at all, so it is labelled instead:
@@ -19645,7 +19648,7 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
                              and not last.deleted_at,
                 "mine": last.sender_email == email,
                 "created_at": last.created_at,
-            } if last else None,
+            }, trips.get(last.id)) if last else None,
             "unread": unread_by_match.get(match_id, 0),
         })
     return {"matches": out}
@@ -19784,6 +19787,7 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
         like_count[lk.message_id] = like_count.get(lk.message_id, 0) + 1
         if lk.user_email == email:
             liked_by_me.add(lk.message_id)
+    trips = _trip_cards(db, msgs, SharedTripTarget.match_id)
 
     def quoted(mid):
         """The message being replied to, as much of it as we can honestly say.
@@ -19809,7 +19813,8 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
             # "mine" rather than an address: the only thing a chat needs to
             # know is which side wrote it, and sending the other person's
             # email with every message was a needless copy of it.
-            {"id": m.id, "mine": m.sender_email == email, "text": m.text,
+            _with_trip({
+             "id": m.id, "mine": m.sender_email == email, "text": m.text,
              "encrypted": bool(m.encrypted),
              "audio_url": m.audio_url, "audio_secs": m.audio_secs,
              "created_at": m.created_at, "read": m.read,
@@ -19817,7 +19822,7 @@ def connect_chat_messages(match_id: int, email: str, mark_read: bool = True, db:
              "likes": like_count.get(m.id, 0),
              "liked_by_me": m.id in liked_by_me,
              "edited": bool(m.edited_at),
-             "deleted": bool(m.deleted_at)}
+             "deleted": bool(m.deleted_at)}, trips.get(m.id))
             for m in msgs
         ]
     }
@@ -20572,12 +20577,13 @@ def _group_notify_message(db: Session, group_id: int, ref: str,
                 db.query(func.lower(ConnectBlock.blocker_email)).filter(
                     func.lower(func.trim(ConnectBlock.blocked_email)) == sender)}
     likes = _group_likes(db, 0, [message_id]) if changed else None
+    trips = _trip_cards(db, [msg], SharedTripTarget.group_id)
     others = []
     for reader in readers:
         address = _socket_key(reader.email)
         blocked = {msg.sender_id} if address in blockers else set()
         shown = _group_message_out(msg, reader.id, reader.first_message_id,
-                                   blocked, people, likes)
+                                   blocked, people, likes, trips)
         if changed:
             # Whether they like it themselves is not looked up for each: their
             # phone knows.
@@ -20960,16 +20966,18 @@ def _group_text_out(msg: "ConnectGroupMessage", blocked: set) -> dict:
             "deleted": deleted, "hidden": hidden}
 
 def _group_last_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
-                    people: dict) -> dict:
+                    people: dict, trips: dict) -> dict:
     """A group's newest message as its line in the chat list. `people` is
-    _people's answer for whoever wrote it, or whom a system line is about."""
+    _people's answer for whoever wrote it, or whom a system line is about, and
+    `trips` _trip_cards'."""
     shown = _group_text_out(msg, blocked)
     who = msg.subject_id if msg.kind == "system" else msg.sender_id
-    return {"id": msg.id, "kind": msg.kind, **shown,
+    return _with_trip({
+            "id": msg.id, "kind": msg.kind, **shown,
             "mine": msg.sender_id == uid,
             "sender_name": (None if shown["hidden"]
                             else people.get(who, {}).get("name")),
-            "created_at": msg.created_at}
+            "created_at": msg.created_at}, trips.get(msg.id))
 
 @app.get("/api/connect/groups")
 def connect_groups(request: Request, db: Session = Depends(get_db)):
@@ -21010,8 +21018,10 @@ def connect_groups(request: Request, db: Session = Depends(get_db)):
     unread = _group_unread(db, uid, [r.id for r in groups], blocked)
     last = {m.id: m for m in db.query(
         msg.id, msg.kind, msg.text, msg.encrypted, msg.key_version,
-        msg.sender_id, msg.subject_id, msg.created_at, msg.deleted_at)
+        msg.sender_id, msg.subject_id, msg.created_at, msg.deleted_at,
+        msg.shared_trip_id)
         .filter(msg.id.in_([r.last_id for r in groups if r.last_id]))}
+    trips = _trip_cards(db, last.values(), SharedTripTarget.group_id)
     # Groups holding somebody the caller blocked, counted as _group_sizes does.
     with_blocked = {g for (g,) in db.query(mine.group_id)
                     .join(User, User.id == mine.user_id)
@@ -21029,7 +21039,7 @@ def connect_groups(request: Request, db: Session = Depends(get_db)):
             "muted": _group_muted(r),
             "unread": unread.get(r.id, 0),
             "last_message": (_group_last_out(last[r.last_id], uid, blocked,
-                                             people)
+                                             people, trips)
                              if r.last_id in last else None),
         } for r in groups],
         "invitations": [{
@@ -22205,15 +22215,18 @@ def _group_quotes(msg: "ConnectGroupMessage", first: Optional[int],
 
 def _group_message_out(msg: "ConnectGroupMessage", uid: int,
                        first: Optional[int], blocked: set, people: dict,
-                       likes: Optional[dict] = None) -> dict:
+                       likes: Optional[dict] = None,
+                       trips: Optional[dict] = None) -> dict:
     """One message in a group's chat, or one line the server added, as the
     member `uid` is shown it. `first` is their first_message_id, `blocked`
     _blocked_ids' answer for them, `people` _people's for everybody who wrote
-    one or whom a line is about, and `likes` _group_likes', so a page asks for
-    each once. `msg` may be a row of its columns."""
+    one or whom a line is about, `likes` _group_likes' and `trips`
+    _trip_cards', so a page asks for each once. `msg` may be a row of its
+    columns."""
     shown, mine = _group_text_out(msg, blocked), msg.sender_id == uid
     count, liked = (likes or {}).get(msg.id, (0, False))
-    return {"id": msg.id, "kind": msg.kind, "mine": mine,
+    return _with_trip({
+            "id": msg.id, "kind": msg.kind, "mine": mine,
             "sender": (None if shown["hidden"]
                        else people.get(msg.sender_id)),
             "subject": (people.get(msg.subject_id) if msg.kind == "system"
@@ -22223,7 +22236,8 @@ def _group_message_out(msg: "ConnectGroupMessage", uid: int,
             "client_id": msg.client_id if mine else None,
             "reply_to_id": _group_quotes(msg, first, blocked),
             "created_at": msg.created_at,
-            "edited_at": msg.edited_at, "likes": count, "liked": liked}
+            "edited_at": msg.edited_at, "likes": count, "liked": liked},
+            (trips or {}).get(msg.id))
 
 def _group_message_sent(db: Session, group_id: int, uid: int,
                         first: Optional[int], client_id: str
@@ -22237,7 +22251,8 @@ def _group_message_sent(db: Session, group_id: int, uid: int,
     if msg is None:
         return None
     return _group_message_out(msg, uid, first, set(), _people(db, {uid}),
-                              _group_likes(db, uid, [msg.id]))
+                              _group_likes(db, uid, [msg.id]),
+                              _trip_cards(db, [msg], SharedTripTarget.group_id))
 
 @app.post("/api/connect/groups/{ref}/messages")
 def connect_group_send(ref: str, data: GroupMessageSchema, request: Request,
@@ -22369,9 +22384,11 @@ def connect_group_messages(ref: str, request: Request,
     likes = _group_likes(db, uid, [m.id for m in shown])
     people = _people(db, {m.sender_id for m in shown}
                      | {m.subject_id for m in shown})
+    # Not of those that are only quoted: a quote is of the words.
+    trips = _trip_cards(db, rows, SharedTripTarget.group_id)
 
     def out(m):
-        return _group_message_out(m, uid, first, blocked, people, likes)
+        return _group_message_out(m, uid, first, blocked, people, likes, trips)
 
     return {"messages": [out(m) for m in rows],
             "replies": {str(m.id): out(m) for m in quoted},
@@ -22470,7 +22487,9 @@ def connect_group_message_edit(ref: str, message_id: int,
     group_id, ref = group.id, group.ref
     # Before the commit, after which the row would be read again.
     answer = _group_message_out(msg, uid, mine.first_message_id, set(), people,
-                                _group_likes(db, uid, [msg.id]))
+                                _group_likes(db, uid, [msg.id]),
+                                _trip_cards(db, [msg],
+                                            SharedTripTarget.group_id))
     db.commit()
     _group_notify_message(group_id, ref, message_id, people, changed=True)
     return answer
@@ -22674,6 +22693,75 @@ def connect_group_report(ref: str, data: GroupReportSchema, request: Request,
                        quote_kind=f"group_{data.about}")
     return {"status": "received"}
 
+# ── Shared trips: the card in chat ───────────────────────────────────────────
+
+def _open_trips(db: Session, *columns):
+    """A query of the SharedTripTarget rows from which a trip can be opened now,
+    each with its SharedTrip and the owner's User: sharing it there was not
+    stopped, the message that carries it is still there, and whoever shared it
+    takes part (_takes_part). The one place that says so. It does not ask
+    whether the caller may read that chat, nor that far back in it."""
+    target = SharedTripTarget
+
+    def carried_by(message, chat, here):
+        return exists().where(
+            message.id == target.message_id, chat == here,
+            message.shared_trip_id == target.shared_trip_id,
+            message.deleted_at.is_(None))
+
+    line, said = ConnectMessage, ConnectGroupMessage
+    return (db.query(*columns).select_from(target)
+              .join(SharedTrip, SharedTrip.id == target.shared_trip_id)
+              .join(User, User.id == SharedTrip.owner_id)
+              .filter(target.revoked_at.is_(None), _takes_part(),
+                      or_(carried_by(line, line.match_id, target.match_id),
+                          carried_by(said, said.group_id, target.group_id))))
+
+def _trip_card(trip=None) -> dict:
+    """The card of a trip that can be opened, from _trip_cards' row of it; of
+    any other, None: then it says that alone. Not the title or the dates, though
+    they were shown before: whoever shared it took them back, or is gone. Nor
+    why. The keys are always the same."""
+    return {**{key: getattr(trip, key, None) for key in (
+                "ref", "title", "destination", "start_date", "end_date",
+                "days", "cover_url")},
+            "shared": trip is not None}
+
+def _trip_cards(db: Session, messages, chat) -> dict:
+    """{message id: its _trip_card}, for those of `messages` that carry a trip
+    and were not deleted. All of them are from one-to-one chats, or all from
+    groups, whose messages are numbered apart: `chat` says which, as
+    SharedTripTarget.match_id or SharedTripTarget.group_id. One query for them
+    all, and none when no message carries a trip. Does not commit."""
+    carried = {m.id: m.shared_trip_id for m in messages
+               if m.shared_trip_id is not None and not m.deleted_at}
+    if not carried:
+        return {}
+    trip, target = SharedTrip, SharedTripTarget
+    # Never the whole row: the copy in it can be 512 KB. The picture is of the
+    # spot as it is now, as every route gives one: the app asks for the size.
+    # Approved, so for anybody (_place_visible).
+    rows = (_open_trips(db, target.message_id, trip.ref, trip.title,
+                        trip.destination, trip.start_date, trip.end_date,
+                        trip.days,
+                        func.nullif(Place.image_url, "").label("cover_url"))
+              .outerjoin(Place, and_(Place.id == trip.cover_place_id,
+                                     Place.status == "approved"))
+              .filter(chat.isnot(None), target.message_id.in_(carried),
+                      # What the rows are found by: message_id has no index.
+                      target.shared_trip_id.in_(set(carried.values()))))
+    return {**dict.fromkeys(carried, _trip_card()),
+            **{row.message_id: _trip_card(row) for row in rows}}
+
+def _with_trip(message: dict, card: Optional[dict]) -> dict:
+    """`message`, as it is about to be answered, with the trip it carries, if
+    `card` (its own of _trip_cards) says there is one. Without one it is left
+    exactly as it was, and so is one hidden because the caller blocked whoever
+    sent it."""
+    if card is not None and not message.get("hidden"):
+        message["trip"] = {**card, "mine": message["mine"]}
+    return message
+
 # ── Shared trips: sharing ────────────────────────────────────────────────────
 # What a share leaves in each chat is an ordinary message there, so it has to
 # pass what an ordinary message to that chat passes, through the same code.
@@ -22741,7 +22829,9 @@ def _trip_shared(db: Session, uid: int, email: str,
                 _match_or_403(db, match_id, email)
                 msg = db.query(ConnectMessage).filter(
                     ConnectMessage.id == message_id).first()
-                message = msg and _chat_message_sent(msg)
+                message = msg and _with_trip(
+                    _chat_message_sent(msg), _trip_cards(
+                        db, [msg], SharedTripTarget.match_id).get(msg.id))
             else:
                 group, mine = _group_for(db, uid, ref)
                 message = _group_message_sent(
@@ -22915,12 +23005,20 @@ def connect_trip_share(data: TripShareSchema, request: Request,
                              match_id=match and match.id,
                              group_id=group and group.id)
             for msg, (match, group) in zip(messages, chats)])
+        db.flush()
+        in_chats = _trip_cards(
+            db, [m for m in messages if isinstance(m, ConnectMessage)],
+            SharedTripTarget.match_id)
+        in_groups = _trip_cards(
+            db, [m for m in messages if isinstance(m, ConnectGroupMessage)],
+            SharedTripTarget.group_id)
         # Before the commit, after which every row would be read again. A new
         # message is the same to its sender wherever their reading starts.
-        sent = [_trip_sent_to(match.id, None, _chat_message_sent(msg))
+        sent = [_trip_sent_to(match.id, None, _with_trip(
+                    _chat_message_sent(msg), in_chats.get(msg.id)))
                 if group is None else
                 _trip_sent_to(None, group.ref, _group_message_out(
-                    msg, uid, None, set(), people))
+                    msg, uid, None, set(), people, trips=in_groups))
                 for msg, (match, group) in zip(messages, chats)]
         answer = {"trip": _trip_out(trip), "sent": sent}
         tell = [(match.user_b if match.user_a == email else match.user_a, None)
