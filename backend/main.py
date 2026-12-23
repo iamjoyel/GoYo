@@ -20229,6 +20229,233 @@ def _people(db: Session, uids) -> dict:
                        "photo_url": images["dp"] or images["main"]}
     return people
 
+# ── Groups: making one ───────────────────────────────────────────────────────
+
+class GroupCreateSchema(BaseModel):
+    name: str
+    invite_ids: List[str] = []           # profile handles
+    # The phone's own id for this attempt. The route insists on it; it is
+    # optional here because the standard refusal of a missing field sends the
+    # whole request back, the name included.
+    client_id: Optional[str] = None
+
+# One refusal for everybody who cannot be invited, whatever the reason: told
+# apart, a block or a deleted account could be found out by asking.
+_GROUP_INVITE_COPY = "You can only invite people you're connected with."
+
+# kind of ConnectGroupAction -> (how many in 24 hours, the refusal past that)
+_GROUP_ALLOWANCES = {
+    "create": (social_groups.GROUPS_PER_DAY,
+               f"You can make up to {social_groups.GROUPS_PER_DAY} groups "
+               "a day. Try again tomorrow."),
+    "invite": (social_groups.INVITES_PER_DAY,
+               f"You can send up to {social_groups.INVITES_PER_DAY} group "
+               "invitations a day. Try again tomorrow."),
+}
+
+def _group_name(raw: str) -> str:
+    """A group name fit to store, or the 400 to send, which never repeats what
+    was typed. Everything is judged after the invisible characters are gone:
+    they could be hiding a rude word, or a script tag from sanitize_text."""
+    name = social_groups.clean_name(sanitize_text(raw))
+    if name is None or sanitize_text(name) != name:
+        raise HTTPException(
+            status_code=400,
+            detail=("Give the group a name of up to "
+                    f"{social_groups.NAME_MAX} characters."))
+    if contains_banned_words(name):
+        raise HTTPException(status_code=400,
+                            detail="Group name contains inappropriate language")
+    return name
+
+def _lock_account(db: Session, uid: int) -> None:
+    """Hold the caller's own account row until the transaction ends, so their
+    requests that count a daily allowance go one at a time. 401 if the account
+    stopped being Active while this waited. As with _lock_group, the first
+    commit releases it, and it is a no-op on SQLite.
+
+    key_share, because adding a membership for somebody briefly holds THEIR
+    row: with a plain FOR UPDATE, two people inviting each other at the same
+    moment would each wait for the other."""
+    if db.query(User.id).filter(
+            User.id == uid, User.status == "Active").with_for_update(
+                key_share=True).first() is None:
+        raise _no_account()
+
+def _refuse_over_group_allowance(db: Session, uid: int, kind: str,
+                                 times: int) -> None:
+    """429 when the last 24 hours have no room for `times` more of `kind`
+    ("create" or "invite"). Call it under _lock_account, and record what was
+    allowed (_count_group_actions) in the same transaction, or two requests can
+    both take the last one."""
+    limit, refusal = _GROUP_ALLOWANCES[kind]
+    # Written as _now_str writes, since the column is compared as text.
+    since = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    used = (db.query(func.count(ConnectGroupAction.id))
+              .filter(ConnectGroupAction.user_id == uid,
+                      ConnectGroupAction.kind == kind,
+                      ConnectGroupAction.created_at > since).scalar() or 0)
+    if times and used + times > limit:
+        raise HTTPException(status_code=429, detail=refusal)
+
+def _count_group_actions(db: Session, uid: int, kind: str, times: int) -> None:
+    """Record `times` actions towards the daily allowance; does not commit."""
+    db.bulk_insert_mappings(ConnectGroupAction, [
+        {"user_id": uid, "kind": kind, "created_at": _now_str()}] * times)
+
+def _invitable(db: Session, caller: str, uid: int, public_ids) -> dict:
+    """{profile handle: account id} for those of `public_ids` this caller may
+    invite to a group: an Active account with a Connect card, matched with
+    them, and no block either way. Anyone else is simply missing; do not tell
+    the caller why. Two handles can lead to one account (an old card left
+    behind), so count the accounts, not the handles.
+
+    Does not commit, and the number of queries does not grow with the list.
+    Addresses are compared in any letter case, as _matched and
+    _blocked_emails_ci do."""
+    # Text that cannot be a handle is dropped here: Postgres cannot compare a
+    # zero byte or half a surrogate pair, and would fail instead of finding none.
+    asked = {p for p in public_ids if p.isascii() and p.isprintable()}
+    cards = [(handle, owner, (email or "").lower()) for handle, owner, email in
+             db.query(ConnectProfile.public_id, ConnectProfile.user_id,
+                      ConnectProfile.user_email)
+               .filter(ConnectProfile.public_id.in_(asked))]
+    addresses = {email for _, _, email in cards}
+
+    # Either way round: capitals sort first, so a pair stored with one is not
+    # always in the order its lower-case addresses would be.
+    me = caller.lower()
+    a, b = func.lower(ConnectMatch.user_a), func.lower(ConnectMatch.user_b)
+    matched = {y if x == me else x for x, y in db.query(a, b).filter(
+        or_(and_(a == me, b.in_(addresses)),
+            and_(b == me, a.in_(addresses))))}
+    blocked = _blocked_emails_ci(db, caller)
+
+    # An older card is tied to its account by address alone; where two accounts
+    # share one but for its case it could be either's, so it is nobody's (as in
+    # _people). lower(trim()) is USERS_EMAIL_INDEX's own expression.
+    address = func.lower(func.trim(User.email))
+    active, holders = set(), {}
+    for account, held, status in db.query(User.id, address, User.status).filter(
+            or_(User.id.in_([owner for _, owner, _ in cards if owner]),
+                address.in_(addresses))):
+        holders.setdefault(held, []).append(account)
+        if status == "Active":
+            active.add(account)
+
+    found = {}
+    for handle, owner, email in cards:
+        if owner is None and len(holders.get(email, [])) == 1:
+            owner = holders[email][0]
+        if (owner in active and owner != uid
+                and email in matched and email not in blocked):
+            found[handle] = owner
+    return found
+
+def _group_sizes(db: Session, group_ids) -> dict:
+    """{group id: how many people are in it}: active members whose account is
+    Active. Open invitations are not counted, and a group with nobody in it is
+    missing."""
+    return dict(db.query(ConnectGroupMember.group_id,
+                         func.count(ConnectGroupMember.id))
+                  .join(User, User.id == ConnectGroupMember.user_id)
+                  .filter(ConnectGroupMember.group_id.in_(group_ids),
+                          ConnectGroupMember.status == social_groups.ACTIVE,
+                          User.status == "Active")
+                  .group_by(ConnectGroupMember.group_id).all())
+
+def _group_out(group: "ConnectGroup", mine: "ConnectGroupMember",
+               people: int) -> dict:
+    """A group as its own member `mine` is shown it. No row ids and no
+    addresses. `people` comes from _group_sizes, so a list asks once."""
+    return {"ref": group.ref, "name": group.name, "photo_url": group.photo_url,
+            "people": people, "role": mine.role}
+
+def _group_made_with(db: Session, uid: int, client_id: str) -> Optional[dict]:
+    """The answer for the group this account already made with `client_id`, or
+    None if there is none. The plain 404 when it is no longer theirs to see."""
+    ref = db.query(ConnectGroup.ref).filter(
+        ConnectGroup.created_by_id == uid,
+        ConnectGroup.client_id == client_id).scalar()
+    if ref is None:
+        return None
+    group, mine = _group_for(db, uid, ref)
+    # At least the caller, even if they are leaving at this very moment.
+    return _group_out(group, mine, _group_sizes(db, [group.id]).get(group.id, 1))
+
+@app.post("/api/connect/groups")
+@_one_at_a_time
+def connect_group_create(data: GroupCreateSchema, request: Request,
+                         db: Session = Depends(get_db)):
+    """Make a group with the caller as its admin, and invite some of their
+    connected friends. All of it or nothing: one person who cannot be invited
+    refuses the request. Sent again with the same client_id, it answers with
+    the group it made, and neither makes nor counts anything."""
+    caller, uid = _group_caller(request, db)
+    _refuse_if_restricted(db, caller)
+    client_id = (data.client_id or "").strip()
+    if not _CLIENT_REF_RE.fullmatch(client_id):
+        raise HTTPException(status_code=400, detail="Invalid request key")
+    # Before looking for an earlier attempt: a retry that arrives while the
+    # first is still being made has to wait for it, not be counted beside it.
+    # _one_at_a_time alone holds inside one process only; on SQLite it is all
+    # there is.
+    _lock_account(db, uid)
+    made = _group_made_with(db, uid, client_id)
+    if made is not None:
+        return made
+
+    name = _group_name(data.name)
+    handles = set(data.invite_ids)
+    if len(handles) > social_groups.MAX_PEOPLE - 1:
+        raise HTTPException(
+            status_code=400,
+            detail=(f"A group can have up to {social_groups.MAX_PEOPLE} "
+                    "people, including you."))
+    found = _invitable(db, caller, uid, handles)
+    if len(found) < len(handles):
+        raise HTTPException(status_code=400, detail=_GROUP_INVITE_COPY)
+    invitees = sorted(set(found.values()))
+    _refuse_over_group_allowance(db, uid, "create", 1)
+    _refuse_over_group_allowance(db, uid, "invite", len(invitees))
+
+    now = _now_str()
+    group = ConnectGroup(ref=secrets.token_urlsafe(16), client_id=client_id,
+                         name=name, created_by_id=uid, name_set_by_id=uid,
+                         key_version=1, created_at=now)
+    try:
+        db.add(group)
+        db.flush()
+        line = ConnectGroupMessage(group_id=group.id, kind="system",
+                                   text="created", subject_id=uid,
+                                   created_at=now)
+        db.add(line)
+        db.flush()
+        mine = ConnectGroupMember(
+            group_id=group.id, user_id=uid, role=social_groups.ADMIN,
+            status=social_groups.ACTIVE, joined_at=now,
+            first_message_id=line.id, first_key_version=1)
+        db.add(mine)
+        # In bulk, because SQLite would otherwise be sent one INSERT a person.
+        db.bulk_insert_mappings(ConnectGroupMember, [
+            dict(group_id=group.id, user_id=person, role=social_groups.MEMBER,
+                 status=social_groups.INVITED, invited_by_id=uid,
+                 invited_at=now) for person in invitees])
+        _count_group_actions(db, uid, "create", 1)
+        _count_group_actions(db, uid, "invite", len(invitees))
+        # Before the commit, after which every row would be read again.
+        answer = _group_out(group, mine, 1)
+        db.commit()
+    except IntegrityError:
+        # The same attempt got in first on another request.
+        db.rollback()
+        made = _group_made_with(db, uid, client_id)
+        if made is None:
+            # Or an invited account was erased in between.
+            raise HTTPException(status_code=409, detail="Please try again.")
+        return made
+    return answer
+
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
     reporter_email: str

@@ -5,14 +5,20 @@ it has to hold: somebody outside a group cannot tell it from a group that never
 existed, whatever the reason they are outside, and a decision taken under the
 group's lock never rests on a membership read before it.
 
+Then one section for each thing people do, over real requests.
+
 Same DB hazard as test_app_security.py: import `main` only after
 GOYO_DATABASE_URL points at a scratch file.
 """
+import contextlib
+import json
 import os
 import sys
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +40,7 @@ for _r2 in ("GOYO_R2_ENDPOINT", "GOYO_R2_ACCESS_KEY_ID",
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, event, func, text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
@@ -175,6 +182,7 @@ def _clean_up(db):
             (main.ConnectMatch.user_a, emails),
             (main.ConnectBlock.blocker_email, emails),
             (main.ConnectNotification.user_email, emails),
+            (main.ModerationAction.subject_email, emails),
             (main.ConnectProfile.user_email, emails),
             (main.User.id, ids)):
         key = func.lower(column) if values is emails else column
@@ -561,3 +569,467 @@ def test_gate_people_costs_the_same_for_one_and_for_thirty(db):
         ids = [make(db).id for _ in range(30)]
         one = _queries(db, lambda: main._people(db, ids[:1]))
         assert _queries(db, lambda: main._people(db, ids)) == one <= 3
+
+
+# ── Making a group ───────────────────────────────────────────────────────────
+
+client = TestClient(main.app)
+
+GROUP_TABLES = (main.ConnectGroup, main.ConnectGroupMember,
+                main.ConnectGroupKey, main.ConnectGroupMessage,
+                main.ConnectGroupMessageLike, main.ConnectGroupAction)
+
+
+def _create(person, invite=(), **fields):
+    """The answer to this person asking for a group with `invite` in it."""
+    body = {"name": "Skye in May", "client_id": uuid.uuid4().hex,
+            "invite_ids": [getattr(p, "handle", p) for p in invite], **fields}
+    # Written out here because the client's own encoder refuses text that is
+    # not valid Unicode, which a phone's need not.
+    return client.post("/api/connect/groups", content=json.dumps(body),
+                       headers={**_headers(person),
+                                "content-type": "application/json"})
+
+
+def _friend(db, person, name="Ben", **account):
+    """Somebody `person` is connected with."""
+    friend = _person(db, name, **account)
+    _match(db, person, friend)
+    return friend
+
+
+def _block(db, blocker, blocked):
+    db.add(main.ConnectBlock(blocker_email=blocker.email,
+                             blocked_email=blocked.email,
+                             created_at=main._now_str()))
+    db.commit()
+
+
+def _spent(db, person, kind, times, hours_ago=1):
+    """Use up some of a day's allowance."""
+    at = datetime.now() - timedelta(hours=hours_ago)
+    db.add_all(main.ConnectGroupAction(
+        user_id=person.id, kind=kind,
+        created_at=at.strftime("%Y-%m-%d %H:%M:%S")) for _ in range(times))
+    db.commit()
+
+
+def _rows(db):
+    """How many rows each group table holds. Read afresh, not from memory."""
+    db.rollback()
+    return [db.query(table).count() for table in GROUP_TABLES]
+
+
+def _members(db, group_id):
+    db.rollback()
+    return {m.user_id: m for m in db.query(main.ConnectGroupMember)
+            .filter_by(group_id=group_id).populate_existing()}
+
+
+def test_create_makes_the_group_its_admin_its_invitations_and_a_line(db):
+    asha = _person(db)
+    friends = [_friend(db, asha, name) for name in ("Ben", "Cy")]
+    answer = _create(asha, friends, name="  Skye \n in May ")
+    assert answer.status_code == 200, answer.text
+    told = answer.json()
+    group = db.query(main.ConnectGroup).filter_by(ref=told["ref"]).one()
+    assert told == {"ref": group.ref, "name": "Skye in May",
+                    "photo_url": None, "people": 1, "role": "admin"}
+    assert "@" not in answer.text
+    assert (group.created_by_id, group.name_set_by_id, group.key_version,
+            group.closed_at) == (asha.id, asha.id, 1, None)
+
+    line = db.query(main.ConnectGroupMessage).filter_by(
+        group_id=group.id).one()
+    assert (line.kind, line.text, line.subject_id, line.sender_id) == (
+        "system", "created", asha.id, None)
+
+    members = _members(db, group.id)
+    assert set(members) == {asha.id} | {f.id for f in friends}
+    mine = members[asha.id]
+    assert (mine.role, mine.status, mine.first_key_version,
+            mine.invited_by_id) == ("admin", "active", 1, None)
+    assert mine.joined_at and mine.first_message_id <= line.id
+    for friend in friends:
+        row = members[friend.id]
+        assert (row.role, row.status, row.invited_by_id) == (
+            "member", "invited", asha.id)
+        assert row.invited_at
+        # Not in it yet, so nothing says from where they may read; and no
+        # notice has gone out.
+        assert (row.joined_at, row.first_message_id, row.first_key_version,
+                row.notified_at) == (None, None, None, None)
+
+    kinds = [a.kind for a in db.query(main.ConnectGroupAction)
+             .filter_by(user_id=asha.id)]
+    assert sorted(kinds) == ["create", "invite", "invite"]
+
+
+def test_create_with_nobody_invited_yet(db):
+    asha = _person(db)
+    answer = _create(asha)
+    assert (answer.status_code, answer.json()["people"]) == (200, 1)
+
+
+def test_create_counts_a_handle_sent_twice_once(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    answer = _create(asha, [ben, ben])
+    assert answer.status_code == 200, answer.text
+    assert db.query(main.ConnectGroupMember).filter_by(
+        user_id=ben.id).count() == 1
+    assert db.query(main.ConnectGroupAction).filter_by(
+        user_id=asha.id, kind="invite").count() == 1
+
+
+def test_create_refuses_everyone_it_may_not_invite_in_the_same_words(db):
+    """Were a block, a deleted account or a stranger told apart, one request
+    would reveal who blocked whom. One bad handle also stops the good ones."""
+    asha = _person(db)
+    good, blocked, blocker, deleted = (_friend(db, asha) for _ in range(4))
+    _block(db, asha, blocked)
+    _block(db, blocker, asha)
+    db.query(main.User).filter_by(id=deleted.id).update({"status": "Deleted"})
+    db.commit()
+    stranger = _person(db)
+    before = _rows(db)
+    answers = [_create(asha, [good, who]) for who in (
+        stranger, uuid.uuid4().hex, blocked, blocker, deleted,
+        # Not handles at all, and text no database can be asked about.
+        "", "\ud800", stranger.email, asha)]
+    assert {a.status_code for a in answers} == {400}
+    assert len({a.content for a in answers}) == 1
+    assert _rows(db) == before
+
+
+def test_create_refuses_a_friend_whose_card_is_gone(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    db.query(main.ConnectProfile).filter_by(user_id=ben.id).delete()
+    db.commit()
+    assert _create(asha, [ben]).status_code == 400
+
+
+def test_create_finds_matches_and_blocks_in_any_letter_case(db):
+    """Connect tables keep addresses as they were sent, and an older pair can
+    be stored the other way round because capitals sort first."""
+    asha = _person(db)
+    ben, cy = _person(db, "Ben"), _person(db, "Cy")
+    for low, high in ((ben, asha), (asha, cy)):
+        db.add(main.ConnectMatch(user_a=low.email.upper(), user_b=high.email,
+                                 created_at=main._now_str()))
+    db.commit()
+    assert _create(asha, [ben, cy]).status_code == 200
+    db.add(main.ConnectBlock(blocker_email=ben.email.upper(),
+                             blocked_email=asha.email.upper()))
+    db.commit()
+    assert _create(asha, [ben]).status_code == 400
+    assert _create(asha, [cy]).status_code == 200
+
+
+def test_create_can_invite_a_friend_with_an_old_card(db):
+    asha, old = _person(db), _with_old_card(db)
+    _match(db, asha, old)
+    assert _create(asha, [old]).status_code == 200
+    assert db.query(main.ConnectGroupMember).filter_by(
+        user_id=old.id, status="invited").count() == 1
+
+
+def test_create_never_guesses_between_two_accounts(legacy_case_twins, db):
+    """An old card at an address two accounts share could be either's."""
+    asha, old = _person(db), _with_old_card(db)
+    _match(db, asha, old)
+    db.add(main.User(user_name=uuid.uuid4().hex, email=old.email,
+                     password="x", role="User", status="Deleted"))
+    db.commit()
+    assert main._invitable(db, asha.email, asha.id, [old.handle]) == {}
+
+
+def test_create_invites_someone_with_two_cards_once(db):
+    """One card tied to the account, and one left behind at its address."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    spare = uuid.uuid4().hex
+    db.add(main.ConnectProfile(
+        user_email=ben.email.replace("@groups", "@Groups"),
+        display_name="Left behind", public_id=spare))
+    db.commit()
+    assert _create(asha, [ben.handle, spare]).status_code == 200
+    assert db.query(main.ConnectGroupMember).filter_by(
+        user_id=ben.id).count() == 1
+
+
+def test_create_refuses_more_people_than_a_group_holds(db):
+    asha = _person(db)
+    before = _rows(db)
+    full = [uuid.uuid4().hex for _ in range(50)]
+    too_many, unknown = _create(asha, full), _create(asha, full[1:])
+    assert (too_many.status_code, unknown.status_code) == (400, 400)
+    assert "50" in too_many.json()["detail"]
+    assert "50" not in unknown.json()["detail"]
+    assert _rows(db) == before
+
+
+def test_create_is_only_for_adults_with_a_card_and_no_restriction(db):
+    teen = _person(db, dob=f"{time.localtime().tm_year - 15}-01-01")
+    cardless = _person(db, card=False)
+    before = _rows(db)
+    assert client.post("/api/connect/groups", json={
+        "name": "Skye", "client_id": uuid.uuid4().hex}).status_code == 401
+    assert _create(teen).status_code == 403
+    assert _create(cardless).status_code == 404
+    for kind in ("connect_restricted", "suspended"):
+        held = _person(db)
+        db.add(main.ModerationAction(subject_email=held.email, kind=kind,
+                                     created_at=main._iso_now()))
+        db.commit()
+        refused = _create(held)
+        assert (refused.status_code, refused.json()["detail"]) == (
+            403, main._RESTRICTED_COPY)
+    assert _rows(db) == before
+
+
+def test_create_refuses_a_name_it_cannot_show_without_quoting_it(db):
+    asha = _person(db)
+    before = _rows(db)
+    for name in ("", "   ", "\u200b\u200d", "Q" * 61, "porn trip",
+                 # Only a rude word once the invisible part is gone...
+                 "po\u200brn trip",
+                 # ...and only a script tag then, too.
+                 "Skye <scr\u200bipt>"):
+        refused = _create(asha, name=name)
+        assert refused.status_code == 400, name
+        assert "name" in refused.json()["detail"].lower()
+        if name.strip():
+            assert name not in refused.json()["detail"]
+            assert "porn" not in refused.text and "QQ" not in refused.text
+    assert _rows(db) == before
+    assert _create(asha, name="Q" * 60).status_code == 200
+
+
+def test_create_needs_the_phones_own_id_for_the_attempt(db):
+    """And the refusal does not send the whole request back, name and all."""
+    asha = _person(db)
+    before = _rows(db)
+    for bad in (None, "", "   ", "short", "x" * 65, "has spaces in it"):
+        refused = _create(asha, client_id=bad)
+        assert refused.status_code == 400, bad
+        assert "Skye" not in refused.text
+    refused = client.post("/api/connect/groups", json={"name": "Skye"},
+                          headers=_headers(asha))
+    assert refused.status_code == 400 and "Skye" not in refused.text
+    assert _rows(db) == before
+
+
+def test_create_again_with_the_same_id_answers_with_the_same_group(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    again = {"client_id": uuid.uuid4().hex}
+    first = _create(asha, [ben], **again)
+    assert first.status_code == 200, first.text
+    # Even with both allowances gone: nothing new is being asked for.
+    _spent(db, asha, "create", 10)
+    _spent(db, asha, "invite", 50)
+    before = _rows(db)
+    retry = _create(asha, [ben], **again)
+    assert (retry.status_code, retry.content) == (200, first.content)
+    assert _rows(db) == before
+    # The id is this person's own: somebody else's is another group.
+    other = _create(_person(db), **again)
+    assert other.status_code == 200
+    assert other.json()["ref"] != first.json()["ref"]
+
+
+def test_create_again_counts_the_people_in_it_now(db):
+    asha = _person(db)
+    ben, cy, dee = (_friend(db, asha) for _ in range(3))
+    again = {"client_id": uuid.uuid4().hex}
+    _create(asha, [ben, cy, dee], **again)
+    group = db.query(main.ConnectGroup).filter_by(created_by_id=asha.id).one()
+    for joined in (ben, cy):
+        _set_member(db, group, joined, status="active")
+    db.query(main.User).filter_by(id=cy.id).update({"status": "Deleted"})
+    db.commit()
+    assert _create(asha, **again).json()["people"] == 2
+
+
+def test_create_again_after_the_group_closed_or_was_left_is_not_found(db):
+    for closed in (True, False):
+        asha = _person(db)
+        again = {"client_id": uuid.uuid4().hex}
+        assert _create(asha, **again).status_code == 200
+        group = db.query(main.ConnectGroup).filter_by(
+            created_by_id=asha.id).one()
+        if closed:
+            group.closed_at = main._now_str()
+            db.commit()
+        else:
+            _set_member(db, group, asha, status="left")
+        before = _rows(db)
+        refused = _create(asha, **again)
+        assert (refused.status_code, refused.json()) == (
+            404, {"detail": "Group not found"})
+        assert _rows(db) == before
+
+
+def _erase_groups_of(db, person):
+    """What is left of a group when its last member leaves: nothing."""
+    ids = [i for (i,) in db.query(main.ConnectGroup.id).filter_by(
+        created_by_id=person.id)]
+    for column in (main.ConnectGroupMessage.group_id,
+                   main.ConnectGroupMember.group_id, main.ConnectGroup.id):
+        db.query(column.class_).filter(column.in_(ids)).delete(
+            synchronize_session=False)
+    db.commit()
+
+
+def test_create_stops_at_ten_groups_a_day_even_if_they_are_gone(db):
+    asha = _person(db)
+    _spent(db, asha, "create", 9)
+    _spent(db, asha, "create", 5, hours_ago=25)      # yesterday's do not count
+    assert _create(asha).status_code == 200
+    _erase_groups_of(db, asha)
+    before = _rows(db)
+    assert _create(asha).status_code == 429
+    assert _rows(db) == before
+
+
+def test_create_stops_at_fifty_invitations_a_day_even_if_they_are_gone(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha)
+    _spent(db, asha, "invite", 48)
+    _spent(db, asha, "invite", 5, hours_ago=25)
+    assert _create(asha, [ben, cy]).status_code == 200
+    _erase_groups_of(db, asha)
+    before = _rows(db)
+    assert _create(asha, [ben]).status_code == 429
+    assert _rows(db) == before
+    assert _create(asha).status_code == 200          # inviting nobody is free
+
+
+def test_create_counts_this_requests_invitations_before_sending_any(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha)
+    _spent(db, asha, "invite", 49)
+    before = _rows(db)
+    assert _create(asha, [ben, cy]).status_code == 429
+    assert _rows(db) == before
+    assert _create(asha, [ben]).status_code == 200
+
+
+def test_create_costs_the_same_for_one_and_for_thirty(db):
+    asha = _person(db)
+    friends = [_friend(db, asha) for _ in range(30)]
+
+    def queries(invite):
+        main._TOKEN_VERSIONS.clear()     # or the second finds the session known
+        return _queries(db, lambda: answers.append(_create(asha, invite)))
+
+    answers = []
+    assert queries(friends[:1]) == queries(friends)
+    assert [a.status_code for a in answers] == [200, 200]
+
+
+def _together(monkeypatch, *calls):
+    """Send these at the same moment and return their answers. As two server
+    processes would handle them: the lock inside this one is taken away, and
+    each is held after its first look round until the other gets there too (or
+    has shown, by not coming, that the database is making it wait)."""
+    monkeypatch.setattr(main, "_PAIR_LOCK", contextlib.nullcontext())
+    meet, look = threading.Barrier(len(calls)), main._invitable
+
+    def look_then_wait(*args):
+        found = look(*args)
+        try:
+            meet.wait(2)
+        except threading.BrokenBarrierError:
+            pass
+        return found
+
+    monkeypatch.setattr(main, "_invitable", look_then_wait)
+    with ThreadPoolExecutor(len(calls)) as pool:
+        return [f.result(60) for f in [pool.submit(c) for c in calls]]
+
+
+def test_create_that_loses_a_race_with_its_own_retry_returns_that_group(
+        db, monkeypatch):
+    """SQLite has no row lock, so there the unique rule settles it."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    again = {"client_id": uuid.uuid4().hex}
+    monkeypatch.setattr(main, "_PAIR_LOCK", contextlib.nullcontext())
+    look, winner = main._invitable, []
+
+    def overtaken(*args):
+        monkeypatch.setattr(main, "_invitable", look)
+        winner.append(_create(asha, [ben], **again))
+        return look(*args)
+
+    monkeypatch.setattr(main, "_invitable", overtaken)
+    loser = _create(asha, [ben], **again)
+    assert winner[0].status_code == 200, winner[0].text
+    assert (loser.status_code, loser.content) == (200, winner[0].content)
+    assert db.query(main.ConnectGroup).filter_by(
+        created_by_id=asha.id).count() == 1
+    assert db.query(main.ConnectGroupAction).filter_by(
+        user_id=asha.id).count() == 2
+
+
+@pg_only
+def test_create_twice_at_once_makes_one_group(PG, monkeypatch):
+    """With one group left for today, so a retry that was counted would show."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        _spent(db, asha, "create", 9)
+        again = {"client_id": uuid.uuid4().hex}
+        answers = _together(monkeypatch, *[
+            lambda: _create(asha, [ben], **again)] * 2)
+        assert [a.status_code for a in answers] == [200, 200], answers
+        assert answers[0].content == answers[1].content
+        assert db.query(main.ConnectGroup).filter_by(
+            created_by_id=asha.id).count() == 1
+
+
+@pg_only
+def test_create_two_at_once_cannot_share_the_last_of_the_day(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        _spent(db, asha, "create", 9)
+        answers = _together(monkeypatch, *[lambda: _create(asha, [ben])] * 2)
+        assert sorted(a.status_code for a in answers) == [200, 429]
+        assert db.query(main.ConnectGroup).filter_by(
+            created_by_id=asha.id).count() == 1
+
+
+@pg_only
+def test_create_two_people_inviting_each_other_at_once_both_succeed(
+        PG, monkeypatch):
+    """Each request holds its own account and points at the other's: with the
+    wrong kind of lock they would wait for each other until one is killed."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        answers = _together(monkeypatch, lambda: _create(asha, [ben]),
+                            lambda: _create(ben, [asha]))
+        assert [a.status_code for a in answers] == [200, 200], answers
+
+
+@pg_only
+def test_create_refuses_the_same_on_postgres(PG, monkeypatch):
+    """Postgres cannot even be asked about some text, which must not turn a
+    refusal into an error."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        before = _rows(db)
+        answers = [_create(asha, [who]) for who in (
+            uuid.uuid4().hex, "\ud800", "a\u0000b", "caf\u00e9", "")]
+        assert {(a.status_code, a.content) for a in answers[:2] + answers[3:]
+                } == {(400, answers[0].content)}
+        assert answers[2].status_code == 400
+        assert _rows(db) == before
