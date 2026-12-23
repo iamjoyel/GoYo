@@ -714,6 +714,7 @@ could not be loaded.
 | `group_chat_page.dart` | The chat, a reversed list. Newest 50, older on scroll; `_reload` runs one at a time; an outbox sends in order, and one that failed stays with the same `client_id`. A 404 closes the page and says why |
 | `group_details_page.dart` | People, roles, invitations, name, photo, mute, report, leave (the only admin names a successor), close. Opened from the chat only, which it tells through `onLeaving` |
 | `create_group_page.dart` · `friend_picker.dart` · `group_photo.dart` | One `client_id` per page. After a lost answer it compares with the group that was made and puts right what they changed since |
+| `close_page.dart` | `closePage` pops down to and including one page, and does nothing once that page is gone. For a page that ends when an answer comes, which can be after Back |
 | `group_tiles.dart` · `group_lines.dart` | `ChatListRow` (one-to-one chats use it too), the invitation card, `latestFirst`; what a system line and a preview say |
 
 - Keys: `ConnectCrypto.encryptGroup` / `decryptGroup` / `refreshGroupKey`. They
@@ -721,10 +722,13 @@ could not be loaded.
   readable. On `key_changed` the page fetches the key and sends once more.
 - Live: pages listen to `ConnectService.events` and wait `ConnectService.burst`
   before reading again. A push opens a group through `AppRouting.openGroupRef`.
+- Chats read themselves again on every `ready` and change, so an answer can be
+  older than the screen. Both chats keep what came since, and look a message up
+  by its id before changing it: a read replaces the maps.
 - `MessageBubble(author:)` is the only difference between the two chats' bubbles.
 - Tests share `test/fake_group_server.dart`, one group that keeps what it is sent.
 
-`test/` — 198 test files (the count read 105 until 2026-12-05, long out of date) plus
+`test/` — 197 test files (the count read 105 until 2026-12-05, long out of date) plus
 `flutter_test_config.dart`, `test/support/contrast.dart` and `test/fixtures/`.
 
 ---
