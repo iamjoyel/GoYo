@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import Support from './Support';
 import type {
-  CaseMessage, CaseNote, CasePriority, CaseStatus, SupportConversationDetail,
+  CaseFileMeta, CaseMessage, CaseNote, CasePriority, CaseStatus,
+  SupportConversationDetail,
   SupportIdentity, SupportListResponse, SupportThreadDetail, SupportThreadSummary,
 } from '../api';
 import { PermsContext } from '../components/perms-context';
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   addGeneralNote: vi.fn(),
   supportIdentities: vi.fn(),
   uploadSupportFile: vi.fn(),
+  supportFileBlob: vi.fn(),
   sendNotice: vi.fn(),
   feedbackAssignees: vi.fn(),
 }));
@@ -140,7 +142,21 @@ const resolvedConv = (id: number): SupportConversationDetail => {
   };
 };
 
-const detail = (s: SupportThreadSummary, text: string): SupportThreadDetail => ({
+/** One case file as `_admin_file` sends it: a traveller's, still there. */
+const travellerFile = (ref: string): CaseFileMeta => ({
+  ref,
+  uploader: 'traveller',
+  content_type: 'image/jpeg',
+  bytes: 2048,
+  width: 800,
+  height: 600,
+  created_at: '2026-11-09T09:00:00',
+  deleted: false,
+});
+
+const detail = (
+  s: SupportThreadSummary, text: string, files: CaseFileMeta[] = [],
+): SupportThreadDetail => ({
   thread: {
     email: s.email,
     user_name: s.user_name,
@@ -149,7 +165,7 @@ const detail = (s: SupportThreadSummary, text: string): SupportThreadDetail => (
     resolved_at: null,
     updated_at: null,
   },
-  messages: [{ sender: 'user', text, created_at: '2026-11-09T09:00:00' }],
+  messages: [{ id: 1, sender: 'user', text, created_at: '2026-11-09T09:00:00', files }],
   // The by-address answer carries this; an empty list is the server saying
   // there are none, which is a different thing from not mentioning them.
   notes: [],
@@ -1071,5 +1087,76 @@ describe('the case a conversation belongs to', () => {
     expect(screen.getAllByRole('combobox').map(el => el.getAttribute('aria-label')))
       .toEqual(['Filter by kind', 'Filter by assignee', 'Assign this conversation',
         'Send as']);
+  });
+});
+
+/*
+ * What a traveller sent with their message.
+ *
+ * The server has always put a `files` array on every message of both
+ * transcripts -- `_admin_file` fills it from the case_files rows, for the
+ * by-address thread (main.py:8745) as well as the conversation. This page
+ * rendered `m.text` and nothing else, so an admin saw the words of a message
+ * whose whole point was the picture attached to it, with no sign that
+ * anything had come with it at all. The Moderation Centre got this right
+ * from the start; the inbox an admin actually lives in did not.
+ */
+describe('a picture sent with a message', () => {
+  it('offers the traveller\u2019s attachment on a general thread', async () => {
+    mocks.supportThread.mockResolvedValue(
+      detail(ANA, 'Ana: here is the screenshot', [travellerFile('ev-1')]));
+    renderWith();
+
+    await screen.findByText(/here is the screenshot/i);
+    // An offer, not a picture: fetching a traveller's file is an audited act
+    // (AuthedImage), so the tile waits to be asked.
+    expect(await screen.findByRole('button', { name: /show photo/i })).toBeInTheDocument();
+    // And nothing was fetched to draw it.
+    expect(mocks.supportFileBlob).not.toHaveBeenCalled();
+  });
+
+  it('offers the traveller\u2019s attachment on a case conversation', async () => {
+    // A case row first, so it is the one that auto-opens.
+    mocks.supportThreads.mockResolvedValue(listOf([ANA_CASE_A, ANA]));
+    mocks.conversationDetail.mockImplementation((id: number) => {
+      const view = convDetail(id, 'Ana: the photo is still up');
+      return Promise.resolve({
+        ...view,
+        messages: [{ ...view.messages[0], files: [travellerFile('ev-2')] }],
+      });
+    });
+    renderWith();
+
+    await screen.findByText(/the photo is still up/i);
+    expect(await screen.findByRole('button', { name: /show photo/i })).toBeInTheDocument();
+    expect(mocks.supportFileBlob).not.toHaveBeenCalled();
+  });
+
+  /* The sweep takes a solved case's bytes a week later, and the row stays
+     behind saying so. A tile offering to show one would be an offer the
+     server can only answer 410 to. */
+  it('says a swept attachment is gone instead of offering it', async () => {
+    mocks.supportThread.mockResolvedValue(
+      detail(ANA, 'Ana: here is the screenshot',
+             [{ ...travellerFile('ev-3'), deleted: true }]));
+    renderWith();
+
+    await screen.findByText(/here is the screenshot/i);
+    expect(await screen.findByText(/deleted a week after/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /show photo/i })).toBeNull();
+  });
+
+  /* Our own attachment is gated on nothing beyond case.view and is audited
+     nowhere, so holding it back would be a click in the way. */
+  it('loads our own attachment without being asked', async () => {
+    mocks.supportFileBlob.mockResolvedValue(new Blob(['x']));
+    mocks.supportThread.mockResolvedValue(
+      detail(ANA, 'Ana: here is the screenshot',
+             [{ ...travellerFile('ev-4'), uploader: 'admin' }]));
+    renderWith();
+
+    await screen.findByText(/here is the screenshot/i);
+    await waitFor(() => expect(mocks.supportFileBlob).toHaveBeenCalledWith('ev-4'));
+    expect(screen.queryByRole('button', { name: /show photo/i })).toBeNull();
   });
 });

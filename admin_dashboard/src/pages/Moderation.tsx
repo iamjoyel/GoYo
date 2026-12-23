@@ -16,6 +16,7 @@ import type {
   FeedbackAssignee, ReportCategory, SupportIdentity,
 } from '../api';
 import { AuthedImage } from '../components/AuthedImage';
+import { GoneTile, MessageFiles } from '../components/MessageFiles';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Lightbox } from '../components/Lightbox';
 import { LoadError } from '../components/LoadError';
@@ -194,14 +195,6 @@ const QUIET: CSSProperties = { fontSize: 12, color: 'var(--muted)' };
 
 /** AuthedImage's own tile, so a file whose bytes are gone leaves the grid
  *  even rather than a hole where a thumbnail would have been. */
-const GONE_TILE: CSSProperties = {
-  width: 140, height: 140, display: 'flex', flexDirection: 'column',
-  alignItems: 'center', justifyContent: 'center', gap: 6, padding: 10,
-  textAlign: 'center', borderRadius: 'var(--radius-sm)', background: 'var(--surface-3)',
-  border: '1px solid var(--border)', fontSize: '0.76rem', lineHeight: 1.3,
-  color: 'var(--faint)',
-};
-
 /* Stripped back to the picture, as on AuthedImage: the button is here so a
    keyboard can open the viewer, not to frame the image a second time. */
 const PICTURE_BUTTON: CSSProperties = {
@@ -1031,10 +1024,7 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
                    file was here. Asking for them is a 410, so there is
                    nothing to offer -- a tile whose only possible answer is a
                    failure is worse than saying what happened. */
-                <div key={item.ref} style={GONE_TILE}>
-                  <ImageOff size={18} />
-                  <span>Deleted a week after the case was solved</span>
-                </div>
+                <GoneTile key={item.ref} />
               ) : (
                 <AuthedImage
                   key={item.ref}
@@ -2172,35 +2162,8 @@ function Entry({ message, traveller, sensitive, onView }: {
     >
       <div style={mine ? OUT_BUBBLE : IN_BUBBLE}>
         {message.text && <div style={{ whiteSpace: 'pre-wrap' }}>{message.text}</div>}
-        {message.files.length > 0 && (
-          <div style={{
-            display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: message.text ? 8 : 0,
-          }}>
-            {message.files.map(item => (item.deleted ? (
-              <div key={item.ref} style={GONE_TILE}>
-                <ImageOff size={18} />
-                <span>Deleted a week after the case was solved</span>
-              </div>
-            ) : (
-              /* `eager` for our own attachment and never for theirs, which is
-                 AuthedImage's own rule. Ours needs no evidence.view and
-                 writes no timeline line, so holding it back would only be a
-                 click in the way; asking for a traveller's file writes an
-                 `evidence_viewed` line per admin, per file, per hour, so a
-                 transcript that eagerly loaded ten of their photos would
-                 stamp ten lines the instant the case was opened and "this
-                 admin viewed this evidence" would stop meaning anything. */
-              <AuthedImage
-                key={item.ref}
-                ref_={item.ref}
-                alt={`Attachment ${item.ref}`}
-                eager={item.uploader === 'admin'}
-                sensitive={sensitive}
-                onClick={() => onView(item)}
-              />
-            )))}
-          </div>
-        )}
+        <MessageFiles files={message.files} sensitive={sensitive}
+                      spaced={Boolean(message.text)} onView={onView} />
         <div style={BUBBLE_FOOT} title={message.created_at}>
           {from} · {timeAgo(message.created_at)}
         </div>
