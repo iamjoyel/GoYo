@@ -20618,12 +20618,13 @@ def _account_behind(db: Session, public_id: str) -> Optional[int]:
     person: for a group's admin acting on somebody already in it or invited,
     who may since have been blocked, unmatched or had their account deleted.
     Use _invitable to decide who may be asked in."""
-    # Cleaned as _group_for cleans a ref.
+    # Cleaned as _group_for cleans a ref, and only ASCII as in _invitable: half
+    # a surrogate pair, which a request's body can hold, cannot be looked up.
     handle = sanitize_text(public_id or "").strip()
     card = (db.query(ConnectProfile.user_id,
                      func.lower(ConnectProfile.user_email))
               .filter(ConnectProfile.public_id == handle).first()
-            if handle else None)
+            if handle and handle.isascii() else None)
     if card is None or card[0] is not None:
         return card and card[0]
     # An older card, tied by address alone: nobody's if two accounts share it,
@@ -20779,18 +20780,21 @@ def connect_group_accept(ref: str, request: Request,
         db.add(line)
         db.flush()
         # They read from their own line on, and what counts is a message's
-        # number, not when it was saved. Sending need not hold the group's lock:
+        # number, not when it was saved:
         # - One numbered before the line was sent before they joined. It stays
         #   hidden even if it is saved after this commits.
         # - One numbered after the line is theirs, even if it is saved before
         #   this commits, and counts as unread.
-        # What a lower number cannot keep out is an old key: a message sealed
-        # with a version from before first_key_version, but numbered after the
-        # line, could never be opened by them. So sending must check
-        # key_version and save the message under one lock on the group's row.
+        # Sending checks key_version and saves the message under the group's
+        # lock, as this does. Otherwise a message sealed with a version from
+        # before first_key_version could be numbered after the line, and they
+        # could never open it.
         mine.joined_at = mine.responded_at
         mine.first_message_id = mine.last_read_id = line.id
         mine.first_key_version = group.key_version
+        # Whoever invited them may have deleted their account since, and have
+        # been the only admin.
+        _ensure_admin(db, group)
         db.flush()                       # so that they are counted below
     # Before the commit, after which every row would be read again.
     answer = _group_out(group, mine,
@@ -20810,6 +20814,206 @@ def connect_group_decline(ref: str, request: Request,
     _answer_invitation(mine, social_groups.DECLINED)
     db.commit()
     return {"ok": True}
+
+# ── Groups: leaving, removing, roles ─────────────────────────────────────────
+# Open to somebody restricted, all three: they reach nobody, and a restriction
+# must not hold a person in a group. Each takes the group's lock and no other.
+
+class GroupLeaveSchema(BaseModel):
+    # Whom a group's only admin puts in charge: a profile handle.
+    successor_id: Optional[str] = None
+
+class GroupRoleSchema(BaseModel):
+    role: str
+
+def _group_standing(db: Session, group_id: int) -> list:
+    """Everybody in the group, as (user_id, role, joined_at, live) rows, where
+    `live` is whether their account is Active. One that is deleted is still in
+    it: it can be restored for 30 days, and its membership with it."""
+    member = ConnectGroupMember
+    return (db.query(member.user_id, member.role, member.joined_at,
+                     (User.status == "Active").label("live"))
+              .join(User, User.id == member.user_id)
+              .filter(member.group_id == group_id,
+                      member.status == social_groups.ACTIVE).all())
+
+def _give_group_role(db: Session, member: "ConnectGroupMember",
+                     role: str) -> None:
+    """Make this member an admin, or no longer one, with its line in the chat.
+    The key stays as it is, since they can read the group either way. Only
+    under _lock_group; does not commit."""
+    member.role = role
+    db.add(ConnectGroupMessage(
+        group_id=member.group_id, kind="system", subject_id=member.user_id,
+        text="made_admin" if role == social_groups.ADMIN else "unmade_admin",
+        created_at=_now_str()))
+
+def _ensure_admin(db: Session, group: "ConnectGroup",
+                  successor: Optional[int] = None) -> None:
+    """Give the group an admin if nobody whose account is Active is one:
+    `successor` (an account id the caller has checked is Active and in it), or
+    else whoever has been in it longest. For anything that may take the last
+    one away or bring somebody into a group without one.
+
+    When every account left in it is deleted, one of those has to be an admin
+    instead: any of them may be restored, and a group with people in it must
+    have somebody to run it. Only under _lock_group; does not commit."""
+    db.flush()                           # to see what the caller changed
+    people = _group_standing(db, group.id)
+    people = [p for p in people if p.live] or people
+    if any(p.role == social_groups.ADMIN for p in people):
+        return
+    if successor is None:
+        successor = social_groups.next_admin(
+            (p.user_id, p.joined_at) for p in people)
+    if successor is not None:
+        _give_group_role(db, db.query(ConnectGroupMember).filter(
+            ConnectGroupMember.group_id == group.id,
+            ConnectGroupMember.user_id == successor).one(),
+            social_groups.ADMIN)
+
+def _end_membership(db: Session, group: "ConnectGroup",
+                    member: "ConnectGroupMember", status: str) -> bool:
+    """Take somebody out of the group, as LEFT or REMOVED, with its line in the
+    chat; False when they are not in it (social/groups.py). How often they
+    declined is kept, for may_invite. Only under _lock_group; does not commit.
+
+    What is said from here on is closed to them by the version number alone:
+    a new message is sealed with the group's current version, and the key of a
+    version is made when a member first asks for it. So no key is made here."""
+    if not social_groups.may_move(member.status, status):
+        return False
+    member.status = status
+    member.role = social_groups.MEMBER
+    member.left_at = _now_str()
+    group.key_version += 1
+    db.add(ConnectGroupMessage(group_id=group.id, kind="system", text=status,
+                               subject_id=member.user_id,
+                               created_at=member.left_at))
+    return True
+
+def _erase_group(db: Session, group: "ConnectGroup") -> Optional[int]:
+    """Erase a group nobody is in any more, with everything in it, open
+    invitations included. Returns what to give _run_media_job_now after the
+    commit, for its photo. Only under _lock_group; does not commit, and `group`
+    must not be used afterwards.
+
+    Two things stay on purpose: the counted actions, or making a group and
+    leaving it would reset the daily limits, and reports about the group."""
+    db.flush()          # so that no change is left to write to a row now gone
+    group_id, photo = group.id, group.photo_url
+    # One by one: SQLite follows a foreign key only when asked, and is not.
+    db.query(ConnectGroupMessageLike).filter(
+        ConnectGroupMessageLike.message_id.in_(
+            select(ConnectGroupMessage.id)
+            .where(ConnectGroupMessage.group_id == group_id))).delete(
+                synchronize_session=False)
+    for table in (ConnectGroupMessage, ConnectGroupKey, ConnectGroupMember):
+        db.query(table).filter(table.group_id == group_id).delete(
+            synchronize_session=False)
+    db.query(ConnectGroup).filter(ConnectGroup.id == group_id).delete(
+        synchronize_session=False)
+    # After the group, which would otherwise still be using its photo.
+    job = enqueue_media_deletion(db, [photo], reason="group_erased")
+    return job.id if job else None
+
+@_one_at_a_time
+def _leave_group(request: Request, db: Session, ref: str,
+                 successor_id: Optional[str]) -> Optional[int]:
+    """connect_group_leave up to its commit; returns _erase_group's answer."""
+    _, uid = _group_caller(request, db)
+    group, mine = _group_for(db, uid, ref, lock=True)
+    others = [p for p in _group_standing(db, group.id) if p.user_id != uid]
+    successor = None
+    if (successor_id is not None and mine.role == social_groups.ADMIN
+            and not any(p.live and p.role == social_groups.ADMIN
+                        for p in others)):
+        # Also when nobody else is in it: whoever they named may have left a
+        # moment ago, and they did not ask for the group to be erased.
+        successor = _account_behind(db, successor_id)
+        if not any(p.live and p.user_id == successor for p in others):
+            raise HTTPException(
+                status_code=409,
+                detail="Choose someone who is in the group to be its admin.")
+    job_id = None
+    if others:
+        _end_membership(db, group, mine, social_groups.LEFT)
+        _ensure_admin(db, group, successor)
+    else:
+        job_id = _erase_group(db, group)
+    db.commit()
+    return job_id
+
+@app.post("/api/connect/groups/{ref}/leave")
+def connect_group_leave(ref: str, request: Request,
+                        data: Optional[GroupLeaveSchema] = None,
+                        db: Session = Depends(get_db)):
+    """Leave a group. Its only admin may name who takes over, and otherwise the
+    longest-standing member does; from anybody else a name is ignored. When the
+    last person leaves, the group is erased."""
+    job_id = _leave_group(request, db, ref, data and data.successor_id)
+    # Out here because deleting a file can be slow, and _one_at_a_time would
+    # make everybody else wait for it.
+    _run_media_job_now(job_id)
+    return {"ok": True}
+
+def _group_member_or_404(db: Session, group: "ConnectGroup",
+                         uid: Optional[int]) -> "ConnectGroupMember":
+    """This account's row in the group, if they are in it. The same refusal for
+    everybody else, so it does not say who was invited or who left."""
+    member = db.query(ConnectGroupMember).filter(
+        ConnectGroupMember.group_id == group.id,
+        ConnectGroupMember.user_id == uid,
+        ConnectGroupMember.status == social_groups.ACTIVE).first()
+    if member is None:
+        raise HTTPException(status_code=404, detail="Member not found")
+    return member
+
+@app.delete("/api/connect/groups/{ref}/members/{public_id}")
+@_one_at_a_time
+def connect_group_member_remove(ref: str, public_id: str, request: Request,
+                                db: Session = Depends(get_db)):
+    """Take somebody out of the group, another admin included. The caller is an
+    admin and stays, so there is always one left."""
+    _, uid = _group_caller(request, db)
+    group, _ = _group_for(db, uid, ref, need="admin", lock=True)
+    member = _group_member_or_404(db, group, _account_behind(db, public_id))
+    if member.user_id == uid:
+        raise HTTPException(status_code=400,
+                            detail="To go yourself, leave the group instead.")
+    _end_membership(db, group, member, social_groups.REMOVED)
+    db.flush()                           # so that they are not counted below
+    answer = {"ok": True,
+              "people": _group_sizes(db, [group.id]).get(group.id, 1)}
+    db.commit()
+    return answer
+
+@app.put("/api/connect/groups/{ref}/members/{public_id}/role")
+@_one_at_a_time
+def connect_group_member_role(ref: str, public_id: str, data: GroupRoleSchema,
+                              request: Request, db: Session = Depends(get_db)):
+    """Make a member an admin, or an admin a member again, themselves included.
+    Asked for the role they have, the same answer and nothing written."""
+    _, uid = _group_caller(request, db)
+    group, _ = _group_for(db, uid, ref, need="admin", lock=True)
+    if data.role not in (social_groups.ADMIN, social_groups.MEMBER):
+        raise HTTPException(status_code=400,
+                            detail="Choose either admin or member.")
+    member = _group_member_or_404(db, group, _account_behind(db, public_id))
+    live = {p.user_id: p.role for p in _group_standing(db, group.id) if p.live}
+    if member.user_id not in live:
+        # Nobody can run a group, or stop, while their account is deleted.
+        raise HTTPException(status_code=404, detail="Member not found")
+    if member.role != data.role:
+        # The caller is an admin, so the only one can only be the caller.
+        if (data.role == social_groups.MEMBER
+                and list(live.values()).count(social_groups.ADMIN) == 1):
+            raise HTTPException(
+                status_code=409,
+                detail="The group needs an admin. Make someone else one first.")
+        _give_group_role(db, member, data.role)
+    db.commit()
+    return {"ok": True, "role": data.role}
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
