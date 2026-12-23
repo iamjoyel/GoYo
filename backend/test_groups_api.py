@@ -795,6 +795,10 @@ def test_create_refuses_a_name_it_cannot_show_without_quoting_it(db):
     for name in ("", "   ", "\u200b\u200d", "Q" * 61, "porn trip",
                  # Only a rude word once the invisible part is gone...
                  "po\u200brn trip",
+                 # ...or once the parts a name may keep are looked past: a
+                 # joiner, a mark, a letter that draws nothing...
+                 "po\u200crn trip", "po\u200drn trip", "po\ufe0frn trip",
+                 "po\u034frn trip", "po\u3164rn trip",
                  # ...and only a script tag then, too.
                  "Skye <scr\u200bipt>"):
         refused = _create(asha, name=name)
@@ -805,6 +809,17 @@ def test_create_refuses_a_name_it_cannot_show_without_quoting_it(db):
             assert "porn" not in refused.text and "QQ" not in refused.text
     assert _rows(db) == before
     assert _create(asha, name="Q" * 60).status_code == 200
+
+
+def test_create_refuses_an_absurd_name_before_working_through_it(db, monkeypatch):
+    """The work is done under a lock other people wait for."""
+    asha = _person(db)
+    def _never(raw):
+        raise AssertionError("the whole of it was worked through")
+    monkeypatch.setattr(main.social_groups, "clean_name", _never)
+    refused = _create(asha, name="Q" * 100_000)
+    assert refused.status_code == 400
+    assert "QQ" not in refused.text
 
 
 def test_create_needs_the_phones_own_id_for_the_attempt(db):

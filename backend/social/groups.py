@@ -195,6 +195,14 @@ def _visible(ch: str) -> bool:
                 or unicodedata.category(ch) == "Mn")
 
 
+def as_read(name: str) -> str:
+    """The name without the parts that draw nothing by themselves, for checking
+    its words: a joiner kept for a spelling can also split a rude word in two.
+    Never stored or shown, since a real spelling may need them."""
+    return "".join(ch for ch in name if ch.isspace() or _visible(ch)
+                   and unicodedata.category(ch) not in _UNSEEN)
+
+
 def clean_name(raw) -> Optional[str]:
     """A group name fit to show and store, or None when there is not one: not
     text, nothing visible after cleaning, or longer than NAME_MAX. Too long is

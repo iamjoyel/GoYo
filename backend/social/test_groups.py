@@ -342,6 +342,12 @@ def test_an_offset_is_converted_not_dropped():
                              now.isoformat()) == "too_soon"
 
 
+def test_the_letters_read_past_what_draws_nothing():
+    for hidden in ("\u200c", "\u200d", "\ufe0f", "\u034f", "\u3164", "\u2800"):
+        assert groups.as_read(f"Sk{hidden}ye trip") == "Skye trip"
+    assert groups.as_read("Skye & May 2027") == "Skye & May 2027"
+
+
 def test_a_time_outside_the_calendar_is_unreadable_not_a_crash():
     assert groups.may_invite("declined", 1, "0001-01-01T00:00:00+14:00",
                              "2026-12-23T12:00:00") == "too_soon"

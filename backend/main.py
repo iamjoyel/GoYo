@@ -20257,13 +20257,17 @@ def _group_name(raw: str) -> str:
     """A group name fit to store, or the 400 to send, which never repeats what
     was typed. Everything is judged after the invisible characters are gone:
     they could be hiding a rude word, or a script tag from sanitize_text."""
-    name = social_groups.clean_name(sanitize_text(raw))
+    name = None
+    # Room for sixty characters' worth of joined emoji and no more: the work
+    # below reads every character, while other people wait for the lock.
+    if len(raw) <= social_groups.NAME_MAX * 20:
+        name = social_groups.clean_name(sanitize_text(raw))
     if name is None or sanitize_text(name) != name:
         raise HTTPException(
             status_code=400,
             detail=("Give the group a name of up to "
                     f"{social_groups.NAME_MAX} characters."))
-    if contains_banned_words(name):
+    if contains_banned_words(social_groups.as_read(name)):
         raise HTTPException(status_code=400,
                             detail="Group name contains inappropriate language")
     return name
