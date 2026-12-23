@@ -16849,8 +16849,9 @@ class PushDevice(Base):
 
 # ── Groups: tables ───────────────────────────────────────────────────────────
 # People are named by users.id and never by address, so a changed login email
-# moves nothing here. When an account is erased its memberships and likes go
-# with it; what it wrote or set stays for the others, with nobody named.
+# moves nothing here. When an account is erased its memberships, likes and
+# counted actions go with it; what it wrote or set stays for the others, with
+# nobody named.
 # The rules (who may do what, how a status moves) are social/groups.py.
 
 class ConnectGroup(Base):
@@ -16934,7 +16935,11 @@ class ConnectGroupKey(Base):
                                        name="_group_key_version_uc"),)
 
 class ConnectGroupMessage(Base):
-    """One message in a group, or one line the server wrote ("Asha joined")."""
+    """One message in a group, or one line the server added ("Asha joined").
+
+    Such a line is stored as what happened and to whom, never as a sentence:
+    a name written into it would still be there after that account is erased.
+    """
     __tablename__ = "connect_group_messages"
     id = Column(Integer, primary_key=True, index=True)
     group_id = Column(Integer, ForeignKey("connect_groups.id", ondelete="CASCADE"),
@@ -16942,9 +16947,14 @@ class ConnectGroupMessage(Base):
     # None for a system line, and for a message whose account was erased.
     sender_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"),
                        index=True, nullable=True)
+    # Whom a system line is about; None on a message. The name is looked up
+    # when the line is read.
+    subject_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"),
+                        index=True, nullable=True)
     kind = Column(String, nullable=False)        # text | system
     # Ciphertext when `encrypted` is set, sealed with the group key of
-    # `key_version`. System lines are the server's own words, in the clear.
+    # `key_version`. For a system line, the event code instead: created |
+    # joined | left | removed | made_admin | unmade_admin | renamed | photo
     text = Column(String)
     encrypted = Column(Boolean, default=False)
     key_version = Column(Integer, nullable=True)
@@ -16974,6 +16984,27 @@ class ConnectGroupMessageLike(Base):
     created_at = Column(String)
     __table_args__ = (UniqueConstraint("message_id", "user_id",
                                        name="_group_like_once_uc"),)
+
+class ConnectGroupAction(Base):
+    """One group made or one invitation sent, kept to count the daily limits
+    (GROUPS_PER_DAY and INVITES_PER_DAY in social/groups.py).
+
+    The groups and memberships cannot be counted instead. A group is erased
+    when its last member leaves, so making one, inviting and leaving would
+    reset both limits; and cancelling and inviting again reuses one row, so it
+    would count once. For the same reason this row has no link to the group.
+    Nor does it say who was invited: a count does not need to know, and it
+    would be a record of who asked whom that outlives the group.
+    """
+    __tablename__ = "connect_group_actions"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                     nullable=False)
+    kind = Column(String, nullable=False)        # create | invite
+    created_at = Column(String, nullable=False)
+    # Starts with user_id, so that column needs no index of its own.
+    __table_args__ = (Index("ix_connect_group_actions_user_kind_at",
+                            "user_id", "kind", "created_at"),)
 
 # ── Push notifications: sending ──────────────────────────────────────────────
 # The five things that notify someone -- a match, a chat message, an intro, a

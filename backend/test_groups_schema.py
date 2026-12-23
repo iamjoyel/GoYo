@@ -2,10 +2,12 @@
 an account goes.
 
 What these hold, on SQLite and, in CI, on Postgres too:
-  * the five tables exist with the unique rules the routes rely on: a retried
+  * the tables exist with the unique rules the routes rely on: a retried
     create or send never makes a second row, and one person has one membership;
   * deleting an account takes its memberships and likes with it, and leaves other
-    people's groups and messages standing with nobody named as the sender;
+    people's groups and messages standing with nobody named as the sender, or
+    in a line such as "joined";
+  * erasing a group does not erase what was counted against the daily limits;
   * people are named by users.id only, never by address;
   * a database from before groups gains the tables and safety_reports.group_id
     when the app starts, and starting again changes nothing.
@@ -45,7 +47,8 @@ from sqlalchemy.pool import StaticPool  # noqa: E402
 _PG = os.getenv("GOYO_TEST_POSTGRES_URL")
 NOW = "2026-12-23 10:00:00"
 GROUP_TABLES = ("connect_groups", "connect_group_members", "connect_group_keys",
-                "connect_group_messages", "connect_group_message_likes")
+                "connect_group_messages", "connect_group_message_likes",
+                "connect_group_actions")
 
 
 def teardown_module(module):
@@ -161,15 +164,27 @@ def test_each_link_says_what_happens_when_its_target_goes(engine):
         ("connect_group_keys", "group_id"): (*group, "CASCADE"),
         ("connect_group_messages", "group_id"): (*group, "CASCADE"),
         ("connect_group_messages", "sender_id"): (*user, "SET NULL"),
+        ("connect_group_messages", "subject_id"): (*user, "SET NULL"),
         ("connect_group_message_likes", "message_id"):
             ("connect_group_messages", "id", "CASCADE"),
         ("connect_group_message_likes", "user_id"): (*user, "CASCADE"),
+        ("connect_group_actions", "user_id"): (*user, "CASCADE"),
     }
 
 
 def test_the_newest_messages_of_one_group_have_an_index(engine):
     assert ["group_id", "id"] in [
         ix["column_names"] for ix in inspect(engine).get_indexes("connect_group_messages")]
+
+
+def test_counting_one_persons_day_has_an_index(engine):
+    assert ["user_id", "kind", "created_at"] in [
+        ix["column_names"] for ix in inspect(engine).get_indexes("connect_group_actions")]
+
+
+def test_a_counted_action_says_only_who_what_and_when():
+    assert {c.name for c in main.ConnectGroupAction.__table__.columns} == {
+        "id", "user_id", "kind", "created_at"}
 
 
 def test_no_group_column_is_named_like_an_address():
@@ -241,6 +256,34 @@ def test_one_person_likes_a_message_once(db):
         db.flush()
 
 
+def test_the_columns_the_rules_stand_on_are_never_empty(db):
+    """Two NULLs are never equal, so a row without one of these would slip past
+    the unique rule meant to stop it."""
+    me, other = _user(db), _user(db)
+    group = _group(db, me)
+    message = _message(db, group, me)
+    db.commit()
+    rows = {
+        main.ConnectGroupMember: dict(group_id=group.id, user_id=other,
+                                      role="member", status="invited"),
+        main.ConnectGroupKey: dict(group_id=group.id, version=1, wrapped_key="k"),
+        main.ConnectGroupMessage: dict(group_id=group.id, kind="text"),
+        main.ConnectGroupMessageLike: dict(message_id=message.id, user_id=other),
+        main.ConnectGroupAction: dict(user_id=me, kind="invite", created_at=NOW),
+    }
+    for model, row in rows.items():
+        table = model.__table__
+        db.execute(table.insert().values(**row))       # whole, it is accepted
+        db.rollback()
+        for column in row:
+            with pytest.raises(IntegrityError) as refused:
+                db.execute(table.insert().values(**{**row, column: None}))
+            db.rollback()
+            said = str(refused.value.orig)
+            assert re.search("not.null", said, re.I) and column in said, (
+                table.name, column, said)
+
+
 def test_a_new_row_starts_with_the_values_the_rules_count_from(db):
     me = _user(db)
     group = _group(db, me)
@@ -258,11 +301,15 @@ def test_a_deleted_account_leaves_the_group_and_its_messages_standing(db):
     _member(db, group, gone, role="admin")
     _member(db, group, stays, invited_by_id=gone)
     theirs, mine = _message(db, group, gone), _message(db, group, stays)
+    joined = _message(db, group, None, kind="system", text="joined",
+                      subject_id=gone, encrypted=False, client_id=None)
     for who in (gone, stays):
         db.add(main.ConnectGroupMessageLike(message_id=mine.id, user_id=who,
                                             created_at=NOW))
+        db.add(main.ConnectGroupAction(user_id=who, kind="invite", created_at=NOW))
     db.commit()
     group_id, theirs_id, mine_id = group.id, theirs.id, mine.id
+    joined_id = joined.id
 
     db.execute(text("DELETE FROM users WHERE id = :i"), {"i": gone})
     db.commit()
@@ -273,12 +320,15 @@ def test_a_deleted_account_leaves_the_group_and_its_messages_standing(db):
     assert [like.user_id for like in db.query(main.ConnectGroupMessageLike)] == [stays]
     assert db.get(main.ConnectGroupMessage, theirs_id).sender_id is None
     assert db.get(main.ConnectGroupMessage, mine_id).sender_id == stays
+    line = db.get(main.ConnectGroupMessage, joined_id)
+    assert (line.text, line.subject_id) == ("joined", None)
+    assert [a.user_id for a in db.query(main.ConnectGroupAction)] == [stays]
     group = db.get(main.ConnectGroup, group_id)
     assert (group.created_by_id, group.name_set_by_id, group.photo_set_by_id) == (
         None, None, None)
 
 
-def test_an_erased_group_takes_everything_in_it(db):
+def test_an_erased_group_takes_everything_in_it_but_not_the_daily_count(db):
     me = _user(db)
     group = _group(db, me)
     _member(db, group, me)
@@ -286,13 +336,16 @@ def test_an_erased_group_takes_everything_in_it(db):
     db.add(main.ConnectGroupKey(group_id=group.id, version=1, wrapped_key="k",
                                 created_at=NOW))
     db.add(main.ConnectGroupMessageLike(message_id=message.id, user_id=me, created_at=NOW))
+    db.add(main.ConnectGroupAction(user_id=me, kind="create", created_at=NOW))
     db.commit()
 
     db.execute(text("DELETE FROM connect_groups"))
     db.commit()
 
+    # Making a group, inviting and leaving would otherwise reset the limits.
     for table in GROUP_TABLES:
-        assert db.execute(text(f"SELECT count(*) FROM {table}")).scalar() == 0, table
+        left = db.execute(text(f"SELECT count(*) FROM {table}")).scalar()
+        assert left == (1 if table == "connect_group_actions" else 0), table
 
 
 # ── The deploy: an old database meets this code ──────────────────────────────
