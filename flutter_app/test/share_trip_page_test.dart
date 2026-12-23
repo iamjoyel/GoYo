@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_app/groups/group_api.dart';
 import 'package:flutter_app/services/secure_http.dart' as http;
 import 'package:flutter_app/trips/share_trip_page.dart';
+import 'package:flutter_app/widgets/soft.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/testing.dart';
@@ -85,6 +86,13 @@ void main() {
     await tester.tap(find.text(words));
     await settle(tester);
   }
+
+  // It used to end at the gutter, and the shadows of its cards with it.
+  testWidgets('what scrolls reaches both edges of the screen', (tester) async {
+    await open(tester);
+    expect(tester.getSize(find.byType(CustomScrollView)).width, 400);
+    expect(tester.getTopLeft(find.byType(SoftGroup)).dx, greaterThan(15));
+  });
 
   testWidgets('it goes to a friend, without the stay', (tester) async {
     await open(tester);

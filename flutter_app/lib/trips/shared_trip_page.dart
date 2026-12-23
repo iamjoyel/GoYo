@@ -85,6 +85,7 @@ class _SharedTripPageState extends State<SharedTripPage> {
             plan: trip.plan,
             travelMode: tripTravelMode(trip.plan.summary, trip.payload),
             userEmail: widget.email,
+            shared: true,
           ),
         ),
       );
@@ -265,10 +266,11 @@ class _SharedTripPageState extends State<SharedTripPage> {
       case 'spot':
         return _spot(trip.places[leg.placeId], leg, time, length);
       case 'travel':
-        final mode = legTravelMode(leg, trip.plan.summary, trip.payload);
-        if (mode == null && leg.distanceKm == null && minutes == null) {
+        // To or from the stay they kept to themselves.
+        if (leg.distanceKm == null && minutes == null) {
           return const SizedBox.shrink();
         }
+        final mode = legTravelMode(leg, trip.plan.summary, trip.payload);
         final (icon, name) = switch (mode) {
           'walking' => (Icons.directions_walk_rounded, 'walk'),
           'cycling' => (Icons.directions_bike_rounded, 'cycle'),

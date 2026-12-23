@@ -41,6 +41,16 @@ void main() {
     expect(find.text('Free to explore'), findsNWidgets(2));
     expect(find.textContaining(' am'), findsNothing);
     expect(find.textContaining('km'), findsNothing);
+    expect(find.text('drive'), findsNothing);
+  });
+
+  testWidgets("the map of somebody else's trip has nothing to complete",
+      (tester) async {
+    await open(tester);
+    await tester.tap(find.bySemanticsLabel('Map').first);
+    await settle(tester);
+    expect(find.text('Day 1 · tap a spot to see it'), findsOneWidget);
+    expect(find.textContaining('done'), findsNothing);
   });
 
   testWidgets('a copy is saved, and their own open trip stays as it was',

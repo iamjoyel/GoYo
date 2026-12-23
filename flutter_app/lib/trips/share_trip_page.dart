@@ -175,44 +175,46 @@ class _ShareTripPageState extends State<ShareTripPage> {
       child: Scaffold(
         backgroundColor: GoYo.ground,
         body: SafeArea(
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: gutter),
-            child: Column(
-              children: [
-                const SizedBox(height: GoYoSpace.md),
-                SoftPageHeader(
+          child: Column(
+            children: [
+              const SizedBox(height: GoYoSpace.md),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: gutter),
+                child: SoftPageHeader(
                   title: 'Share trip',
                   onBack: () => Navigator.maybePop(context),
                 ),
-                const SizedBox(height: GoYoSpace.sm),
-                Expanded(child: _content()),
-                if (_problem != null) ...[
-                  const SizedBox(height: GoYoSpace.sm),
-                  SoftNotice.error(message: _problem!),
-                ],
+              ),
+              const SizedBox(height: GoYoSpace.sm),
+              Expanded(child: _content(gutter)),
+              if (_problem != null)
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: GoYoSpace.md),
-                  child: SoftButton.primary(
-                    label: _unsure
-                        ? 'Try again'
-                        : _to.length > 1
-                            ? 'Send to ${_to.length} chats'
-                            : 'Send',
-                    icon: Icons.send_rounded,
-                    expand: true,
-                    loading: _sending,
-                    onPressed: ready ? _send : null,
-                  ),
+                  padding: EdgeInsets.fromLTRB(gutter, GoYoSpace.sm, gutter, 0),
+                  child: SoftNotice.error(message: _problem!),
                 ),
-              ],
-            ),
+              Padding(
+                padding: EdgeInsets.symmetric(
+                    horizontal: gutter, vertical: GoYoSpace.md),
+                child: SoftButton.primary(
+                  label: _unsure
+                      ? 'Try again'
+                      : _to.length > 1
+                          ? 'Send to ${_to.length} chats'
+                          : 'Send',
+                  icon: Icons.send_rounded,
+                  expand: true,
+                  loading: _sending,
+                  onPressed: ready ? _send : null,
+                ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  Widget _content() {
+  Widget _content(double gutter) {
     final chats = _chats, failure = _failure;
     final wanted = _search.text.trim().toLowerCase();
     final shown = [
@@ -221,80 +223,86 @@ class _ShareTripPageState extends State<ShareTripPage> {
     ];
     return CustomScrollView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      // Inside what scrolls, which would cut the shadows off at the gutter.
       slivers: [
-        SliverToBoxAdapter(child: _header()),
-        if (failure != null)
-          SliverToBoxAdapter(
-            child: failure.gone
-                ? const SoftEmptyState(
-                    icon: Icons.badge_rounded,
-                    title: 'Make your traveller card first',
-                    message: 'You share trips with the friends you make in '
-                        'Connect. Open it to make your card.',
-                  )
-                : SoftNotice.error(
-                    title: "Couldn't load your chats",
-                    message: failure.message,
-                    action: SoftButton.secondary(
-                        label: 'Try again', compact: true, onPressed: _load),
+        SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: gutter),
+          sliver: SliverMainAxisGroup(slivers: [
+            SliverToBoxAdapter(child: _header()),
+            if (failure != null)
+              SliverToBoxAdapter(
+                child: failure.gone
+                    ? const SoftEmptyState(
+                        icon: Icons.badge_rounded,
+                        title: 'Make your traveller card first',
+                        message: 'You share trips with the friends you make in '
+                            'Connect. Open it to make your card.',
+                      )
+                    : SoftNotice.error(
+                        title: "Couldn't load your chats",
+                        message: failure.message,
+                        action: SoftButton.secondary(
+                            label: 'Try again', compact: true, onPressed: _load),
+                      ),
+              )
+            else if (chats == null)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(GoYoSpace.xxl),
+                  child: Center(
+                      child: CircularProgressIndicator(color: GoYo.accent)),
+                ),
+              )
+            else ...[
+              if (_groupsFailure != null)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
+                    child: SoftNotice.error(
+                      title: "Couldn't load your groups",
+                      message: _groupsFailure!.message,
+                      action: SoftButton.secondary(
+                          label: 'Try again', compact: true, onPressed: _load),
+                    ),
                   ),
-          )
-        else if (chats == null)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.all(GoYoSpace.xxl),
-              child: Center(
-                  child: CircularProgressIndicator(color: GoYo.accent)),
-            ),
-          )
-        else ...[
-          if (_groupsFailure != null)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
-                child: SoftNotice.error(
-                  title: "Couldn't load your groups",
-                  message: _groupsFailure!.message,
-                  action: SoftButton.secondary(
-                      label: 'Try again', compact: true, onPressed: _load),
                 ),
-              ),
-            ),
-          if (chats.isEmpty && _groupsFailure == null)
-            const SliverToBoxAdapter(
-              child: SoftEmptyState(
-                icon: Icons.person_add_alt_rounded,
-                title: 'Nobody to share with yet',
-                message: 'You can share with travellers you are connected with '
-                    'and with your groups. Find some in Connect.',
-              ),
-            ),
-          if (chats.isNotEmpty)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
-                child: SoftField(
-                  controller: _search,
-                  hint: 'Search friends and groups',
-                  prefixIcon: Icons.search_rounded,
-                  textInputAction: TextInputAction.search,
-                  onChanged: (_) => setState(() {}),
+              if (chats.isEmpty && _groupsFailure == null)
+                const SliverToBoxAdapter(
+                  child: SoftEmptyState(
+                    icon: Icons.person_add_alt_rounded,
+                    title: 'Nobody to share with yet',
+                    message: 'You can share with travellers you are connected with '
+                        'and with your groups. Find some in Connect.',
+                  ),
                 ),
+              if (chats.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: GoYoSpace.sm),
+                    child: SoftField(
+                      controller: _search,
+                      hint: 'Search friends and groups',
+                      prefixIcon: Icons.search_rounded,
+                      textInputAction: TextInputAction.search,
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+                ),
+              if (chats.isNotEmpty && shown.isEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.all(GoYoSpace.xl),
+                    child: Text('No friend or group by that name.',
+                        textAlign: TextAlign.center, style: GoYoType.subtle),
+                  ),
+                ),
+              SliverList.builder(
+                itemCount: shown.length,
+                itemBuilder: (context, i) => _row(shown[i]),
               ),
-            ),
-          if (chats.isNotEmpty && shown.isEmpty)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.all(GoYoSpace.xl),
-                child: Text('No friend or group by that name.',
-                    textAlign: TextAlign.center, style: GoYoType.subtle),
-              ),
-            ),
-          SliverList.builder(
-            itemCount: shown.length,
-            itemBuilder: (context, i) => _row(shown[i]),
-          ),
-        ],
+            ],
+          ]),
+        ),
       ],
     );
   }
