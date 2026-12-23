@@ -43,6 +43,8 @@ Every new route takes the account from the token (`_caller`, then the account's 
 
 ## PR 1 — Backend: groups (`feat/social-travel-1-groups-api`)
 
+**Tasks 1–18 are done** (see the commits on the branch). Added on the way: a DELETE route for the photo, 30 name or photo changes an hour, time limits on dead database connections, and notices sent after the answer on two threads.
+
 ### Task 1 — Group rules as a pure module
 - **Files:** new `backend/social/__init__.py`, `backend/social/groups.py`, `backend/social/test_groups.py`
 - **Change:** constants `MAX_PEOPLE=50`, `GROUPS_PER_DAY=10`, `INVITES_PER_DAY=50`, `MESSAGES_PER_MINUTE=30`, `REINVITE_AFTER_DAYS=7`, `MAX_DECLINES=2`; `can(role, action) -> bool`; `may_invite(status, declines, responded_at, now) -> refusal|None`; `next_admin(members) -> user_id|None` (longest-standing); `clean_name(raw)` (trim, 1–60 characters, control characters out)

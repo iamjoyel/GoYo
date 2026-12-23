@@ -70,7 +70,7 @@ Spot photos and links are looked up when the trip is opened, not stored, so a sp
 
 Rejected: wrapping the key separately for each member, as one-to-one chat does. The server can open both, so it adds joining failures without adding protection.
 
-**Blocks inside a shared group.** Blocking someone does not remove either person. The blocker sees "Message from someone you blocked" in place of that person's messages and trips. Nothing changes for the blocked person, so the group never reveals a block. New invitations across a block are refused.
+**Blocks inside a shared group.** Blocking someone does not remove either person. The blocker sees "Message from someone you blocked" in place of that person's messages and trips. Nothing changes for the blocked person, so the group never reveals a block. New invitations across a block are refused, and blocking somebody takes back the open ones you sent them.
 
 **Messages in this release:** text, replies, likes, edit, delete, trip cards and system lines ("Asha joined"). They load in pages. **Voice notes in groups are left out** and can follow; one-to-one voice notes are untouched.
 
@@ -99,7 +99,7 @@ Pushes keep the house rule: they say that something happened, never who or what.
 
 ### 5. Safety and privacy
 
-- Connect's 18+ rule, traveller card, restrictions and bans apply to every group and sharing route.
+- Connect's 18+ rule, traveller card, restrictions and bans apply to every group and sharing route. An account found to be under 18 later keeps its place in its groups, but is not shown, counted or told of anything.
 - Group names, trip titles and messages go through the existing banned-word check; group photos through the existing photo check.
 - Members see each other's first name, photo and handle. Full profiles still need a match. No response carries an email address.
 - A message, a group (name or photo) or a trip can be reported. The server reads the reported message itself, so the evidence cannot be altered by the reporter. Reports land in the existing Safety queue.
