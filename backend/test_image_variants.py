@@ -325,12 +325,20 @@ def test_a_failed_lookup_keeps_the_file_and_the_saved_edit(shared, monkeypatch):
 
 
 def test_every_image_column_is_checked_before_a_shared_file_is_deleted():
+    import reconcile_media
     checked = {(c.class_.__tablename__, c.key) for c in main._upload_columns()}
     stored = {(t.name, col.name) for t in main.Base.metadata.tables.values()
-              for col in t.columns if col.name.endswith("image_url")}
+              for col in t.columns if col.name.endswith(("image_url", "photo_url"))}
     assert stored <= checked, \
         f"add these to _upload_columns, or their shared files can be deleted: " \
         f"{sorted(stored - checked)}"
+    # The report of files nothing uses cannot import main, so it has a list of
+    # its own: a column missing there is reported as rubbish to delete.
+    listed = {f"SELECT {col} FROM {table} WHERE {col} IS NOT NULL"
+              for table, col in checked}
+    assert listed <= set(reconcile_media.REFERENCE_QUERIES), \
+        f"add these to reconcile_media.REFERENCE_QUERIES: " \
+        f"{sorted(listed - set(reconcile_media.REFERENCE_QUERIES))}"
 
 
 def test_an_unshared_highlight_image_is_still_cleaned_up():

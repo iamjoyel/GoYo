@@ -12,6 +12,7 @@ GOYO_DATABASE_URL points at a scratch file.
 """
 import collections
 import contextlib
+import io
 import json
 import os
 import random
@@ -44,6 +45,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
 from social import groups as social_groups  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from PIL import Image  # noqa: E402
 from sqlalchemy import create_engine, event, func, text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
@@ -192,7 +194,8 @@ def _clean_up(db):
         key = func.lower(column) if values is emails else column
         db.query(column.class_).filter(key.in_(values)).delete(
             synchronize_session=False)
-    db.query(main.MediaDeletionJob).filter_by(reason="group_erased").delete()
+    db.query(main.MediaDeletionJob).filter(main.MediaDeletionJob.reason.in_(
+        ("group_erased", "group_photo_replaced", "group_photo_unsaved"))).delete()
     db.commit()
     main._TOKEN_VERSIONS.clear()
 
@@ -2281,7 +2284,8 @@ def _in_group(person, method, group, path, **body):
     """The answer to this person's request about the group, sent with `body`
     when there is one."""
     return client.request(
-        method, f"/api/connect/groups/{getattr(group, 'ref', group)}/{path}",
+        method, f"/api/connect/groups/{getattr(group, 'ref', group)}/{path}"
+        .rstrip("/"),                    # with no path, the group itself
         # Written out for the reason _create gives.
         **({"content": json.dumps(body)} if body else {}),
         headers={**_headers(person), "content-type": "application/json"})
@@ -2909,3 +2913,598 @@ def test_leave_remove_and_role_are_the_same_on_postgres(PG, monkeypatch):
         test_role_changes_hands_and_the_key_stays(db)
         test_leave_remove_and_role_in_any_order_never_lose_the_admin(
             db, monkeypatch, 4)
+
+
+# ── Details, name, photo, mute, close ────────────────────────────────────────
+
+GROUP_KEYS = {"ref", "name", "photo_url", "people", "role"}
+DETAIL_KEYS = GROUP_KEYS | {"muted", "muted_until", "created_at", "members",
+                            "invited"}
+
+
+def _details(person, group):
+    return _in_group(person, "GET", group, "")
+
+
+def _seen(person, group):
+    """The group as this person's phone is shown it, which never holds an
+    address or a birth date."""
+    answer = _details(person, group)
+    assert answer.status_code == 200, answer.text
+    assert "@" not in answer.text and BORN not in answer.text
+    return answer.json()
+
+
+def _rename(person, group, name="Harris in June"):
+    return _in_group(person, "PATCH", group, "", name=name)
+
+
+def _jpeg(shade=90):
+    out = io.BytesIO()
+    Image.new("RGB", (48, 48), (shade, 120, 60)).save(out, "JPEG")
+    return out.getvalue()
+
+
+def _set_photo(person, group, image=None):
+    return client.post(
+        f"/api/connect/groups/{getattr(group, 'ref', group)}/photo",
+        files={"file": ("p.jpg", image or _jpeg(), "image/jpeg")},
+        headers=_headers(person))
+
+
+def _drop_photo(person, group):
+    return _in_group(person, "DELETE", group, "photo")
+
+
+def _mute(person, group, **body):
+    # `body` may be empty, which _in_group would not send at all.
+    return client.put(
+        f"/api/connect/groups/{getattr(group, 'ref', group)}/mute",
+        content=json.dumps(body),
+        headers={**_headers(person), "content-type": "application/json"})
+
+
+def _unmute(person, group):
+    return _in_group(person, "DELETE", group, "mute")
+
+
+def _close(person, group):
+    return _in_group(person, "DELETE", group, "")
+
+
+# What this section adds -> (the call, what social/groups.py calls it).
+NEW_ROUTES = {"details": (_details, "read"), "rename": (_rename, "edit_group"),
+              "photo": (_set_photo, "edit_group"),
+              "drop photo": (_drop_photo, "edit_group"),
+              "mute": (_mute, "mute"), "unmute": (_unmute, "mute"),
+              "close": (_close, "close")}
+
+
+@pytest.fixture
+def storage(monkeypatch):
+    """Uploads kept in memory, and the safety check answered by the test:
+    `verdict` is what it says, `meanwhile` is called while it is thinking."""
+    kept = SimpleNamespace(files={}, verdict="safe", meanwhile=lambda: None)
+
+    def check(image):
+        kept.meanwhile()
+        return kept.verdict, None
+
+    monkeypatch.setattr(main, "_put_object", lambda key, data, *rest:
+                        kept.files.__setitem__(key, data))
+    monkeypatch.setattr(main, "_delete_object_key",
+                        lambda key: kept.files.pop(key, None))
+    monkeypatch.setattr(main.image_safety, "check", check)
+    return kept
+
+
+def _files_of(url):
+    return set(main.media_object_keys(url))
+
+
+def _photo_of(db, group):
+    """(the photo, who set it)"""
+    db.rollback()
+    return tuple(db.query(main.ConnectGroup.photo_url,
+                          main.ConnectGroup.photo_set_by_id)
+                 .filter_by(id=group.id).one())
+
+
+def _give_photo(db, storage, group):
+    """Put a photo in place without a request; returns its URL."""
+    url = f"/uploads/{uuid.uuid4().hex}.jpg"
+    storage.files.update(dict.fromkeys(_files_of(url), b"old"))
+    db.query(main.ConnectGroup).filter_by(id=group.id).update(
+        {"photo_url": url})
+    db.commit()
+    return url
+
+
+def _jobs_for(db, url):
+    """Why this file was queued for deletion, once for each time it was."""
+    db.rollback()
+    return [reason for (reason,) in db.query(main.MediaDeletionJob.reason)
+            .filter(main.MediaDeletionJob.all_keys.contains(
+                url.split("/")[-1]))]
+
+
+def test_details_photo_mute_and_close_are_only_for_who_may(db, storage):
+    """Nobody outside learns that the group is there, and a member changes
+    only what is their own."""
+    asha = _person(db)
+    member, invited, outsider, left, removed = (_person(db) for _ in range(5))
+    group = _group(db, asha, member)
+    for person, status in ((invited, "invited"), (left, "left"),
+                           (removed, "removed")):
+        _join(db, group, person, status=status, role="admin")
+    _give_photo(db, storage, group)
+    before, files = _everything(db), dict(storage.files)
+    for name, (call, action) in NEW_ROUTES.items():
+        for person in (invited, outsider, left, removed):
+            refused, made_up = call(person, group), call(person, "made-up")
+            assert _told(refused) == NO_GROUP, name
+            assert refused.content == made_up.content
+        may = social_groups.can("member", action)
+        assert may == (name in ("details", "mute", "unmute"))
+        if not may:
+            assert call(member, group).status_code == 403, name
+    for method, path in (("GET", ""), ("PATCH", ""), ("DELETE", ""),
+                         ("DELETE", "/photo"), ("PUT", "/mute"),
+                         ("DELETE", "/mute")):
+        assert client.request(method, f"/api/connect/groups/{group.ref}{path}",
+                              json={"name": "x"}).status_code == 401
+    assert client.post(f"/api/connect/groups/{group.ref}/photo", files={
+        "file": ("p.jpg", _jpeg(), "image/jpeg")}).status_code == 401
+    assert _everything(db) == before
+    assert storage.files == files
+
+    for name, (call, _) in NEW_ROUTES.items():       # closing it is the last
+        if name in ("details", "mute", "unmute"):
+            assert call(member, group).status_code == 200, name
+        assert call(asha, group).status_code == 200, name
+
+
+def test_details_photo_mute_and_close_for_somebody_restricted(db, storage):
+    """They may read, be left in peace, take a photo off and close the group.
+    A new name or photo is something they send to other people."""
+    asha = _person(db)
+    group = _group(db, asha)
+    _give_photo(db, storage, group)
+    _restrict(db, asha)
+    before = _everything(db)
+    assert _rename(asha, group).status_code == 403
+    assert _set_photo(asha, group).status_code == 403
+    assert _everything(db) == before
+    for call in (_details, _mute, _unmute, _drop_photo, _close):
+        assert call(asha, group).status_code == 200
+
+
+def test_details_show_an_admin_the_people_and_the_open_invitations(db):
+    asha, ben, cy, dee, gone = (
+        _person(db, name) for name in ("Asha", "Ben", "Cy", "Dee", "Gone"))
+    group = _group(db, asha, ben, cy, dee, gone, photo_url="/uploads/g.jpg")
+    _set_member(db, group, dee, role="admin")
+    # Dee has been in it longest, and Cy longer than Ben.
+    _joined(db, (group, dee), (group, asha), (group, cy), (group, ben),
+            (group, gone))
+    early, late, lost, no = (
+        _person(db, name) for name in ("Early", "Late", "Lost", "No"))
+    _invite(db, group, early, asha, "2026-12-01 10:00:00")
+    _invite(db, group, late, asha, "2026-12-02 10:00:00")
+    _invite(db, group, lost, asha)
+    for person, status in ((no, "declined"), (_person(db), "cancelled"),
+                           (_person(db), "left"), (_person(db), "removed")):
+        _join(db, group, person, status=status)
+    for person in (gone, lost):
+        _account(db, person, "Deleted")
+
+    told = _seen(asha, group)
+    made = db.query(main.ConnectGroup).filter_by(id=group.id).one()
+    assert set(told) == DETAIL_KEYS
+    members, invited = told.pop("members"), told.pop("invited")
+    assert told == {"ref": group.ref, "name": "Skye in May",
+                    "photo_url": "/uploads/g.jpg", "people": 4,
+                    "role": "admin", "muted": False, "muted_until": None,
+                    "created_at": made.created_at}
+    assert members == [
+        {"public_id": p.handle, "name": p.name, "photo_url": p.photo,
+         "role": role, "me": p is asha, "blocked": False}
+        for p, role in ((dee, "admin"), (asha, "admin"), (cy, "member"),
+                        (ben, "member"))]
+    assert invited == [
+        {"public_id": p.handle, "name": p.name, "photo_url": p.photo,
+         "invited_at": at} for p, at in ((late, "2026-12-02 10:00:00"),
+                                         (early, "2026-12-01 10:00:00"))]
+
+
+def test_details_show_a_member_no_invitations(db):
+    """Not even that there are any."""
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _group(db, asha, ben)
+    before = _details(ben, group)
+    _invite(db, group, _person(db), asha)
+    told = _seen(ben, group)
+    assert _details(ben, group).content == before.content
+    assert set(told) == DETAIL_KEYS
+    assert (told["invited"], told["role"], told["people"]) == ([], "member", 2)
+    assert [m["me"] for m in told["members"]] == [False, True]
+
+
+def test_details_show_a_block_to_the_blocker_alone(db):
+    asha, ben, cy = _person(db), _person(db, "Ben"), _person(db, "Cy")
+    group = _group(db, asha, ben, cy)
+    before = _details(ben, group).content
+    _block(db, asha, ben)
+
+    def blocked(person):
+        return {m["public_id"] for m in _seen(person, group)["members"]
+                if m["blocked"]}
+
+    assert blocked(asha) == {ben.handle}
+    assert blocked(ben) == blocked(cy) == set()
+    assert _details(ben, group).content == before
+
+
+def test_details_cost_the_same_for_one_and_for_fifty(db):
+    asha = _person(db)
+    small, big = _group(db, asha), _group(db, asha)
+    _fill(db, big, 29)
+    _fill(db, big, 20, status="invited")
+
+    def queries(group):
+        main._TOKEN_VERSIONS.clear()     # or the second finds the session known
+        return _queries(db, lambda: seen.append(_seen(asha, group)))
+
+    seen = []
+    assert queries(small) == queries(big)
+    assert [(len(s["members"]), len(s["invited"])) for s in seen] == [
+        (1, 0), (30, 20)]
+
+
+def test_details_cope_with_a_card_that_has_no_handle_yet(db):
+    """Giving it one commits, in the middle of building the answer."""
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _group(db, asha, ben)
+    db.query(main.ConnectProfile).filter_by(user_id=ben.id).update(
+        {"public_id": None})
+    db.commit()
+    told = _seen(asha, group)
+    assert (told["name"], told["people"]) == ("Skye in May", 2)
+    assert all(m["public_id"] for m in told["members"])
+
+
+def test_details_name_can_be_changed_and_the_group_is_told(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _group(db, asha, ben)
+    _set_member(db, group, ben, role="admin")
+    answer = _rename(ben, group, "  Harris \n in June ")
+    assert _told(answer) == (200, {
+        "ref": group.ref, "name": "Harris in June", "photo_url": None,
+        "people": 2, "role": "admin"})
+    assert _seen(asha, group)["name"] == "Harris in June"
+    assert _events(db, group) == [("renamed", ben.id)]
+
+    def set_by():
+        db.rollback()
+        return db.query(main.ConnectGroup.name_set_by_id).filter_by(
+            id=group.id).scalar()
+
+    assert set_by() == ben.id
+    # The same name from somebody else is not theirs to answer for.
+    before = _everything(db)
+    assert _rename(asha, group, "Harris in  June").json() == answer.json()
+    assert _everything(db) == before
+
+
+def test_details_name_that_cannot_be_shown_is_refused_unquoted(db):
+    asha = _person(db)
+    group = _group(db, asha)
+    before = _everything(db)
+    for name in ("", " \u200b ", "x" * 61, "y" * 100_000,
+                 "f\u200buck zebra"):
+        refused = _rename(asha, group, name)
+        assert refused.status_code == 400, name[:20]
+        assert "zebra" not in refused.text and "yyy" not in refused.text
+    assert _everything(db) == before
+
+
+def test_photo_is_set_and_the_one_it_replaces_is_deleted_once(db, storage):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _group(db, asha, ben)
+    _set_member(db, group, ben, role="admin")
+    first = _set_photo(asha, group)
+    assert first.status_code == 200, first.text
+    old = first.json()["photo_url"]
+    assert first.json() == {"ref": group.ref, "name": "Skye in May",
+                            "photo_url": old, "people": 2, "role": "admin"}
+    assert _photo_of(db, group) == (old, asha.id)
+    assert set(storage.files) == _files_of(old)
+    assert _jobs_for(db, old) == []
+
+    new = _set_photo(ben, group, _jpeg(10)).json()["photo_url"]
+    assert new != old
+    assert _photo_of(db, group) == (new, ben.id)
+    assert _seen(asha, group)["photo_url"] == new
+    assert set(storage.files) == _files_of(new)
+    assert (len(_jobs_for(db, old)), _jobs_for(db, new)) == (1, [])
+    assert _events(db, group) == [("photo", asha.id), ("photo", ben.id)]
+
+
+def test_photo_can_be_taken_off(db, storage):
+    asha = _person(db)
+    group = _group(db, asha)
+    before = _everything(db)
+    nothing = {"ref": group.ref, "name": "Skye in May", "photo_url": None,
+               "people": 1, "role": "admin"}
+    assert _told(_drop_photo(asha, group)) == (200, nothing)
+    assert _everything(db) == before
+
+    url = _set_photo(asha, group).json()["photo_url"]
+    for _ in range(2):
+        assert _told(_drop_photo(asha, group)) == (200, nothing)
+        assert _photo_of(db, group) == (None, None)
+        assert storage.files == {}
+        assert len(_jobs_for(db, url)) == 1
+        assert _events(db, group) == [("photo", asha.id)] * 2
+
+
+@pytest.mark.parametrize("change", [_set_photo, _drop_photo])
+def test_photo_another_row_still_shows_is_kept(db, storage, change):
+    asha = _person(db)
+    group, other = _group(db, asha), _group(db, asha)
+    url = _give_photo(db, storage, group)
+    db.query(main.ConnectGroup).filter_by(id=other.id).update(
+        {"photo_url": url})
+    db.commit()
+    assert change(asha, group).status_code == 200
+    assert _files_of(url) <= set(storage.files)
+    assert _jobs_for(db, url) == []
+    # The last one to let go of it is the one that deletes it.
+    assert _drop_photo(asha, other).status_code == 200
+    assert not _files_of(url) & set(storage.files)
+    assert len(_jobs_for(db, url)) == 1
+
+
+def test_photo_of_a_group_is_not_deleted_by_another_owner(db, storage):
+    """Whoever else held the same file and lets go of it."""
+    asha = _person(db)
+    url = _give_photo(db, storage, _group(db, asha))
+    main.release_upload(url)
+    assert _files_of(url) <= set(storage.files)
+    assert _jobs_for(db, url) == []
+
+
+@pytest.mark.parametrize("change", ["removed", "demoted", "closed"])
+def test_photo_of_somebody_no_longer_an_admin_is_refused_and_deleted(
+        db, storage, change):
+    """It happens while the picture is being looked at, which is slow: nobody
+    else may be kept waiting, and their answer has to be asked for again."""
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _group(db, asha, ben)
+    _set_member(db, group, ben, role="admin")
+    old = _give_photo(db, storage, group)
+    act = {"removed": lambda: _remove(asha, group, ben),
+           "demoted": lambda: _set_role(asha, group, ben, "member"),
+           "closed": lambda: _close(asha, group)}[change]
+    done = []
+
+    def meanwhile():
+        # A real request, which would wait for ever if this one held the lock.
+        assert not main._PAIR_LOCK.locked()
+        done.append(act().status_code)
+
+    storage.meanwhile = meanwhile
+    put, stored = main._put_object, []
+    main._put_object = lambda key, *rest: (stored.append(key), put(key, *rest))
+    try:
+        refused = _set_photo(ben, group)
+    finally:
+        main._put_object = put
+    assert done == [200]
+    assert refused.status_code == (403 if change == "demoted" else 404)
+    if change != "demoted":
+        assert _told(refused) == NO_GROUP
+    assert _photo_of(db, group)[0] == old
+    assert "photo" not in [what for what, _ in _events(db, group)]
+    assert len(stored) == 3
+    assert set(storage.files) == _files_of(old)
+    assert _jobs_for(db, stored[0]) == ["group_photo_unsaved"]
+
+
+def test_photo_that_could_not_be_saved_leaves_nothing_behind(
+        db, storage, monkeypatch):
+    asha = _person(db)
+    group = _group(db, asha)
+    old = _give_photo(db, storage, group)
+    before = _everything(db)
+
+    def broken(*args):
+        raise RuntimeError("pooler went away")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(main, "_group_sizes", broken)
+        with pytest.raises(RuntimeError):
+            _set_photo(asha, group)
+    assert _everything(db) == before
+    assert _jobs_for(db, old) == []
+    assert set(storage.files) == _files_of(old)
+
+
+def test_photo_is_checked_like_a_profile_photo(db, storage):
+    """Refused in the same words when it is unsafe and when the check is
+    unsure; let through when the check could not run."""
+    asha = _person(db)
+    group = _group(db, asha)
+    before = _everything(db)
+    for verdict, detail in (("rejected", main.PHOTO_REFUSED),
+                            ("uncertain", main.PHOTO_UNCONFIRMED)):
+        storage.verdict = verdict
+        refused = _set_photo(asha, group)
+        assert _told(refused) == (400, {"detail": detail})
+        profile = client.post(
+            "/api/app/user/profile-image", data={"email": asha.email},
+            files={"file": ("p.jpg", _jpeg(), "image/jpeg")},
+            headers=_headers(asha))
+        assert _told(profile) == _told(refused)
+    assert _set_photo(asha, group, b"not a picture at all").status_code == 400
+    assert _everything(db) == before
+    assert storage.files == {}
+    storage.verdict = "unchecked"
+    assert _set_photo(asha, group).status_code == 200
+
+
+def test_mute_lasts_for_the_hours_asked_and_is_the_callers_alone(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _group(db, asha, ben)
+    assert _told(_mute(ben, group)) == (200, {"ref": group.ref, "until": None})
+    assert _seen(ben, group)["muted"] and _listed(ben)["muted"]
+    assert _seen(ben, group)["muted_until"] is None
+    assert not _seen(asha, group)["muted"]
+
+    for hours in (0.5, 8, 24 * 365):
+        answer = _mute(ben, group, hours=hours)
+        until = answer.json()["until"]
+        assert _told(answer) == (200, {"ref": group.ref, "until": until})
+        assert "T" in until
+        assert abs(datetime.fromisoformat(until) - datetime.now()
+                   - timedelta(hours=hours)) < timedelta(minutes=1)
+        told = _seen(ben, group)
+        assert (told["muted"], told["muted_until"]) == (True, until)
+
+    # Once it has run out there is nothing left to show.
+    _set_member(db, group, ben,
+                muted_until=(datetime.now() - timedelta(minutes=1)).isoformat())
+    told = _seen(ben, group)
+    assert (told["muted"], told["muted_until"]) == (False, None)
+    assert not _listed(ben)["muted"]
+
+    _mute(ben, group)
+    for _ in range(2):
+        assert _told(_unmute(ben, group)) == (
+            200, {"ref": group.ref, "until": None})
+        row = _standing(db, group, ben)
+        assert (row["muted"], row["muted_until"]) == (False, None)
+    assert _lines(db, group) == []
+
+
+def test_mute_refuses_a_time_that_is_not_one(db):
+    asha = _person(db)
+    group = _group(db, asha)
+    before = _everything(db)
+    for hours in (0, -1, -0.0, float("nan"), float("inf"), float("-inf"),
+                  1e8, 1e300, "soon", [1]):
+        assert _mute(asha, group, hours=hours).status_code == 422, hours
+    assert _everything(db) == before
+
+
+def test_close_hides_the_group_from_everybody(db, storage):
+    """Its people get what a made-up group gives them, by every route."""
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    client_id = uuid.uuid4().hex
+    ref = _create(asha, [ben, cy], client_id=client_id).json()["ref"]
+    group = SimpleNamespace(ref=ref, id=db.query(
+        main.ConnectGroup.id).filter_by(ref=ref).scalar())
+    assert _answer(ben, group, "accept").status_code == 200
+    url = _set_photo(asha, group).json()["photo_url"]
+    before = _everything(db)
+    assert _told(_close(asha, group)) == DONE
+    # Everything but the group's own row is as it was.
+    after = _everything(db)
+    assert after[:-1] == before[:-1]
+    assert _photo_of(db, group) == (url, asha.id)
+    assert set(storage.files) == _files_of(url)
+
+    old_routes = [
+        lambda who, where: _send_invites(who, where, [asha]),
+        lambda who, where: _cancel(who, where, cy),
+        lambda who, where: _answer(who, where, "accept"),
+        lambda who, where: _answer(who, where, "decline"),
+        lambda who, where: _leave(who, where),
+        lambda who, where: _remove(who, where, ben),
+        lambda who, where: _set_role(who, where, ben, "admin")]
+    for person in (asha, ben, cy):
+        assert _list(person) == {"groups": [], "invitations": []}
+        for call in old_routes + [call for call, _ in NEW_ROUTES.values()]:
+            refused, made_up = call(person, group), call(person, "made-up")
+            assert _told(refused) == NO_GROUP
+            assert refused.content == made_up.content
+    assert _told(_create(asha, [ben, cy], client_id=client_id)) == NO_GROUP
+    assert _everything(db) == after
+
+
+@pg_only
+def test_close_racing_a_new_name_never_renames_a_closed_group(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha, ben = _person(db), _person(db, "Ben")
+
+        def two_admins():
+            group = _group(db, asha, ben)
+            _set_member(db, group, ben, role="admin")
+            return group
+
+        def name_now(group):
+            db.rollback()
+            return db.query(main.ConnectGroup.name).filter_by(
+                id=group.id).scalar()
+
+        def close(session):
+            main._lock_group(session, group.id).closed_at = main._now_str()
+
+        group = two_admins()
+        assert _told(_overtaken_by(
+            PG, close, lambda: _rename(ben, group))) == NO_GROUP
+        assert (name_now(group), _lines(db, group)) == ("Skye in May", [])
+
+        # And at the same moment, where either may be first.
+        group = two_admins()
+        renamed, closed = _together(
+            monkeypatch, lambda: _rename(ben, group),
+            lambda: _close(asha, group), at="_group_for")
+        assert _told(closed) == DONE
+        assert renamed.status_code in (200, 404)
+        won = renamed.status_code == 200
+        assert name_now(group) == ("Harris in June" if won else "Skye in May")
+        assert _events(db, group) == ([("renamed", ben.id)] if won else [])
+        assert _told(_rename(ben, group)) == NO_GROUP
+
+
+@pg_only
+def test_photo_by_two_admins_at_once_keeps_one_file(PG, monkeypatch, storage):
+    """Each has to let go of what is really there when its turn comes, or the
+    loser's file would stay with nothing pointing at it."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha, ben = _person(db), _person(db, "Ben")
+        group = _group(db, asha, ben)
+        _set_member(db, group, ben, role="admin")
+        old = _give_photo(db, storage, group)
+        answers = _together(
+            monkeypatch, lambda: _set_photo(asha, group),
+            lambda: _set_photo(ben, group), at="_group_for")
+        assert [a.status_code for a in answers] == [200, 200]
+        shown, _ = _photo_of(db, group)
+        (lost,) = {a.json()["photo_url"] for a in answers} - {shown}
+        assert set(storage.files) == _files_of(shown)
+        assert [len(_jobs_for(db, u)) for u in (old, lost, shown)] == [1, 1, 0]
+
+
+@pg_only
+def test_details_photo_mute_and_close_are_the_same_on_postgres(
+        PG, monkeypatch, storage):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        test_details_show_an_admin_the_people_and_the_open_invitations(db)
+        test_details_show_a_block_to_the_blocker_alone(db)
+        test_details_cope_with_a_card_that_has_no_handle_yet(db)
+        test_details_name_can_be_changed_and_the_group_is_told(db)
+        test_photo_is_set_and_the_one_it_replaces_is_deleted_once(db, storage)
+        test_mute_lasts_for_the_hours_asked_and_is_the_callers_alone(db)
+        test_mute_refuses_a_time_that_is_not_one(db)
+        storage.files.clear()
+        test_close_hides_the_group_from_everybody(db, storage)
+        for change in ("removed", "demoted", "closed"):
+            storage.files.clear()
+            test_photo_of_somebody_no_longer_an_admin_is_refused_and_deleted(
+                db, storage, change)

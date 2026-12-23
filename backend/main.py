@@ -863,13 +863,15 @@ def _upload_columns():
     """Every column that stores an upload (app_config's hero_image aside).
 
     A new one must be added here, or a file it shares can be deleted out from
-    under it; test_image_variants.py fails when an *image_url column is
-    missing. A function, not a constant: ConnectProfile is defined far below.
+    under it; test_image_variants.py fails when an *image_url or *photo_url
+    column is missing. A function, not a constant: ConnectProfile is defined
+    far below.
     """
     return (Place.image_url, Highlight.image_url, Destination.image_url,
             User.profile_image_url, ConnectProfile.main_image_url,
             ConnectProfile.profile_image_url,
-            ConnectProfile.traveler_image_url, VisitPhoto.image_url)
+            ConnectProfile.traveler_image_url, VisitPhoto.image_url,
+            ConnectGroup.photo_url)
 
 
 def _upload_in_use(db: Session, url: str) -> bool:
@@ -13210,13 +13212,14 @@ def _my_visit_photo(db: Session, uid: int, place_id: int, photo_id: int,
     return q.first()
 
 
-def _drop_unsaved_upload(db: Session, url: str) -> None:
+def _drop_unsaved_upload(db: Session, url: str,
+                         reason: str = "visit_photo_unsaved") -> None:
     """Queue a file this request stored but did not keep: the re-check after
     the upload refused it, the photo went away meanwhile, or the commit
     failed. Best effort -- the caller re-raises what went wrong either way."""
     try:
         db.rollback()
-        job = enqueue_media_deletion(db, [url], reason="visit_photo_unsaved")
+        job = enqueue_media_deletion(db, [url], reason=reason)
         job_id = job.id if job is not None else None
         db.commit()
     except Exception:  # noqa: BLE001 -- an orphan costs little; the error matters
@@ -21014,6 +21017,182 @@ def connect_group_member_role(ref: str, public_id: str, data: GroupRoleSchema,
         _give_group_role(db, member, data.role)
     db.commit()
     return {"ok": True, "role": data.role}
+
+# ── Groups: details, name, photo, mute, close ────────────────────────────────
+# A new name or photo reaches everybody in the group, so somebody restricted
+# may not set one. The rest is open to them, for the reasons given above. The
+# routes that change something take the group's lock and no other.
+
+class GroupNameSchema(BaseModel):
+    name: str
+
+class GroupMuteSchema(BaseModel):
+    # None: until they unmute it. NaN would pass a plain comparison.
+    hours: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+
+@app.get("/api/connect/groups/{ref}")
+def connect_group_details(ref: str, request: Request,
+                          db: Session = Depends(get_db)):
+    """One group as somebody in it sees it, with its people: admins first, then
+    whoever has been in it longest. Open invitations, newest first, are shown to
+    admins only. The number of queries does not grow with either list."""
+    caller, uid = _group_caller(request, db)
+    group, mine = _group_for(db, uid, ref)
+    statuses = [social_groups.ACTIVE]
+    if mine.role == social_groups.ADMIN:
+        statuses.append(social_groups.INVITED)
+    member = ConnectGroupMember
+    # Columns, for the reason connect_groups gives, and only accounts that are
+    # Active, as in _group_sizes.
+    rows = (db.query(member.user_id, member.status, member.role,
+                     member.joined_at, member.invited_at)
+              .join(User, User.id == member.user_id)
+              .filter(member.group_id == group.id, member.status.in_(statuses),
+                      User.status == "Active").all())
+    members = sorted((r for r in rows if r.status == social_groups.ACTIVE),
+                     key=lambda r: (r.role != social_groups.ADMIN,
+                                    r.joined_at is None, r.joined_at or "",
+                                    r.user_id))
+    invited = sorted((r for r in rows if r.status == social_groups.INVITED),
+                     key=lambda r: (r.invited_at or "", r.user_id),
+                     reverse=True)
+    muted = _group_muted(mine)
+    # Before _people, which may commit: the group would then be read again.
+    out = {**_group_out(group, mine, len(members)), "muted": muted,
+           # Not an end that has already passed.
+           "muted_until": mine.muted_until if muted else None,
+           "created_at": group.created_at}
+    blocked = _blocked_ids(db, caller)
+    people = _people(db, {r.user_id for r in rows})
+    return {**out,
+            "members": [{**people[r.user_id], "role": r.role,
+                         "me": r.user_id == uid,
+                         "blocked": r.user_id in blocked}
+                        for r in members if r.user_id in people],
+            "invited": [{**people[r.user_id], "invited_at": r.invited_at}
+                        for r in invited if r.user_id in people]}
+
+@app.patch("/api/connect/groups/{ref}")
+@_one_at_a_time
+def connect_group_rename(ref: str, data: GroupNameSchema, request: Request,
+                         db: Session = Depends(get_db)):
+    """Change the group's name. Asked for the name it has, the same answer and
+    nothing written, so whoever chose it stays the one who answers for it."""
+    caller, uid = _group_caller(request, db)
+    _refuse_if_restricted(db, caller)
+    name = _group_name(data.name)
+    group, mine = _group_for(db, uid, ref, need="admin", lock=True)
+    if name != group.name:
+        group.name, group.name_set_by_id = name, uid
+        db.add(ConnectGroupMessage(group_id=group.id, kind="system",
+                                   text="renamed", subject_id=uid,
+                                   created_at=_now_str()))
+    # Before the commit, after which every row would be read again.
+    answer = _group_out(group, mine,
+                        _group_sizes(db, [group.id]).get(group.id, 1))
+    db.commit()
+    return answer
+
+@_one_at_a_time
+def _set_group_photo(db: Session, uid: int, ref: str,
+                     url: Optional[str]) -> Tuple[dict, Optional[int]]:
+    """Show the stored photo `url` for the group, or with None no photo, and
+    COMMIT. Judges the caller afresh under the group's lock. Returns the answer
+    to send and what to give _run_media_job_now, for the photo let go of."""
+    group, mine = _group_for(db, uid, ref, need="admin", lock=True)
+    job = None
+    if url != group.photo_url:           # else there was none to take off
+        old, group.photo_url = group.photo_url, url
+        group.photo_set_by_id = uid if url else None
+        db.add(ConnectGroupMessage(group_id=group.id, kind="system",
+                                   text="photo", subject_id=uid,
+                                   created_at=_now_str()))
+        job = enqueue_media_deletion(db, [old], reason="group_photo_replaced")
+    # Both before the commit, after which every row would be read again.
+    answer = _group_out(group, mine,
+                        _group_sizes(db, [group.id]).get(group.id, 1))
+    job_id = job.id if job else None
+    db.commit()
+    return answer, job_id
+
+@app.post("/api/connect/groups/{ref}/photo")
+def connect_group_photo(ref: str, request: Request,
+                        file: UploadFile = File(...),
+                        db: Session = Depends(get_db)):
+    """Set or replace the group's photo. It is checked as a Connect photo is:
+    refused when the check is unsure too, since there is nowhere to hold it."""
+    caller, uid = _group_caller(request, db)
+    _refuse_if_restricted(db, caller)
+    _group_for(db, uid, ref, need="admin")
+    # Checking and storing a photo is slow, so no lock is held meanwhile, and
+    # no transaction either. Whether they are still an admin is asked again
+    # once it is stored.
+    db.rollback()
+    url, _ = _store_upload(file, personal=True,
+                           gate=_own_photo_gate("group_photo", uid))
+    try:
+        answer, job_id = _set_group_photo(db, uid, ref, url)
+    except Exception:
+        _drop_unsaved_upload(db, url, reason="group_photo_unsaved")
+        raise
+    _run_media_job_now(job_id)
+    return answer
+
+@app.delete("/api/connect/groups/{ref}/photo")
+def connect_group_photo_remove(ref: str, request: Request,
+                               db: Session = Depends(get_db)):
+    """Take the group's photo off. With none there, the same answer and nothing
+    written."""
+    _, uid = _group_caller(request, db)
+    answer, job_id = _set_group_photo(db, uid, ref, None)
+    _run_media_job_now(job_id)           # out here as in connect_group_leave
+    return answer
+
+def _set_group_mute(request: Request, db: Session, ref: str, muted: bool,
+                    until: Optional[str]) -> dict:
+    """Silence the group for the caller, or stop; the answer connect_mute
+    gives. Nobody else is told."""
+    _, uid = _group_caller(request, db)
+    group, mine = _group_for(db, uid, ref, lock=True)
+    mine.muted, mine.muted_until = muted, until
+    answer = {"ref": group.ref, "until": until}
+    db.commit()
+    return answer
+
+@app.put("/api/connect/groups/{ref}/mute")
+@_one_at_a_time
+def connect_group_mute(ref: str, data: GroupMuteSchema, request: Request,
+                       db: Session = Depends(get_db)):
+    """Silence this group's phone notifications for the caller, for so many
+    hours or until they unmute it. Everything else still arrives."""
+    until = None
+    if data.hours is not None:
+        try:
+            # As _group_muted compares it.
+            until = (datetime.now() + timedelta(hours=data.hours)).isoformat()
+        except OverflowError:            # past the last year there is
+            raise HTTPException(status_code=422, detail="Malformed time")
+    return _set_group_mute(request, db, ref, True, until)
+
+@app.delete("/api/connect/groups/{ref}/mute")
+@_one_at_a_time
+def connect_group_unmute(ref: str, request: Request,
+                         db: Session = Depends(get_db)):
+    return _set_group_mute(request, db, ref, False, None)
+
+@app.delete("/api/connect/groups/{ref}")
+@_one_at_a_time
+def connect_group_close(ref: str, request: Request,
+                        db: Session = Depends(get_db)):
+    """Close the group for everybody in it or invited to it. There is no way
+    back: from now on _group_for answers as if it had never been."""
+    _, uid = _group_caller(request, db)
+    group, _ = _group_for(db, uid, ref, need="admin", lock=True)
+    # Its people, messages, keys and photo stay as they are for now, out of
+    # everybody's reach: how long to keep them is for the owner to decide.
+    group.closed_at = _now_str()
+    db.commit()
+    return {"ok": True}
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
