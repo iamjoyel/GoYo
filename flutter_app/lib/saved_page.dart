@@ -25,6 +25,7 @@ import 'widgets/trip_notes_popover.dart';
 import 'widgets/place_sheet.dart';
 import 'services/map_chooser.dart';
 import 'services/load_state.dart';
+import 'trips/share_trip_page.dart';
 
 /// How the page is presented:
 /// - [itinerary]: the trip planner, shown in the bottom-nav Itinerary tab.
@@ -62,6 +63,7 @@ class TripHeaderBar extends StatelessWidget {
     required this.saved,
     required this.onNotes,
     required this.onSave,
+    required this.onShare,
     required this.onEdit,
     required this.onFullMap,
     this.notesAnchorKey,
@@ -75,6 +77,7 @@ class TripHeaderBar extends StatelessWidget {
 
   final VoidCallback onNotes;
   final VoidCallback onSave;
+  final VoidCallback onShare;
   final VoidCallback onEdit;
   final VoidCallback onFullMap;
 
@@ -127,6 +130,7 @@ class TripHeaderBar extends StatelessWidget {
               onSave,
               highlighted: saved,
             ),
+            _action(Icons.send_rounded, 'Share', onShare),
             _action(Icons.edit_rounded, 'Edit', onEdit),
             _action(Icons.map_rounded, 'Full', onFullMap),
           ],
@@ -852,6 +856,34 @@ class _SavedPageState extends State<SavedPage> {
         content: Text('Saved on this device — available offline.')));
   }
 
+  void _shareTrip() {
+    final plan = _builtPlan;
+    if (plan == null) return;
+    final email = _userEmail;
+    if (email == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Sign in to share trips with friends')));
+      return;
+    }
+    // The one the server takes: the first place everybody may see.
+    final cover = plan.days
+        .expand((day) => day.legs)
+        .map((leg) => _placesById[leg.placeId])
+        .where((place) => place?.status == 'approved')
+        .firstOrNull;
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => ShareTripPage(
+          email: email,
+          plan: plan,
+          payload: _lastPayload,
+          coverUrl: cover?.imageUrl,
+        ),
+      ),
+    );
+  }
+
   /// Guided questionnaire flow ("Generate itinerary"). With [edit] it opens
   /// on the point-by-point answers overview instead of page one.
   Future<void> _openWizard({bool edit = false}) async {
@@ -1330,6 +1362,7 @@ class _SavedPageState extends State<SavedPage> {
       // the area and daily window so "Edit trip" shows what it was built
       // from. Shared with the Home screen's card, which restores the same
       // trip by a different route.
+      if (rec['shared_ref'] != null) forgetTripAnswers();
       restoreTripAnswers(payload);
     });
     ProximityAlertService.instance.syncWithPlan();
@@ -2123,6 +2156,7 @@ class _SavedPageState extends State<SavedPage> {
                   anchorKey: _notesAnchorKey,
                 ),
                 onSave: _saveCurrentLocally,
+                onShare: _shareTrip,
                 onEdit: () => _openWizard(edit: true),
                 // The map is the full-trip view now that the timeline itself
                 // handles visits, travel legs and completion.
@@ -2511,6 +2545,13 @@ class _SavedPageState extends State<SavedPage> {
   /// for this call's own response to reflect the change.
   Future<void> _rebuildTripItinerary({int? excludeSpotId}) async {
     if (_builtPlan == null || _startDate == null || _endDate == null) return;
+    if (_lastPayload?['area'] is! Map &&
+        ItineraryGlobalState.instance.areaName == null) {
+      // A saved copy of a shared trip can come without one.
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Choose the area in Edit first, then try again.')));
+      return;
+    }
     // Swiping two spots off the timeline quickly used to fire two concurrent
     // plan requests built from different snapshots of state, and whichever
     // landed last won -- so the first deleted spot could reappear.
@@ -2814,7 +2855,15 @@ class _SavedPageState extends State<SavedPage> {
 
   Widget _buildTripSummaryCard(Map<String, dynamic> summary) {
     final cost = summary['estimated_cost'] as Map<String, dynamic>?;
-    final travelMins = summary['total_travel_minutes'] as int? ?? 0;
+    // Only what is known: a copy of a shared trip comes without its totals, and
+    // "0 km" is a claim.
+    final travelMins = summary['total_travel_minutes'] as int?;
+    final distance = summary['total_distance_km'];
+    final spots = summary['spots_scheduled'] as int? ??
+        [
+          for (final day in _builtPlan?.days ?? const <ItineraryDay>[])
+            ...day.legs.where((l) => l.type == 'spot'),
+        ].length;
     // v2's summary carries only num_days, spots_scheduled, distance and
     // travel time -- no visiting total or meal count -- so every v2 trip read
     // "0 mins visiting" and lost the other chip. The plan itself knows both,
@@ -2859,11 +2908,12 @@ class _SavedPageState extends State<SavedPage> {
               runSpacing: 8,
               children: [
                 _summaryStatChip(Icons.place_rounded,
-                    countLabel(summary['spots_scheduled'] as int? ?? 0, 'spot')),
-                _summaryStatChip(Icons.route_rounded,
-                    '${summary['total_distance_km'] ?? 0} km'),
-                _summaryStatChip(
-                    Icons.schedule_rounded, '${_formatDuration(travelMins)} travel'),
+                    countLabel(spots, 'spot')),
+                if (distance != null)
+                  _summaryStatChip(Icons.route_rounded, '$distance km'),
+                if (travelMins != null)
+                  _summaryStatChip(Icons.schedule_rounded,
+                      '${_formatDuration(travelMins)} travel'),
                 _summaryStatChip(Icons.hourglass_bottom_rounded,
                     '${_formatDuration(visitMins)} visiting'),
                 if (mealCount > 0)
@@ -2914,8 +2964,7 @@ class _SavedPageState extends State<SavedPage> {
 
   /// The deliberately unplanned 30% of a flexible day.
   Widget _buildFreeTimeBadge(ItineraryLeg leg) {
-    final timeStr = _formatTime12Hour(leg.arrivalTime);
-    final mins = leg.durationMinutes ?? 0;
+    final timeStr = clock12(leg.arrivalTime);
     return Padding(
       padding: EdgeInsets.only(left: _gutter, right: _gutter, top: 2, bottom: 2),
       child: Row(
@@ -2941,7 +2990,7 @@ class _SavedPageState extends State<SavedPage> {
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      freeTimeLabel(timeStr, mins),
+                      freeTimeLabel(timeStr, leg.durationMinutes),
                       overflow: TextOverflow.ellipsis,
                       style: _badgeText,
                     ),
@@ -2971,7 +3020,8 @@ class _SavedPageState extends State<SavedPage> {
   /// look at the view. The planner adds these when a day has time to spare,
   /// instead of sending the traveller to another place to fill it.
   Widget _buildBreakBadge(ItineraryLeg breakLeg) {
-    final timeStr = _formatTime12Hour(breakLeg.arrivalTime);
+    final timeStr = clock12(breakLeg.arrivalTime);
+    final mins = breakLeg.durationMinutes;
     return Padding(
       padding: EdgeInsets.only(left: _gutter, right: _gutter, top: 2, bottom: 2),
       child: Row(
@@ -3002,8 +3052,8 @@ class _SavedPageState extends State<SavedPage> {
                       // Obscura & World of Illusions · 12..." lost both the
                       // time and the length. (The meal badge keeps ITS name,
                       // because a meal venue is a different place.)
-                      'Break · $timeStr · '
-                      '${breakLeg.durationMinutes ?? 0} min',
+                      ['Break', ?timeStr, if (mins != null) '$mins min']
+                          .join(' · '),
                       overflow: TextOverflow.ellipsis,
                       style: _badgeText,
                     ),
@@ -3018,7 +3068,8 @@ class _SavedPageState extends State<SavedPage> {
   }
 
   Widget _buildMealBadge(ItineraryLeg mealLeg) {
-    final timeStr = _formatTime12Hour(mealLeg.arrivalTime);
+    final timeStr = clock12(mealLeg.arrivalTime);
+    final mins = mealLeg.durationMinutes;
     return Padding(
       padding: EdgeInsets.only(left: _gutter, right: _gutter, top: 2, bottom: 2),
       child: Row(
@@ -3051,7 +3102,11 @@ class _SavedPageState extends State<SavedPage> {
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      '${mealLeg.name ?? 'Meal'} · $timeStr · ${mealLeg.durationMinutes ?? 60} min',
+                      [
+                        mealLeg.name ?? 'Meal',
+                        ?timeStr,
+                        if (mins != null) '$mins min',
+                      ].join(' · '),
                       overflow: TextOverflow.ellipsis,
                       style: _badgeText,
                     ),
@@ -3132,30 +3187,9 @@ class _SavedPageState extends State<SavedPage> {
     );
   }
 
-  String _formatTime12Hour(String? timeStr) {
-    if (timeStr == null || timeStr.isEmpty) return '10:00 am';
-    if (timeStr.toLowerCase().contains('am') || timeStr.toLowerCase().contains('pm')) {
-      return timeStr;
-    }
-    final parts = timeStr.split(':');
-    if (parts.length >= 2) {
-      final hour = int.tryParse(parts[0]);
-      final min = int.tryParse(parts[1]);
-      if (hour != null && min != null) {
-        final period = hour >= 12 ? 'pm' : 'am';
-        int displayHour = hour % 12;
-        if (displayHour == 0) displayHour = 12;
-        final minStr = min.toString().padLeft(2, '0');
-        return '$displayHour:$minStr $period';
-      }
-    }
-    return timeStr;
-  }
-
   Widget _buildTimelineStayCard(ItineraryLeg stayLeg, bool isStart, [int? totalDayMins]) {
-    final timeStr = _formatTime12Hour(
-      isStart ? (stayLeg.departureTime ?? '10:00') : (stayLeg.arrivalTime ?? '18:00'),
-    );
+    final timeStr =
+        clock12(isStart ? stayLeg.departureTime : stayLeg.arrivalTime);
 
     String titleStr = 'Your base';
     if (stayLeg.name != null &&
@@ -3213,7 +3247,7 @@ class _SavedPageState extends State<SavedPage> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Container(
+                if (timeStr != null) Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                   decoration: BoxDecoration(
@@ -3249,7 +3283,7 @@ class _SavedPageState extends State<SavedPage> {
     // there and every card printed the same fabricated "1 hr 00 mins".
     final durationStr =
         compactDuration(spotLeg.visitDurationMinutes ?? spotLeg.durationMinutes);
-    final arrival = _formatTime12Hour(spotLeg.arrivalTime);
+    final arrival = clock12(spotLeg.arrivalTime);
     final done = _isSpotDone(day, spotLeg);
 
     Widget cardContent(SoftPressState s) => SoftSurface(
@@ -3284,8 +3318,10 @@ class _SavedPageState extends State<SavedPage> {
               children: [
                 Row(
                   children: [
-                    SoftPill(label: arrival, tone: SoftTone.accent),
-                    const SizedBox(width: 6),
+                    if (arrival != null) ...[
+                      SoftPill(label: arrival, tone: SoftTone.accent),
+                      const SizedBox(width: 6),
+                    ],
                     Flexible(
                       child: Text(
                         durationStr,
@@ -3754,12 +3790,27 @@ TextStyle get _badgeText =>
 /// row and arrived on the device as "spontaneo...". A sentence that stops
 /// mid-word reads as a glitch rather than as a flourish, so this says the
 /// same thing in words that fit.
-String freeTimeLabel(String timeText, int? minutes) {
+String freeTimeLabel(String? timeText, int? minutes) {
   final length = minutes == null ? null : compactDuration(minutes);
   const dot = '\u00b7';
-  return length == null
-      ? '$timeText $dot free to explore'
-      : '$timeText $dot $length free to explore';
+  final words = length == null ? 'free to explore' : '$length free to explore';
+  return timeText == null
+      ? '${words[0].toUpperCase()}${words.substring(1)}'
+      : '$timeText $dot $words';
+}
+
+/// A leg's "HH:MM" as "9:05 am", or null when it has none. It used to answer
+/// "10:00 am" then: a time nobody had planned.
+String? clock12(String? time) {
+  if (time == null || time.isEmpty) return null;
+  final lower = time.toLowerCase();
+  if (lower.contains('am') || lower.contains('pm')) return time;
+  final parts = time.split(':');
+  final hour = int.tryParse(parts[0]);
+  final minute = parts.length < 2 ? null : int.tryParse(parts[1]);
+  if (hour == null || minute == null) return time;
+  return '${hour % 12 == 0 ? 12 : hour % 12}'
+      ':${minute.toString().padLeft(2, '0')} ${hour >= 12 ? 'pm' : 'am'}';
 }
 
 /// Where each of a day's non-travel legs belongs on the timeline.

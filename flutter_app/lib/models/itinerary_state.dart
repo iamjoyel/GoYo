@@ -467,6 +467,41 @@ String tripHistoryLabel({
 }
 
 
+/// Drop the answers that say where and when the last trip was.
+///
+/// For a copy of a trip somebody else shared, before [restoreTripAnswers]. What
+/// they kept to themselves is missing from it, their stay above all, and
+/// restoring only replaces what is there: the first edit would have planned
+/// their trip around this traveller's last hotel.
+void forgetTripAnswers() {
+  final g = ItineraryGlobalState.instance;
+  g.startDate = null;
+  g.endDate = null;
+  g.startTime = const TimeOfDay(hour: 9, minute: 0);
+  g.endTime = const TimeOfDay(hour: 18, minute: 0);
+  g.stayController.text = '';
+  g.stayLat = 55.95;
+  g.stayLon = -3.20;
+  g.stayIsSet = false;
+  g.endController.text = '';
+  g.endLat = null;
+  g.endLon = null;
+  g.areaName = null;
+  g.areaOsmType = null;
+  g.areaOsmId = null;
+  g.areaBbox = null;
+  g.areaLat = null;
+  g.areaLon = null;
+  g.areaSpotCount = null;
+  g.selectedItineraryPlaceIds.clear();
+  g.mustSeePlaceIds.clear();
+  g.avoidPlaceIds.clear();
+  g.dayStartTimes.clear();
+  g.dayEndTimes.clear();
+  g.dayStartLocs.clear();
+  g.dayEndLocs.clear();
+}
+
 /// Put a stored trip's own answers back into the global state.
 ///
 /// Every path that reloads a trip must call this. There are two of them --

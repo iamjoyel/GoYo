@@ -632,6 +632,7 @@ class _HomePageState extends State<HomePage> {
     );
     // The trip's own answers -- area, dates, daily window -- so "Edit trip"
     // shows what it was built from instead of an empty questionnaire.
+    if (rec['shared_ref'] != null) forgetTripAnswers();
     restoreTripAnswers(g.lastPayload);
     ProximityAlertService.instance.syncWithPlan();
     // Its stop ticks come from prefs: open once they are in, so the timeline

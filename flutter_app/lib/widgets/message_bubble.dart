@@ -9,6 +9,8 @@ import '../app_theme.dart';
 import '../services/connect_crypto.dart';
 import '../services/server_time.dart';
 import '../services/voice_note_service.dart';
+import '../trips/shared_trip.dart';
+import '../trips/trip_card.dart';
 import 'user_avatar.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -269,6 +271,10 @@ class MessageBubble extends StatefulWidget {
   /// one's own.
   final MessageAuthor? author;
 
+  /// The trip it carries, shown instead of its words, and the way into it.
+  final SharedTripCard? trip;
+  final VoidCallback? onOpenTrip;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -277,6 +283,8 @@ class MessageBubble extends StatefulWidget {
     required this.onLike,
     required this.onMenu,
     this.author,
+    this.trip,
+    this.onOpenTrip,
   });
 
   @override
@@ -515,6 +523,12 @@ class _MessageBubbleState extends State<MessageBubble>
                         color: fg.withValues(
                             alpha: mine ? GoYo.dimOnCta(0.6) : 0.6))),
               ],
+            )
+          else if (widget.trip case final trip?)
+            // The lifted copy is there to be looked at.
+            IgnorePointer(
+              ignoring: selectable,
+              child: TripCard(trip: trip, onOpen: widget.onOpenTrip),
             )
           else
             // In the conversation this is plain Text, because SelectableText

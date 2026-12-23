@@ -37,12 +37,19 @@ class LocalItineraryStore {
 
   static String _two(int v) => v.toString().padLeft(2, '0');
 
+  /// Whether a copy of the trip shared as [ref] is kept here already.
+  static Future<bool> hasShared(String ref) async =>
+      (await list()).any((r) => r['shared_ref'] == ref);
+
   /// Saves a plan for offline viewing (newest first). Returns the record.
+  /// [sharedRef] marks a copy of somebody else's trip: opening it must not
+  /// bring in this traveller's own last answers ([forgetTripAnswers]).
   static Future<Map<String, dynamic>> save({
     required String name,
     required Map<String, dynamic> payload,
     required Map<String, dynamic> plan,
     List<int> completedDays = const [],
+    String? sharedRef,
   }) async {
     final records = await list();
     final now = DateTime.now();
@@ -54,6 +61,7 @@ class LocalItineraryStore {
       'completed_days': completedDays,
       'payload': payload,
       'plan': plan,
+      'shared_ref': ?sharedRef,
     };
     records.insert(0, record);
     await _write(records);

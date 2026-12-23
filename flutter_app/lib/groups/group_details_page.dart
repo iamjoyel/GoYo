@@ -279,7 +279,8 @@ class _GroupDetailsPageState extends State<GroupDetailsPage> {
     } else if (!await _confirm(
         'Leave "${details.group.name}"?',
         'You will no longer see its messages. To come back, somebody has to '
-            'invite you.',
+            'invite you. Trips you shared here stay open to the group, unless '
+            'you stop sharing them first.',
         'Leave')) {
       return;
     }
@@ -598,7 +599,8 @@ class _SuccessorDialogState extends State<_SuccessorDialog> {
             children: [
               Text(
                   'You are the only admin. Choose who looks after the group '
-                  'when you leave.',
+                  'when you leave. Trips you shared here stay open to the '
+                  'group, unless you stop sharing them first.',
                   style: GoYoType.subtle),
               const SizedBox(height: GoYoSpace.sm),
               for (final member in widget.members)

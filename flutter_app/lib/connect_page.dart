@@ -26,6 +26,8 @@ import 'services/message_filter.dart';
 import 'services/app_routing.dart';
 import 'services/server_time.dart';
 import 'services/tab_refresh.dart';
+import 'trips/shared_trip.dart';
+import 'trips/trip_actions.dart';
 import 'widgets/action_popover.dart';
 import 'services/voice_note_service.dart';
 import 'widgets/message_bubble.dart';
@@ -4703,7 +4705,8 @@ class _ChatsViewState extends State<_ChatsView> {
       ),
       title: other['display_name'] ?? '',
       preview: last != null
-          ? '${last['mine'] == true ? 'You: ' : ''}${last['text']}'
+          ? '${last['mine'] == true ? 'You: ' : ''}'
+              '${withoutUpdateLine('${last['text']}')}'
           : 'You matched — say hi!',
       unread: m['unread'] ?? 0,
       onTap: () async {
@@ -4857,6 +4860,10 @@ class _ChatScreenState extends State<_ChatScreen> {
       try {
         final ready = await _readable(raw);
         if (!mounted) return;
+        // The server tells of a message even when it could not add its trip.
+        if (ready['trip'] == null && looksLikeTrip('${ready['text']}')) {
+          _fetchSoon();
+        }
         final id = ready['id'];
         if (id != null && _messages.any((m) => m['id'] == id)) return;
         setState(() {
@@ -4934,6 +4941,7 @@ class _ChatScreenState extends State<_ChatScreen> {
         q['encrypted'] = false;
       }
       if (q['voice'] == true) q['text'] = 'Voice note';
+      q['text'] = withoutUpdateLine('${q['text'] ?? ''}');
       out['reply_to'] = q;
     }
 
@@ -4949,6 +4957,7 @@ class _ChatScreenState extends State<_ChatScreen> {
       return out;
     }
 
+    out['text'] = withoutUpdateLine('${m['text'] ?? ''}');
     if (m['encrypted'] != true) return out;
     // Locked and unreadable are different problems with different answers:
     // one is fixed by the prompt, the other means this device lost the key.
@@ -4962,7 +4971,9 @@ class _ChatScreenState extends State<_ChatScreen> {
     }
     final clear = await ConnectCrypto.decrypt(
         widget.matchId, (m['text'] ?? '').toString());
-    out['text'] = clear ?? "Message can't be read on this device";
+    out['text'] = clear == null
+        ? "Message can't be read on this device"
+        : withoutUpdateLine(clear);
     out['undecryptable'] = clear == null;
     out['encrypted'] = false;
     return out;
@@ -5448,6 +5459,7 @@ class _ChatScreenState extends State<_ChatScreen> {
           now['deleted'] = true;
           now['text'] = '';
           now['audio_url'] = null;
+          now['trip'] = null;
           now['likes'] = 0;
           now['liked_by_me'] = false;
         });
@@ -5658,6 +5670,7 @@ class _ChatScreenState extends State<_ChatScreen> {
     final liked = m['liked_by_me'] == true;
     final hasWords = !isVoice && text.isNotEmpty && m['undecryptable'] != true;
     final editable = _stillEditable(m);
+    final trip = SharedTripCard.fromJson(m['trip']);
 
     return ActionPopover.show(
       context: context,
@@ -5674,7 +5687,13 @@ class _ChatScreenState extends State<_ChatScreen> {
           label: 'Reply',
           onSelected: () => setState(() => _replyingTo = m),
         ),
-        if (hasWords)
+        if (trip != null)
+          ...tripActions(context, trip,
+              messageId: m['id'] as int,
+              group: false,
+              onStopped: () => _change(
+                  m, (now) => now['trip'] = {'shared': false, 'mine': true})),
+        if (hasWords && trip == null)
           PopoverAction(
             icon: Icons.copy_rounded,
             label: 'Copy',
@@ -5686,7 +5705,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                   duration: Duration(seconds: 1)));
             },
           ),
-        if (mine && editable && !isVoice)
+        if (mine && editable && !isVoice && trip == null)
           PopoverAction(
             icon: Icons.edit_rounded,
             label: 'Edit',
@@ -5696,7 +5715,7 @@ class _ChatScreenState extends State<_ChatScreen> {
           PopoverAction(
             icon: Icons.flag_rounded,
             label: 'Report',
-            onSelected: () => _reportMessage(text),
+            onSelected: () => _reportMessage(m),
           ),
         if (mine && editable)
           PopoverAction(
@@ -5709,10 +5728,19 @@ class _ChatScreenState extends State<_ChatScreen> {
     );
   }
 
-  /// Report one message. [text] is the plaintext as it was displayed —
+  Future<void> _openTrip(Map<String, dynamic> m) async {
+    final trip = SharedTripCard.fromJson(m['trip']);
+    if (trip == null || !await openSharedTrip(context, trip)) return;
+    if (!mounted || _locked) return;
+    final now = _current(m);
+    if (now['deleted'] != true) setState(() => _replyingTo = now);
+  }
+
+  /// Report one message. Its text is the plaintext as it was displayed —
   /// on an encrypted chat this device holds the only readable copy, so it
   /// travels with the report or moderators have nothing to judge.
-  Future<void> _reportMessage(String text) async {
+  Future<void> _reportMessage(Map<String, dynamic> m) async {
+    final text = (m['text'] ?? '').toString();
     final reason = await askReportReason(context,
         title: 'Report this message', quoted: text);
     if (reason == null || !mounted) return;
@@ -5725,6 +5753,8 @@ class _ChatScreenState extends State<_ChatScreen> {
           'match_id': widget.matchId,
           'reason': reason,
           'message_text': text,
+          // Which one it is, so that a trip is judged by what is in it.
+          'message_id': m['id'],
         }),
       );
     } catch (_) {
@@ -5932,6 +5962,8 @@ class _ChatScreenState extends State<_ChatScreen> {
                         key: ValueKey(m['id'] ?? i),
                         message: m,
                         matchId: widget.matchId,
+                        trip: SharedTripCard.fromJson(m['trip']),
+                        onOpenTrip: () => _openTrip(m),
                         onReply: () => setState(() => _replyingTo = m),
                         onLike: () => _toggleLike(m),
                         onMenu: (rect, lifted) =>

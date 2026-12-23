@@ -272,11 +272,19 @@ class GroupApi {
 
   // ── Asking ────────────────────────────────────────────────────────────────
 
-  static const _unreadable = GroupFailure(GroupFailure.serverMessage,
+  /// An answer that says it worked and holds nothing the app can use.
+  static const unreadable = GroupFailure(GroupFailure.serverMessage,
       status: 200);
+  static const _unreadable = unreadable;
 
-  Uri _url(String path) =>
-      Uri.parse('${ApiConfig.baseUrl}/api/connect/groups$path');
+  /// Ask for anything else under /api/connect, with the same failures. For
+  /// TripShareApi, whose trips go to these groups.
+  Future<Map<String, dynamic>> connect(String method, String path,
+          [Map<String, Object?>? body]) async =>
+      _json(await _ask(method, path, body, under: ''));
+
+  Uri _url(String path, {String under = '/groups'}) =>
+      Uri.parse('${ApiConfig.baseUrl}/api/connect$under$path');
 
   String _in(String ref) => '/${Uri.encodeComponent(ref)}';
 
@@ -303,8 +311,9 @@ class GroupApi {
       _json(await _ask(method, path, body));
 
   Future<http.Response> _ask(
-      String method, String path, Map<String, Object?>? body) {
-    final request = http.Request(method, _url(path));
+      String method, String path, Map<String, Object?>? body,
+      {String under = '/groups'}) {
+    final request = http.Request(method, _url(path, under: under));
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
       request.body = json.encode(body);
