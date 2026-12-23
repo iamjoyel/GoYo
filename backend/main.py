@@ -20708,9 +20708,11 @@ def _group_notify_message(db: Session, group_id: int, ref: str,
             # Whether they like it themselves is not looked up for each: their
             # phone knows.
             del shown["liked"]
-        _connect_ws.push(address, {
-            "type": "group_message_changed" if changed else "group_message",
-            "ref": ref, "message": shown})
+        # `quiet` for somebody who muted it, so that the app counts it as
+        # little as their phone rings for it.
+        event = ({"type": "group_message_changed"} if changed else
+                 {"type": "group_message", "quiet": _group_muted(reader)})
+        _connect_ws.push(address, {**event, "ref": ref, "message": shown})
         if reader.id != msg.sender_id and not blocked:
             others.append(reader)
     if changed or msg.deleted_at:
@@ -25941,6 +25943,12 @@ class _ConnectWSManager:
             await ws.accept()
         self._loop = asyncio.get_running_loop()
         self._sockets.setdefault(email, []).append(ws)
+        # What was sent before this never reached it, so an app reads again when
+        # it hears it. Older ones ignore it.
+        try:
+            await ws.send_text('{"type": "ready"}')
+        except Exception:
+            self.unregister(email, ws)      # the phone has already gone
 
     def unregister(self, email: str, ws: WebSocket):
         conns = self._sockets.get(email, [])
@@ -26031,9 +26039,9 @@ async def connect_websocket(websocket: WebSocket, email: str):
     # reconnect backoff once a socket opens, so a close here would bring every phone
     # back every 5 s for the whole outage, each with another read of the database.
     registered = bool(live)
-    if registered:
-        await _connect_ws.register(claimed, websocket, accept=False)
     try:
+        if registered:
+            await _connect_ws.register(claimed, websocket, accept=False)
         while True:
             try:
                 await asyncio.wait_for(websocket.receive_text(),   # pings; content ignored

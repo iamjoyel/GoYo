@@ -103,6 +103,9 @@ def test_the_owner_is_registered_and_the_socket_stays_open():
     with client.websocket_connect(f"/ws/connect/{OWNER}") as ws:
         ws.send_text(_first_frame(OWNER))
         assert _until(lambda: OWNER in main._connect_ws.online_emails)
+        # Said once it is registered, so an app that reads again when it hears
+        # this misses nothing that was sent while it was away.
+        assert ws.receive_json() == {"type": "ready"}
         ws.send_text("ping")      # keep-alive frames are accepted and ignored
         ws.send_text("ping")
         assert OWNER in main._connect_ws.online_emails
@@ -130,6 +133,9 @@ def test_a_socket_that_ends_while_its_session_is_checked_is_let_go(monkeypatch):
         async def receive_text(self):
             return _first_frame(OWNER)
 
+        async def send_text(self, said):
+            pass
+
     async def end_it():
         task = asyncio.create_task(main.connect_websocket(Phone(), OWNER))
         await asyncio.to_thread(checking.wait, 5)
@@ -140,6 +146,37 @@ def test_a_socket_that_ends_while_its_session_is_checked_is_let_go(monkeypatch):
             await task
 
     asyncio.run(end_it())
+    assert OWNER not in main._connect_ws.online_emails
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_phone_that_goes_while_it_is_told_it_is_ready_is_let_go(
+        monkeypatch, cancelled):
+    monkeypatch.setattr(main, "_socket_session_live", lambda token, email: True)
+
+    class Phone:
+        frames = [_first_frame(OWNER)]
+
+        async def accept(self):
+            pass
+
+        async def receive_text(self):
+            if self.frames:
+                return self.frames.pop()
+            raise WebSocketDisconnect(1006)
+
+        async def send_text(self, said):
+            assert OWNER in main._connect_ws.online_emails
+            raise asyncio.CancelledError if cancelled else RuntimeError("gone")
+
+    async def end_it():
+        await main.connect_websocket(Phone(), OWNER)
+
+    if cancelled:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(end_it())
+    else:
+        asyncio.run(end_it())
     assert OWNER not in main._connect_ws.online_emails
 
 
@@ -187,7 +224,8 @@ def _close_code_within(ws, seconds):
 
     def _wait():
         try:
-            ws.receive_text()
+            while True:
+                ws.receive_text()
         except WebSocketDisconnect as closed:
             outcome["code"] = closed.code
 
@@ -298,7 +336,7 @@ def test_an_open_app_hears_that_a_message_changed(other):
 
     with client.websocket_connect(f"/ws/connect/{other}") as ws:
         ws.send_text(_first_frame(other))
-        assert _until(lambda: other.lower() in main._connect_ws.online_emails)
+        assert ws.receive_json() == {"type": "ready"}
         threading.Thread(target=listen, daemon=True).start()
         for times, what in enumerate(("edit", "like", "like", "delete"), 1):
             answer = _change(what, chat, said)
