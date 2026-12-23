@@ -125,6 +125,7 @@ class PushService {
     final target = AppRouting.openFromNotification(
       message.data['type']?.toString(),
       message.data['match_id']?.toString(),
+      kind: message.data['kind'],
       ref: message.data['ref'],
     );
     if (target != NotificationTarget.stay) {

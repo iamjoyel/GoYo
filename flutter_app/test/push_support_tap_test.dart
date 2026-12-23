@@ -24,6 +24,7 @@ void main() {
     AppRouting.consumeChatsList();
     AppRouting.consumeTab();
     AppRouting.consumeSupport();
+    AppRouting.consumeGroup();
   }
 
   setUp(reset);
@@ -34,6 +35,24 @@ void main() {
   /// message is left off rather than filled in with invented values.
   void tap(Map<String, dynamic> data) =>
       push.openTappedForTest(RemoteMessage(data: data));
+
+  test('a group push opens the group, whatever its type says', () {
+    tap({'type': 'intro', 'kind': 'group_message', 'ref': 'g-1'});
+
+    expect(AppRouting.openGroupRef.value, 'g-1');
+    expect(AppRouting.openTab.value, NotificationTarget.connect);
+  });
+
+  test('a push for an invitation or a request opens the Chats list', () {
+    for (final kind in ['group_invite', 'connection_request']) {
+      reset();
+      tap({'type': 'intro', 'kind': kind});
+
+      expect(AppRouting.openChatsList.value, isTrue, reason: kind);
+      expect(AppRouting.openTab.value, NotificationTarget.connect,
+          reason: kind);
+    }
+  });
 
   group('a support push', () {
     test('opens the conversation it names', () {

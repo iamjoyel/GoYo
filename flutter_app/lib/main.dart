@@ -419,6 +419,7 @@ class _MainScreenState extends State<MainScreen> {
       AppRouting.consumeChat();
       AppRouting.consumeChatsList();
       AppRouting.consumeSupport();
+      AppRouting.consumeGroup();
       return;
     }
     if (target != NotificationTarget.stay) {
