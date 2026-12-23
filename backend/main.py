@@ -21035,6 +21035,16 @@ def connect_group_member_role(ref: str, public_id: str, data: GroupRoleSchema,
 class GroupNameSchema(BaseModel):
     name: str
 
+# A new name or photo adds a line to everybody's chat, and a photo is checked
+# and stored three times over. One allowance for both, the size of the one for
+# spot photos (_ration_visit_photo). Taking a photo off is never rationed.
+_GROUP_LOOK_LIMIT = 30
+_GROUP_LOOK_WINDOW_S = 3600.0
+
+def _ration_group_look(request: Request) -> None:
+    _ration("group_look", request, _GROUP_LOOK_LIMIT, _GROUP_LOOK_LIMIT,
+            _GROUP_LOOK_WINDOW_S)
+
 class GroupMuteSchema(BaseModel):
     # None: until they unmute it. NaN would pass a plain comparison.
     hours: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
@@ -21092,6 +21102,7 @@ def connect_group_rename(ref: str, data: GroupNameSchema, request: Request,
     name = _group_name(data.name)
     group, mine = _group_for(db, uid, ref, need="admin", lock=True)
     if name != group.name:
+        _ration_group_look(request)
         group.name, group.name_set_by_id = name, uid
         db.add(ConnectGroupMessage(group_id=group.id, kind="system",
                                    text="renamed", subject_id=uid,
@@ -21107,7 +21118,11 @@ def _set_group_photo(db: Session, uid: int, ref: str,
                      url: Optional[str]) -> Tuple[dict, Optional[int]]:
     """Show the stored photo `url` for the group, or with None no photo, and
     COMMIT. Judges the caller afresh under the group's lock. Returns the answer
-    to send and what to give _run_media_job_now, for the photo let go of."""
+    to send and what to give _run_media_job_now, for the photo let go of.
+
+    End the transaction (db.rollback()) before calling it: it waits for the
+    lock everybody shares, and must not hold a connection meanwhile. Requests
+    waiting with one each could take them all."""
     group, mine = _group_for(db, uid, ref, need="admin", lock=True)
     job = None
     if url != group.photo_url:           # else there was none to take off
@@ -21134,6 +21149,7 @@ def connect_group_photo(ref: str, request: Request,
     _refuse_if_restricted(db, caller)
     _refuse_if_photos_restricted(db, caller)
     _group_for(db, uid, ref, need="admin")
+    _ration_group_look(request)
     # Checking and storing a photo is slow, so no lock is held meanwhile, and
     # no transaction either. Whether they are still an admin is asked again
     # once it is stored.
@@ -21154,6 +21170,7 @@ def connect_group_photo_remove(ref: str, request: Request,
     """Take the group's photo off. With none there, the same answer and nothing
     written."""
     _, uid = _group_caller(request, db)
+    db.rollback()
     answer, job_id = _set_group_photo(db, uid, ref, None)
     _run_media_job_now(job_id)           # out here as in connect_group_leave
     return answer
@@ -21270,16 +21287,20 @@ def connect_group_key(ref: str, request: Request,
                             detail="Encryption keys are unavailable")
     broken = [str(v) for v, raw in keys.items() if raw is None]
     if broken:
-        # As in a one-to-one chat (_open_own_chat_key): refuse loudly and leave
-        # the row alone. A new key in its place would make every message sealed
-        # with the old one unreadable for good.
+        # Report it and leave the row alone, as in a one-to-one chat
+        # (_open_own_chat_key). A new key in its place would make every message
+        # sealed with the old one unreadable for good.
         _audit("system", "group_key_unwrap_failed",
                detail=f"group {group.id} version {', '.join(broken)}",
                severity="critical")
-        raise HTTPException(status_code=500,
-                            detail="Encryption keys are unavailable")
+        if keys[version] is None:
+            raise HTTPException(status_code=500,
+                                detail="Encryption keys are unavailable")
+        # An older one is left out instead: those messages cannot be read, and
+        # that is no reason to stop everybody from writing new ones.
     return {"version": version,
-            "keys": {str(v): key_service.b64(raw) for v, raw in keys.items()}}
+            "keys": {str(v): key_service.b64(raw) for v, raw in keys.items()
+                     if raw is not None}}
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):

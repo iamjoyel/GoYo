@@ -3332,6 +3332,59 @@ def test_photo_of_somebody_no_longer_an_admin_is_refused_and_deleted(
     assert _jobs_for(db, stored[0]) == ["group_photo_unsaved"]
 
 
+@pytest.fixture()
+def sessions(monkeypatch):
+    """The database sessions handed to routes during the test, newest last."""
+    given = []
+
+    def get_db():
+        for session in main.get_db(None):
+            given.append(session)
+            yield session
+
+    monkeypatch.setitem(main.app.dependency_overrides, main.get_db, get_db)
+    return given
+
+
+def test_photo_holds_no_connection_while_it_waits(db, storage, sessions,
+                                                  monkeypatch):
+    """Not while the picture is looked at, nor for the lock everybody shares:
+    a few dozen requests waiting with one each would use up all there are, and
+    stop the server for everybody."""
+    asha = _person(db)
+    group = _group(db, asha)
+    waited = []
+    storage.meanwhile = lambda: waited.append(sessions[-1].in_transaction())
+    change = main._set_group_photo
+
+    def about_to_wait(session, *rest):
+        waited.append(session.in_transaction())
+        return change(session, *rest)
+
+    monkeypatch.setattr(main, "_set_group_photo", about_to_wait)
+    assert _set_photo(asha, group).status_code == 200
+    assert _drop_photo(asha, group).status_code == 200
+    assert waited == [False, False, False]
+
+
+def test_photo_and_name_changes_share_an_hourly_allowance(db, storage):
+    """Each adds a line to everybody's chat, and a photo is checked and stored
+    three times over. Taking one off always works."""
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _group(db, asha, ben)
+    _set_member(db, group, ben, role="admin")
+    for n in range(29):
+        assert _rename(asha, group, f"Skye {n}").status_code == 200
+    assert _set_photo(asha, group).status_code == 200
+    before = _everything(db)
+    files = set(storage.files)
+    for refused in (_rename(asha, group, "Skye again"), _set_photo(asha, group)):
+        assert refused.status_code == 429
+    assert _everything(db) == before and set(storage.files) == files
+    assert _rename(ben, group, "Mull").status_code == 200    # their own allowance
+    assert _drop_photo(asha, group).status_code == 200
+
+
 def test_photo_that_could_not_be_saved_leaves_nothing_behind(
         db, storage, monkeypatch):
     asha = _person(db)
@@ -3725,11 +3778,34 @@ def test_key_is_given_to_somebody_restricted_who_may_still_read(db):
     assert (version, set(keys)) == (1, {"1"})
 
 
-@pytest.mark.parametrize("broken", [1, 2])
+def test_key_of_an_older_version_that_will_not_open_is_left_out(
+        db, monkeypatch):
+    """What was sealed with it cannot be read, but people can go on talking.
+    It is still reported, and its row left alone."""
+    noted = []
+    monkeypatch.setattr(main, "_audit", lambda *a, **k: noted.append((a, k)))
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    _keys(asha, group)
+    _remove(asha, group, ben)
+    _, told = _keys(asha, group)
+    db.query(main.ConnectGroupKey).filter_by(
+        group_id=group.id, version=1).update({"wrapped_key": "junk"})
+    db.commit()
+    noted.clear()
+    before = _stored(db, group)
+    assert _keys(asha, group) == (2, {"2": told["2"]})
+    assert _stored(db, group) == before
+    assert noted == [(("system", "group_key_unwrap_failed"), {
+        "detail": f"group {group.id} version 1", "severity": "critical"})]
+
+
 def test_key_that_will_not_open_is_refused_as_in_a_one_to_one_chat(
-        db, monkeypatch, broken):
+        db, monkeypatch):
     """Loudly, and the row left alone: a new key in its place would make every
     message sealed with the old one unreadable for good."""
+    broken = 2                           # the group's current version
     noted = []
     monkeypatch.setattr(main, "_audit", lambda *a, **k: noted.append((a, k)))
     asha = _person(db)
