@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -398,7 +399,7 @@ class _MessageBubbleState extends State<MessageBubble>
         final rect = box.localToGlobal(Offset.zero) & box.size;
         // A live widget, not a screenshot — so the lifted copy's text can be
         // selected and part of a message copied rather than all of it.
-        widget.onMenu(rect, _lifted(context, selectable: true));
+        widget.onMenu(rect, _lifted(context, rect));
       },
       onDoubleTap: widget.onLike,
       onHorizontalDragUpdate: _onDragUpdate,
@@ -430,7 +431,8 @@ class _MessageBubbleState extends State<MessageBubble>
   }
 
 
-  /// The bubble with the writer's face beside it, or with its room kept free.
+  /// The bubble with the writer's face beside it and name over it, or with the
+  /// face's room kept free.
   static Widget _withFace(MessageAuthor author, Widget bubble) => Row(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -448,7 +450,26 @@ class _MessageBubbleState extends State<MessageBubble>
                   )
                 : null,
           ),
-          Flexible(child: bubble),
+          Flexible(
+            child: !author.starts
+                ? bubble
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(left: GoYoSpace.xs),
+                        child: Text(author.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoYoType.caption.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: GoYo.accent)),
+                      ),
+                      bubble,
+                    ],
+                  ),
+          ),
         ],
       );
 
@@ -491,15 +512,6 @@ class _MessageBubbleState extends State<MessageBubble>
         crossAxisAlignment: CrossAxisAlignment.end,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (widget.author case final author? when author.starts)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: Text(author.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoYoType.caption.copyWith(
-                      fontWeight: FontWeight.w700, color: GoYo.accent)),
-            ),
           if (quote != null) _quoteStrip(quote, mine, fg),
           if (isVoice)
             VoiceBubble(
@@ -578,12 +590,21 @@ class _MessageBubbleState extends State<MessageBubble>
   }
 
   /// A standing copy of this bubble for the context menu to raise.
-  Widget _lifted(BuildContext context, {bool selectable = false}) => Align(
-        alignment: widget.message['mine'] == true
-            ? Alignment.centerRight
-            : Alignment.centerLeft,
-        child: _body(context, selectable: selectable),
-      );
+  Widget _lifted(BuildContext context, Rect at) {
+    final mine = widget.message['mine'] == true;
+    // As far from the edge of the screen as it stands in the conversation.
+    final edge =
+        mine ? MediaQuery.sizeOf(context).width - at.right : at.left;
+    return Padding(
+      padding: EdgeInsets.only(
+          left: mine ? 0 : math.max(0, edge),
+          right: mine ? math.max(0, edge) : 0),
+      child: Align(
+        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+        child: _body(context, selectable: true),
+      ),
+    );
+  }
 
   /// The quoted message, shown above the reply that answers it.
   Widget _quoteStrip(Map<String, dynamic> quote, bool mine, Color fg) {
