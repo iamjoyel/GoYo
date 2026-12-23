@@ -37,7 +37,7 @@ for _r2 in ("GOYO_R2_ENDPOINT", "GOYO_R2_ACCESS_KEY_ID",
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
-from sqlalchemy import create_engine, inspect, or_, text  # noqa: E402
+from sqlalchemy import create_engine, event, inspect, or_, text  # noqa: E402
 # Fixtures among them: pytest finds those by name in this module.
 from test_groups_api import (  # noqa: E402,F401
     PG, _block, _headers, _idle_maintenance, _person, _pg_factory, _queries,
@@ -400,10 +400,11 @@ def test_an_address_that_changes_hands_meanwhile_is_not_written_to(
     """Else the row would stay behind at an address its account has left."""
     asha, ben = _person(db), _person(db)
     _liked(db, ben, asha)
-    lock = main._lock_address
+    lock, moved = main._lock_address, []
 
     def moved_while_waiting(session, address, shared):
-        if not shared:
+        if not moved:
+            moved.append(True)
             with main.SessionLocal() as other:
                 _account(other, asha, email=f"new-{asha.email}")
         lock(session, address, shared)
@@ -415,6 +416,62 @@ def test_an_address_that_changes_hands_meanwhile_is_not_written_to(
 
 
 # ── What whoever liked can tell ──────────────────────────────────────────────
+
+def test_a_like_answered_just_before_the_notice_is_not_told(db, told,
+                                                            monkeypatch):
+    """The wait for their address can be a wait for that very answer."""
+    asha, ben = _person(db), _person(db)
+    hold, answered = main._hold_account_address, []
+
+    def answer_first(*args):
+        if not answered:
+            answered.append(True)
+            with main.SessionLocal() as other:
+                _liked(other, asha, ben, "pass")
+        return hold(*args)
+
+    monkeypatch.setattr(main, "_hold_account_address", answer_first)
+    assert _swipe(ben, asha).status_code == 200
+    assert answered and _nothing(db, told, asha)
+
+
+def test_a_clock_that_was_ahead_does_not_silence_the_push(db, told):
+    asha, ben = _person(db), _person(db)
+    _pushed_ago(db, asha, days=-400)
+    assert _swipe(ben, asha).status_code == 200
+    assert told.pushed(KIND) == _of(asha)
+    db.expire_all()
+    pushed = db.query(main.ConnectProfile.request_pushed_at).filter_by(
+        user_email=asha.email).scalar()
+    assert pushed <= main._now_str()
+
+
+def test_a_card_with_capitals_is_not_told_of_what_liked_you_hides(db, told):
+    """An old account's. "Liked you" does not open for it, so there would be
+    nothing to see."""
+    asha, ben = _person(db), _person(db)
+    _card(db, asha, user_email=asha.email.replace("groups", "Groups"))
+    assert _swipe(ben, asha).status_code == 200
+    assert not told.pushes
+    assert db.query(main.ConnectNotification).count() == 0
+
+
+def test_the_bell_is_written_before_the_card_as_an_erasure_does(db, told):
+    asha, ben = _person(db), _person(db)
+    written = []
+
+    def note(conn, cursor, statement, *rest):
+        words = statement.split()
+        if words[0] == "UPDATE":
+            written.append(words[1])
+
+    event.listen(main.engine, "before_cursor_execute", note)
+    try:
+        assert _swipe(ben, asha).status_code == 200
+    finally:
+        event.remove(main.engine, "before_cursor_execute", note)
+    assert written == ["connect_notifications", "connect_profiles"]
+
 
 def test_the_answer_is_the_same_whether_or_not_anybody_was_told(
         db, told, monkeypatch):
@@ -539,14 +596,13 @@ def _six_at_once(db, told, monkeypatch):
         _liked(db, person, asha)
     card = _card_id(db, asha)
     db.commit()
-    gate, account_id = threading.Barrier(6), main._account_id
+    gate, lock = threading.Barrier(6), main._one_notice_at_a_time
 
-    def together(session, email):
-        found = account_id(session, email)
-        gate.wait(30)                    # the last thing before the lock
-        return found
+    def together(session, card_id):
+        gate.wait(30)
+        lock(session, card_id)
 
-    monkeypatch.setattr(main, "_account_id", together)
+    monkeypatch.setattr(main, "_one_notice_at_a_time", together)
     for _ in range(3):
         db.query(main.ConnectNotification).filter_by(
             user_email=asha.email).delete()
@@ -600,6 +656,29 @@ def test_telling_is_the_same_on_postgres(PG, told, monkeypatch, caplog):
                     db, told, broken, caplog, breaks)
         db.rollback()
         _gets_the_column(PG.kw["bind"])
+
+
+@pg_only
+def test_a_notice_makes_nobody_wait_who_writes_about_them(
+        PG, told, monkeypatch):
+    """The next request of whoever liked them would take longer when somebody
+    is told: from that a shadowbanned person could tell that nobody is. And one
+    slow writer would have held up every like."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    bell, free = main._group_bell, []
+
+    def look(session, kind, ref, people):
+        bell(session, kind, ref, people)
+        with PG() as other:
+            free.append(other.execute(text(
+                "SELECT pg_try_advisory_xact_lock_shared(:n, hashtext(:a))"),
+                {"n": main._ADDRESS_LOCK_NS, "a": people[0].email}).scalar())
+
+    monkeypatch.setattr(main, "_group_bell", look)
+    with PG() as db:
+        asha, ben = _person(db), _person(db)
+        assert _swipe(ben, asha).status_code == 200
+        assert free == [True] and told.pushed(KIND) == _of(asha)
 
 
 @pg_only

@@ -16705,7 +16705,7 @@ class ConnectProfile(Base):
     # stays the internal key (it is what every swipe, match and block row is
     # written against); this is what leaves the server.
     public_id = Column(String, unique=True, index=True, nullable=True)
-    # The last time a push told them that somebody liked them, for
+    # The last time they were due a push that somebody liked them, for
     # _connect_notify_request (_LATE_ADDITIVE_COLUMNS). It cannot be read off
     # the bell row, which they can clear or have turned off.
     request_pushed_at = Column(String, nullable=True)
@@ -19096,16 +19096,14 @@ def _waiting_likes(db: Session, me: str, liker: Optional[str] = None) -> list:
     newest first; with `liker`, of that one person at most. The one place that
     says who that is, for "Liked you" and for the notice of a like alike."""
     blocked = _blocked_emails(db, me)
-    answered = {
-        s.target_email
-        for s in db.query(SwipeAction)
-        .filter(SwipeAction.swiper_email == me).all()
-    }
+    answers = db.query(SwipeAction).filter(SwipeAction.swiper_email == me)
     likes = (db.query(SwipeAction)
              .filter(SwipeAction.target_email == me,
                      SwipeAction.action.in_(("like", "star"))))
     if liker is not None:
+        answers = answers.filter(SwipeAction.target_email == liker)
         likes = likes.filter(SwipeAction.swiper_email == liker)
+    answered = {s.target_email for s in answers.all()}
     rows = likes.order_by(SwipeAction.id.desc()).all()
 
     admirers = [r for r in rows
@@ -19477,7 +19475,8 @@ def connect_swipe(data: SwipeSchema, request: Request,
     if not reciprocal or swiper.shadowbanned or target.shadowbanned:
         if new_like:
             # Queued for every one of them, and decided there whether anybody
-            # is told: the answer and how long it takes must not depend on it.
+            # is told: the answer and how long it takes must not depend on it,
+            # nor how long their next request does.
             _connect_notify_request(target_card_id, data.swiper_email)
         return {"matched": False, "budget": budget}
 
@@ -20782,8 +20781,22 @@ def _group_everybody(db: Session, group_id: int) -> set:
 # However many people like somebody, their phones are told this rarely.
 _REQUEST_PUSH_EVERY = timedelta(hours=6)
 
-# With the groups' notices, for what those promise: after the answer has gone
-# out, never raising, and the notices to one person in order on one thread.
+_REQUEST_LOCK_CLASS = 0x476F4C6B   # "GoLk"; any constant below 2**31
+
+def _one_notice_at_a_time(db: Session, card_id: int) -> None:
+    """Until the commit, only one like at a time is told to whoever holds this
+    card, or two at once could both send a push and both add a row. A lock of
+    its own, which nothing else waits for. Their address held alone would do
+    too, but every write that names them waits for that: whoever liked them
+    could tell from their next request whether anybody was told, and one slow
+    write would hold up every like. On SQLite only one can be writing, and the
+    bell writes before it looks."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:c, :id)"),
+                   {"c": _REQUEST_LOCK_CLASS, "id": int(card_id)})
+
+# With the groups' notices, for what those promise: not in the request, never
+# raising, and the notices to one person in order on one thread.
 @_group_notice
 def _connect_notify_request(db: Session, card_id: int, liker: str) -> None:
     """Tell whoever holds this Connect card that they were liked, and never by
@@ -20792,34 +20805,37 @@ def _connect_notify_request(db: Session, card_id: int, liker: str) -> None:
     while their own card can be reached and Connect is open to them.
 
     No live event: nothing in the app needs one, as the bell asks by itself."""
+    _one_notice_at_a_time(db, card_id)
     address = (db.query(ConnectProfile.user_email)
                  .filter(ConnectProfile.id == card_id,
                          ConnectProfile.discoverable == True,  # noqa: E712
                          func.lower(ConnectProfile.user_email).notin_(
                              _restricted_subjects())).scalar())
-    if not address or not _waiting_likes(db, address.strip().lower(), liker):
+    uid = _account_id(db, address) if address else None
+    if uid is None:
         return
-    uid = _account_id(db, address)
+    # Everything else is asked with their address held: the wait for it can be
+    # for the like back or the block that settles this one.
+    _hold_account_address(db, uid, address)
+    if not _waiting_likes(db, address.strip().lower(), liker):
+        return
     people = (db.query(User.email, User.notif_in_app)
                 .filter(User.id == uid, _takes_part()).all())
     if not people:
         return
-    # From here to the commit, one at a time for each person, or two likes at
-    # once could both send a push and both add a row. On Postgres that is their
-    # address held alone, which also keeps it from changing hands meanwhile. On
-    # SQLite only one can be writing, and the bell writes before it looks. The
-    # bell comes before the card, as when an account is erased.
-    _lock_address(db, _norm_address(address), shared=False)
-    _hold_account_address(db, uid, address)
+    # The bell comes before the card, as when an account is erased.
     _group_bell(db, "connection_request", None, people)
     now = datetime.now()
-    # Written as _now_str writes, since the column is compared as text.
-    since = (now - _REQUEST_PUSH_EVERY).strftime("%Y-%m-%d %H:%M:%S")
+    # Written as _now_str writes, since the column is compared as text. One from
+    # a clock that was ahead does not count.
+    since, until = ((now - ago).strftime("%Y-%m-%d %H:%M:%S")
+                    for ago in (_REQUEST_PUSH_EVERY, timedelta(0)))
     due = (db.query(ConnectProfile)
              .filter(ConnectProfile.id == card_id,
                      or_(ConnectProfile.request_pushed_at.is_(None),
-                         ConnectProfile.request_pushed_at <= since))
-             .update({"request_pushed_at": now.strftime("%Y-%m-%d %H:%M:%S")},
+                         ConnectProfile.request_pushed_at <= since,
+                         ConnectProfile.request_pushed_at > until))
+             .update({"request_pushed_at": until},
                      synchronize_session=False))
     db.commit()
     if due:
