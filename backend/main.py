@@ -21158,12 +21158,12 @@ def _group_last_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
                     people: dict, trips: dict) -> dict:
     """A group's newest message as its line in the chat list. `people` is
     _people's answer for whoever wrote it, or whom a system line is about, and
-    `trips` _trip_cards'."""
+    `trips` _trip_cards'. Such a line is `mine` when it is about the caller."""
     shown = _group_text_out(msg, blocked)
     who = msg.subject_id if msg.kind == "system" else msg.sender_id
     return _with_trip({
             "id": msg.id, "kind": msg.kind, **shown,
-            "mine": msg.sender_id == uid,
+            "mine": who == uid,
             "sender_name": (None if shown["hidden"]
                             else people.get(who, {}).get("name")),
             "created_at": msg.created_at}, trips.get(msg.id))
@@ -22426,8 +22426,9 @@ def _group_message_out(msg: "ConnectGroupMessage", uid: int,
     _blocked_ids' answer for them, `people` _people's for everybody who wrote
     one or whom a line is about, `likes` _group_likes' and `trips`
     _trip_cards', so a page asks for each once. `msg` may be a row of its
-    columns."""
-    shown, mine = _group_text_out(msg, blocked), msg.sender_id == uid
+    columns. A line is `mine` when it is about the caller."""
+    shown = _group_text_out(msg, blocked)
+    mine = uid == (msg.subject_id if msg.kind == "system" else msg.sender_id)
     count, liked = (likes or {}).get(msg.id, (0, False))
     return _with_trip({
             "id": msg.id, "kind": msg.kind, "mine": mine,

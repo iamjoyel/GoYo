@@ -1159,7 +1159,7 @@ def test_list_shows_a_group_just_made_and_its_invitation(db):
     assert _list(asha) == {"invitations": [], "groups": [{
         **made, "muted": False, "unread": 0, "last_message": {
             "id": line.id, "kind": "system", "text": "created",
-            "encrypted": False, "key_version": None, "mine": False,
+            "encrypted": False, "key_version": None, "mine": True,
             "sender_name": "Asha", "created_at": line.created_at,
             "deleted": False, "hidden": False}}]}
     invited_at = db.query(main.ConnectGroupMember.invited_at).filter_by(
