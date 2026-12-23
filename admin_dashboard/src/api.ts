@@ -82,9 +82,30 @@ export const imageUrl = (path?: string | null): string | undefined => {
 };
 
 export interface SupportMessage {
+  /**
+   * The message's own id.
+   *
+   * Here so a transcript can key its rows by it. The by-address route has
+   * always sent one; this type's silence left the page keying by array index,
+   * which is only stable while messages are appended -- and a conversation
+   * past SUPPORT_MESSAGE_MAX slides its window, so index 0 becomes a
+   * different message and a tile keyed by position would go on showing the
+   * picture it had already fetched for the old one.
+   */
+  id: number;
   sender: 'user' | 'support';
   text: string;
   created_at: string;
+  /**
+   * What came attached, which the server has always sent.
+   *
+   * Required rather than optional: `_admin_file` fills this array on every
+   * message of this route's answer (main.py:8745), so an absent value is not
+   * a thing the server can mean. Optional would have let a transcript skip
+   * the strip without saying so -- which is precisely what happened while
+   * the field was missing from this type altogether.
+   */
+  files: CaseFileMeta[];
 }
 
 export type SupportStatus = 'Open' | 'Resolved';
