@@ -1,0 +1,267 @@
+"""Group rules: who may do what, how a membership moves, who can be invited,
+who takes over as admin, and what a group may be called.
+
+The role table and the status moves are written out here in full, not read
+back from the module, so a rule cannot change without a test saying so.
+"""
+
+import ast
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from social import groups
+from social.groups import (
+    ACTIVE,
+    ADMIN,
+    CANCELLED,
+    DECLINED,
+    INVITED,
+    LEFT,
+    MEMBER,
+    REMOVED,
+    can,
+    clean_name,
+    may_invite,
+    may_move,
+    next_admin,
+)
+
+EVERYONE = ["read", "send", "leave", "mute", "report", "edit_own"]
+ADMINS_ONLY = ["delete_any", "invite", "cancel_invite", "remove", "set_role",
+               "edit_group", "close"]
+STATUSES = ["invited", "active", "declined", "cancelled", "left", "removed"]
+
+NOW = datetime(2026, 12, 23, 12, 0, 0)
+
+
+def _ago(**kw):
+    return (NOW - timedelta(**kw)).isoformat()
+
+
+def test_the_limits_are_the_approved_ones():
+    assert groups.MAX_PEOPLE == 50
+    assert groups.GROUPS_PER_DAY == 10
+    assert groups.INVITES_PER_DAY == 50
+    assert groups.MESSAGES_PER_MINUTE == 30
+    assert groups.REINVITE_AFTER_DAYS == 7
+    assert groups.MAX_DECLINES == 2
+    assert groups.NAME_MAX == 60
+
+
+def test_the_stored_words():
+    """These go into the database, so they cannot change later."""
+    assert [ADMIN, MEMBER] == ["admin", "member"]
+    assert [INVITED, ACTIVE, DECLINED, CANCELLED, LEFT, REMOVED] == STATUSES
+
+
+# --------------------------------------------------------------------------
+# roles
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("action", EVERYONE)
+def test_members_and_admins_both_may(action):
+    assert can("member", action) is True
+    assert can("admin", action) is True
+
+
+@pytest.mark.parametrize("action", ADMINS_ONLY)
+def test_only_admins_may(action):
+    assert can("member", action) is False
+    assert can("admin", action) is True
+
+
+@pytest.mark.parametrize("role", [None, "", "owner", "Admin"])
+def test_an_unknown_role_may_do_nothing(role):
+    assert not any(can(role, a) for a in EVERYONE + ADMINS_ONLY)
+
+
+@pytest.mark.parametrize("action", [None, "", "erase", "Read"])
+def test_an_unknown_action_is_refused_even_to_an_admin(action):
+    assert can("admin", action) is False
+    assert can("member", action) is False
+
+
+# --------------------------------------------------------------------------
+# status moves
+# --------------------------------------------------------------------------
+
+LEGAL_MOVES = {
+    (None, "invited"),
+    (None, "active"),  # the creator
+    ("invited", "active"),
+    ("invited", "declined"),
+    ("invited", "cancelled"),
+    ("active", "left"),
+    ("active", "removed"),
+    ("declined", "invited"),
+    ("cancelled", "invited"),
+    ("left", "invited"),
+    ("removed", "invited"),
+}
+
+
+@pytest.mark.parametrize("old", [None] + STATUSES)
+@pytest.mark.parametrize("new", [None] + STATUSES)
+def test_every_status_move(old, new):
+    assert may_move(old, new) is ((old, new) in LEGAL_MOVES)
+
+
+def test_an_unknown_status_moves_nowhere():
+    assert not any(may_move("banned", new) for new in STATUSES)
+    assert not any(may_move(old, "banned") for old in [None] + STATUSES)
+
+
+# --------------------------------------------------------------------------
+# invitations
+# --------------------------------------------------------------------------
+
+def test_a_first_invitation_is_allowed():
+    assert may_invite(None, 0, None, NOW.isoformat()) is None
+
+
+def test_somebody_in_or_already_asked_is_not_invited_again():
+    assert may_invite("active", 0, None, NOW.isoformat()) == "already_in"
+    assert may_invite("invited", 0, None, NOW.isoformat()) == "already_invited"
+
+
+@pytest.mark.parametrize("status", ["cancelled", "left", "removed"])
+def test_the_wait_is_only_for_a_decline(status):
+    assert may_invite(status, 0, _ago(minutes=1), NOW.isoformat()) is None
+    # One old decline does not bring the wait back.
+    assert may_invite(status, 1, _ago(minutes=1), NOW.isoformat()) is None
+
+
+def test_a_decline_waits_seven_days():
+    now = NOW.isoformat()
+    assert may_invite("declined", 1, _ago(minutes=1), now) == "too_soon"
+    assert may_invite("declined", 1, _ago(days=7, seconds=-1), now) == "too_soon"
+    assert may_invite("declined", 1, _ago(days=7), now) is None
+
+
+def test_both_stored_time_formats_are_read():
+    now = "2026-12-23 12:00:00"
+    assert may_invite("declined", 1, "2026-12-16 12:00:01", now) == "too_soon"
+    assert may_invite("declined", 1, "2026-12-16 12:00:00", now) is None
+    assert may_invite("declined", 1, "2026-12-16T11:59:59.123456", now) is None
+
+
+@pytest.mark.parametrize("bad", [None, "", "soon", 0, "2026-13-45 00:00:00"])
+def test_a_decline_with_an_unreadable_time_refuses(bad):
+    assert may_invite("declined", 1, bad, NOW.isoformat()) == "too_soon"
+    assert may_invite("declined", 1, _ago(days=30), bad) == "too_soon"
+
+
+def test_a_decline_dated_in_the_future_refuses():
+    assert may_invite("declined", 1, _ago(days=-30), NOW.isoformat()) == "too_soon"
+
+
+def test_a_time_with_an_offset_is_compared_not_crashed_on():
+    aware = (NOW - timedelta(days=30)).isoformat() + "+00:00"
+    assert may_invite("declined", 1, aware, NOW.isoformat()) is None
+
+
+@pytest.mark.parametrize("status", ["declined", "cancelled", "left", "removed"])
+@pytest.mark.parametrize("declines", [2, 3])
+def test_a_second_decline_is_final(status, declines):
+    assert may_invite(status, declines, _ago(days=365),
+                      NOW.isoformat()) == "declined_twice"
+
+
+def test_a_decline_with_no_count_still_waits():
+    assert may_invite("declined", None, _ago(days=1),
+                      NOW.isoformat()) == "too_soon"
+
+
+def test_an_unknown_status_is_refused():
+    assert may_invite("banned", 0, None, NOW.isoformat()) == "already_in"
+
+
+@pytest.mark.parametrize("status", [None] + STATUSES)
+def test_an_allowed_invitation_is_always_a_legal_move(status):
+    if may_invite(status, 0, _ago(days=30), NOW.isoformat()) is None:
+        assert may_move(status, "invited")
+
+
+# --------------------------------------------------------------------------
+# the next admin
+# --------------------------------------------------------------------------
+
+def test_the_longest_standing_member_is_next():
+    assert next_admin([(3, _ago(days=1)), (9, _ago(days=5)),
+                       (1, _ago(days=2))]) == 9
+
+
+def test_a_tie_goes_to_the_lowest_id():
+    same = _ago(days=1)
+    assert next_admin([(12, same), (4, same), (7, same)]) == 4
+
+
+def test_a_missing_or_unreadable_time_sorts_last():
+    assert next_admin([(1, None), (2, "soon"), (3, _ago(days=1))]) == 3
+    assert next_admin([(5, None), (2, None)]) == 2
+
+
+def test_the_two_time_formats_are_ordered_by_time_not_by_text():
+    # As text the space sorts before the T, which would pick 1.
+    assert next_admin([(1, "2026-12-01 18:00:00"),
+                       (2, "2026-12-01T09:00:00")]) == 2
+
+
+def test_nobody_left_means_no_admin():
+    assert next_admin([]) is None
+    assert next_admin(iter(())) is None
+
+
+# --------------------------------------------------------------------------
+# names
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw, cleaned", [
+    ("Skye in May", "Skye in May"),
+    ("  Skye   in\tMay \n", "Skye in May"),
+    ("Skye\r\nMay", "Skye May"),
+    ("Sk\x00ye\x07", "Skye"),
+    ("Sk\u200by\u200de\ufeff", "Skye"),
+    ("\u202eSkye\u202c \u2066May\u2069", "Skye May"),
+    ("Skye \u200b May", "Skye May"),
+    ("Sk\ud800ye", "Skye"),
+    ("\u0b87\u0bb2\u0b99\u0bcd\u0b95\u0bc8 \U0001f3d4\ufe0f",
+     "\u0b87\u0bb2\u0b99\u0bcd\u0b95\u0bc8 \U0001f3d4\ufe0f"),
+])
+def test_names_are_cleaned(raw, cleaned):
+    assert clean_name(raw) == cleaned
+
+
+@pytest.mark.parametrize("raw", [
+    None, 7, b"Skye", ["Skye"], "", "   ", "\u200b\u202e\x00", "\n\t",
+])
+def test_no_usable_name_is_none(raw):
+    assert clean_name(raw) is None
+
+
+def test_the_length_is_measured_after_cleaning():
+    assert clean_name("x" * 60) == "x" * 60
+    assert clean_name("x" * 61) is None
+    assert clean_name("  " + "x" * 60 + "\u200b" * 5) == "x" * 60
+
+
+# --------------------------------------------------------------------------
+# doctrine
+# --------------------------------------------------------------------------
+
+def test_the_package_imports_only_the_standard_library():
+    for path in Path(groups.__file__).parent.glob("*.py"):
+        if path.name.startswith("test_"):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                names = [node.module]
+            else:
+                continue
+            for name in names:
+                assert name.split(".")[0] in sys.stdlib_module_names, path.name

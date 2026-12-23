@@ -1,0 +1,171 @@
+"""Who may do what in a group, and who may be asked to join one.
+
+A membership is one row per person per group, and its `status` says where
+that person stands. The moves are:
+
+    (no row)  -> invited, or active for the person creating the group
+    invited   -> active | declined | cancelled
+    active    -> left | removed
+    declined, cancelled, left, removed -> invited again
+
+Everything here fails closed: a role, action or status this module does not
+know is refused, and so is a decline whose date cannot be read. "We cannot
+tell when they said no" must never become "ask them again".
+
+Pure module: standard library only (see social/__init__.py).
+"""
+
+from __future__ import annotations
+
+import unicodedata
+from datetime import datetime, timedelta
+from typing import Iterable, Optional
+
+# Product choices the owner approved. MAX_PEOPLE counts open invitations too,
+# so accepting one can never push a group over.
+MAX_PEOPLE = 50
+GROUPS_PER_DAY = 10
+INVITES_PER_DAY = 50
+MESSAGES_PER_MINUTE = 30
+REINVITE_AFTER_DAYS = 7
+MAX_DECLINES = 2
+NAME_MAX = 60
+
+# Stored in the database as they are written here.
+ADMIN = "admin"
+MEMBER = "member"
+
+INVITED = "invited"
+ACTIVE = "active"
+DECLINED = "declined"
+CANCELLED = "cancelled"
+LEFT = "left"
+REMOVED = "removed"
+
+
+# --------------------------------------------------------------------------
+# roles
+# --------------------------------------------------------------------------
+
+_MEMBER_ACTIONS = frozenset({
+    "read", "send", "leave", "mute", "report", "edit_own",
+})
+_ADMIN_ACTIONS = _MEMBER_ACTIONS | {
+    "delete_any", "invite", "cancel_invite", "remove", "set_role",
+    "edit_group", "close",
+}
+_ALLOWED = {MEMBER: _MEMBER_ACTIONS, ADMIN: _ADMIN_ACTIONS}
+
+
+def can(role: Optional[str], action: str) -> bool:
+    """Whether an active member with this role may do this. It does not look
+    at status: the caller has already established that they are in the group."""
+    return action in _ALLOWED.get(role, frozenset())
+
+
+# --------------------------------------------------------------------------
+# status moves and invitations
+# --------------------------------------------------------------------------
+
+_MOVES = {
+    None: frozenset({INVITED, ACTIVE}),
+    INVITED: frozenset({ACTIVE, DECLINED, CANCELLED}),
+    ACTIVE: frozenset({LEFT, REMOVED}),
+    DECLINED: frozenset({INVITED}),
+    CANCELLED: frozenset({INVITED}),
+    LEFT: frozenset({INVITED}),
+    REMOVED: frozenset({INVITED}),
+}
+
+
+def may_move(old_status: Optional[str], new_status: str) -> bool:
+    """Whether a membership may go from one status to the other. None means
+    there is no row yet; only the group's creator goes from there straight to
+    active, which is the caller's to check."""
+    return new_status in _MOVES.get(old_status, frozenset())
+
+
+def _when(value) -> Optional[datetime]:
+    """A stored time, or None when it cannot be read. Both formats in the
+    database parse here ("T" or a space between date and time). They carry no
+    offset, so one that does is brought to the same local clock first:
+    comparing the two kinds raises."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone().replace(tzinfo=None)
+        return parsed
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def may_invite(status: Optional[str], declines: Optional[int],
+               responded_at: Optional[str], now: str) -> Optional[str]:
+    """None when this person may be invited, else why not: "already_in",
+    "already_invited", "declined_twice" or "too_soon".
+
+    `status` is None for somebody with no row. `responded_at` is when they
+    answered the last invitation and only matters after a decline: a cancelled
+    invitation, leaving and being removed carry no wait. The second decline is
+    final for the group whatever happened in between."""
+    if status == INVITED:
+        return "already_invited"
+    if not may_move(status, INVITED):
+        # Active, or a status this version does not know.
+        return "already_in"
+    if (declines or 0) >= MAX_DECLINES:
+        return "declined_twice"
+    if status == DECLINED:
+        answered, current = _when(responded_at), _when(now)
+        if (answered is None or current is None
+                or current - answered < timedelta(days=REINVITE_AFTER_DAYS)):
+            return "too_soon"
+    return None
+
+
+# --------------------------------------------------------------------------
+# the next admin
+# --------------------------------------------------------------------------
+
+def next_admin(members: Iterable[tuple[int, Optional[str]]]) -> Optional[int]:
+    """Who takes over when the only admin goes: the longest-standing of the
+    (user_id, joined_at) pairs given, or None when there is nobody. The caller
+    passes only the active members who are staying.
+
+    Equal times go to the lowest id, so the answer never depends on the order
+    the rows came back in. Somebody whose joining time is missing comes last,
+    but still counts: a group with people in it must have an admin."""
+    def standing(member):
+        user_id, joined_at = member
+        joined = _when(joined_at)
+        return (joined is None, joined or datetime.max, user_id)
+
+    first = min(members, key=standing, default=None)
+    return None if first is None else first[0]
+
+
+# --------------------------------------------------------------------------
+# names
+# --------------------------------------------------------------------------
+
+# Control characters, invisible formatting (zero-width and the marks that
+# reverse the direction of text, which can make a name read as another one),
+# and lone surrogates, which the database cannot store.
+_UNSEEN = frozenset({"Cc", "Cf", "Cs"})
+
+
+def clean_name(raw) -> Optional[str]:
+    """A group name fit to show and store, or None when there is not one: not
+    text, nothing left after cleaning, or longer than NAME_MAX. Too long is
+    refused rather than cut, so nobody's group gets a name they did not type.
+
+    Line breaks and tabs are control characters too, but they become a space
+    instead of vanishing, or "Skye<newline>May" would turn into "SkyeMay"."""
+    if not isinstance(raw, str):
+        return None
+    seen = "".join(ch for ch in raw
+                   if ch.isspace() or unicodedata.category(ch) not in _UNSEEN)
+    name = " ".join(seen.split())
+    return name if 0 < len(name) <= NAME_MAX else None
