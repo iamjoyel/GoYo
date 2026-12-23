@@ -89,6 +89,9 @@ _CONNECT_COPY: dict[str, tuple[str, str]] = {
     "group_invite": ("Group invitation", "You have been invited to a group."),
     "group_message": ("New group message",
                       "You have a new message in a group."),
+    # A like that is not a match yet.
+    "connection_request": ("New connection request",
+                           "Someone would like to connect with you."),
 }
 # A message that carries a shared trip, which its payload says with kind "trip".
 # The line is all there is to say, so there is no body. The bell says the same.
@@ -97,8 +100,9 @@ TRIP_COPY = ("Someone shared a trip with you", "")
 # The group kinds, each with what comes before the group's ref in its Android
 # tag. The two differ, so that a message does not replace an invitation.
 _GROUP_TAGS = {"group_invite": "group-invite-", "group_message": "group-"}
-# What installed apps are told a group's push is: a type they know, and which
-# opens the Chats list. `kind` tells newer ones more.
+# What installed apps are told a group's push is, and that of a connection
+# request: a type they know, and which opens the Chats list. `kind` tells newer
+# ones more.
 _GROUP_TYPE = "intro"
 _GROUP_REF = re.compile(r"[A-Za-z0-9_-]{16,40}")
 
@@ -191,6 +195,10 @@ def build_message(token: str, kind: str, payload: dict | None) -> dict | None:
         if ref is not None:
             data["ref"] = ref
             android_notification["tag"] = _GROUP_TAGS[kind] + ref
+    if kind == "connection_request":
+        # Nothing of its payload: whoever liked them is for the app to show.
+        data = {"type": _GROUP_TYPE, "kind": kind}
+        android_notification["tag"] = "connection-request"
 
     return {
         "message": {

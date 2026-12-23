@@ -2755,6 +2755,7 @@ _LATE_ADDITIVE_COLUMNS = [
     ("connect_messages", "shared_trip_id", "INTEGER", "INTEGER"),
     # Groups reached some databases a release before shared trips did.
     ("connect_group_messages", "shared_trip_id", "INTEGER", "INTEGER"),
+    ("connect_profiles", "request_pushed_at", "VARCHAR", "VARCHAR"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -16694,6 +16695,10 @@ class ConnectProfile(Base):
     # stays the internal key (it is what every swipe, match and block row is
     # written against); this is what leaves the server.
     public_id = Column(String, unique=True, index=True, nullable=True)
+    # The last time a push told them that somebody liked them, for
+    # _connect_notify_request (_LATE_ADDITIVE_COLUMNS). It cannot be read off
+    # the bell row, which they can clear or have turned off.
+    request_pushed_at = Column(String, nullable=True)
 
 
 class SwipeAction(Base):
@@ -19074,6 +19079,38 @@ def connect_search(email: str, q: str, request: Request, limit: int = 30,
     return {"count": len(results),
             "profiles": [{**e, **t[3]} for e, t in zip(entries, shown)]}
 
+def _waiting_likes(db: Session, me: str, liker: Optional[str] = None) -> list:
+    """[(card, whether it was a star)] of everybody who liked `me` (their
+    address in lower case), still waits on an answer and may be shown to them,
+    newest first; with `liker`, of that one person at most. The one place that
+    says who that is, for "Liked you" and for the notice of a like alike."""
+    blocked = _blocked_emails(db, me)
+    answered = {
+        s.target_email
+        for s in db.query(SwipeAction)
+        .filter(SwipeAction.swiper_email == me).all()
+    }
+    likes = (db.query(SwipeAction)
+             .filter(SwipeAction.target_email == me,
+                     SwipeAction.action.in_(("like", "star"))))
+    if liker is not None:
+        likes = likes.filter(SwipeAction.swiper_email == liker)
+    rows = likes.order_by(SwipeAction.id.desc()).all()
+
+    admirers = [r for r in rows
+                if r.swiper_email not in blocked
+                and r.swiper_email not in answered and r.swiper_email != me]
+    cards = {
+        p.user_email: p for p in
+        db.query(ConnectProfile)
+        .filter(ConnectProfile.user_email.in_({r.swiper_email for r in admirers}),
+                ConnectProfile.discoverable == True,
+                ConnectProfile.shadowbanned == False,
+                func.lower(ConnectProfile.user_email).notin_(
+                    _restricted_subjects())).all()}
+    return [(cards[r.swiper_email], r.action == "star") for r in admirers
+            if r.swiper_email in cards]
+
 @app.get("/api/connect/likes/{email}")
 def connect_likes(email: str, request: Request, limit: int = 50,
                   db: Session = Depends(get_db)):
@@ -19091,31 +19128,8 @@ def connect_likes(email: str, request: Request, limit: int = 50,
     me = email.strip().lower()
     _my_profile_or_404(db, me)
 
-    blocked = _blocked_emails(db, me)
-    answered = {
-        s.target_email
-        for s in db.query(SwipeAction)
-        .filter(SwipeAction.swiper_email == me).all()
-    }
-    rows = (db.query(SwipeAction)
-            .filter(SwipeAction.target_email == me,
-                    SwipeAction.action.in_(("like", "star")))
-            .order_by(SwipeAction.id.desc()).all())
-
-    admirers = [r for r in rows
-                if r.swiper_email not in blocked
-                and r.swiper_email not in answered and r.swiper_email != me]
-    cards = {
-        p.user_email: p for p in
-        db.query(ConnectProfile)
-        .filter(ConnectProfile.user_email.in_({r.swiper_email for r in admirers}),
-                ConnectProfile.discoverable == True,
-                ConnectProfile.shadowbanned == False,
-                func.lower(ConnectProfile.user_email).notin_(
-                    _restricted_subjects())).all()}
     # A priority like is worth surfacing as one.
-    shown = [(cards[r.swiper_email], r.action == "star") for r in admirers
-             if r.swiper_email in cards][:max(limit, 1)]
+    shown = _waiting_likes(db, me)[:max(limit, 1)]
     out = [{**entry, "starred": starred} for entry, (_, starred) in
            zip(_discovery_profiles(db, [p for p, _ in shown]), shown)]
     return {"count": len(out), "profiles": out}
@@ -19404,6 +19418,11 @@ def connect_swipe(data: SwipeSchema, request: Request,
                 SwipeAction.target_email == target_email)
         .first()
     )
+    # A like sent again, or made a star, is not a new one. Both are read before
+    # the commit, after which each would cost a query.
+    new_like = (data.action != "pass"
+                and (swipe is None or swipe.action not in ("like", "star")))
+    target_card_id = target.id
     if swipe:
         swipe.action = data.action
         swipe.created_at = _now_str()
@@ -19428,6 +19447,10 @@ def connect_swipe(data: SwipeSchema, request: Request,
     )
     # Shadowbanned accounts keep swiping normally but silently never match.
     if not reciprocal or swiper.shadowbanned or target.shadowbanned:
+        if new_like:
+            # Queued for every one of them, and decided there whether anybody
+            # is told: the answer and how long it takes must not depend on it.
+            _connect_notify_request(target_card_id, data.swiper_email)
         return {"matched": False, "budget": budget}
 
     match = _create_match(db, data.swiper_email, swiper,
@@ -20548,17 +20571,19 @@ def _group_told(db: Session, group_id: int, status: str) -> list:
                       ConnectGroup.closed_at.is_(None),
                       _takes_part()).all())
 
-def _group_bells(ref: str, emails, kinds):
-    """The condition for the bell rows of these kinds about this group. Theirs
-    is the address as the account spells it: the app reads the bell with that
-    (connect_notifications), as it was told it at sign-in."""
+def _group_bells(ref: Optional[str], emails, kinds):
+    """The condition for the bell rows of these kinds about this group, or
+    about none (_connect_notify_request). Theirs is the address as the account
+    spells it: the app reads the bell with that (connect_notifications), as it
+    was told it at sign-in."""
     row = ConnectNotification
-    return and_(row.user_email.in_(emails), row.type == "admin",
-                row.payload.contains(f'"ref": "{ref}"', autoescape=True),
+    about = [] if ref is None else [
+        row.payload.contains(f'"ref": "{ref}"', autoescape=True)]
+    return and_(row.user_email.in_(emails), row.type == "admin", *about,
                 or_(*[row.payload.contains(f'"kind": "{kind}"', autoescape=True)
                       for kind in kinds]))
 
-def _group_bell(db: Session, kind: str, ref: str, people) -> None:
+def _group_bell(db: Session, kind: str, ref: Optional[str], people) -> None:
     """Leave each of `people` (_group_told's rows) who wants the bell a row
     saying what the push of this kind says: one that is still unseen is brought
     up to date, not repeated, as in _support_bell. Does not commit."""
@@ -20566,7 +20591,8 @@ def _group_bell(db: Session, kind: str, ref: str, people) -> None:
     emails = [p.email for p in people if p.notif_in_app is not False]
     title, _, _ = push_service.notification_copy(kind, None)
     payload = pyjson.dumps({"title": title, "body": "Update GoYo to see it.",
-                            "kind": kind, "ref": ref})
+                            "kind": kind,
+                            **({} if ref is None else {"ref": ref})})
     waiting = set(db.execute(
         row.__table__.update()
         .where(_group_bells(ref, emails, [kind]), row.seen == False)  # noqa: E712
@@ -20715,6 +20741,54 @@ def _group_everybody(db: Session, group_id: int) -> set:
         ConnectGroupMember.group_id == group_id,
         ConnectGroupMember.status.in_([social_groups.ACTIVE,
                                        social_groups.INVITED]))}
+
+# ── Connect: telling somebody that they were liked ───────────────────────────
+
+# However many people like somebody, their phones are told this rarely.
+_REQUEST_PUSH_EVERY = timedelta(hours=6)
+
+# With the groups' notices, for what those promise: after the answer has gone
+# out, never raising, and the notices to one person in order on one thread.
+@_group_notice
+def _connect_notify_request(db: Session, card_id: int, liker: str) -> None:
+    """Tell whoever holds this Connect card that they were liked, and never by
+    whom: a bell row, and a push at most every _REQUEST_PUSH_EVERY. Only for a
+    like that "Liked you" shows them at this moment (_waiting_likes), and only
+    while their own card can be reached and Connect is open to them.
+
+    No live event: nothing in the app needs one, as the bell asks by itself."""
+    address = (db.query(ConnectProfile.user_email)
+                 .filter(ConnectProfile.id == card_id,
+                         ConnectProfile.discoverable == True,  # noqa: E712
+                         func.lower(ConnectProfile.user_email).notin_(
+                             _restricted_subjects())).scalar())
+    if not address or not _waiting_likes(db, address.strip().lower(), liker):
+        return
+    uid = _account_id(db, address)
+    people = (db.query(User.email, User.notif_in_app)
+                .filter(User.id == uid, _takes_part()).all())
+    if not people:
+        return
+    # From here to the commit, one at a time for each person, or two likes at
+    # once could both send a push and both add a row. On Postgres that is their
+    # address held alone, which also keeps it from changing hands meanwhile. On
+    # SQLite only one can be writing, and the bell writes before it looks. The
+    # bell comes before the card, as when an account is erased.
+    _lock_address(db, _norm_address(address), shared=False)
+    _hold_account_address(db, uid, address)
+    _group_bell(db, "connection_request", None, people)
+    now = datetime.now()
+    # Written as _now_str writes, since the column is compared as text.
+    since = (now - _REQUEST_PUSH_EVERY).strftime("%Y-%m-%d %H:%M:%S")
+    due = (db.query(ConnectProfile)
+             .filter(ConnectProfile.id == card_id,
+                     or_(ConnectProfile.request_pushed_at.is_(None),
+                         ConnectProfile.request_pushed_at <= since))
+             .update({"request_pushed_at": now.strftime("%Y-%m-%d %H:%M:%S")},
+                     synchronize_session=False))
+    db.commit()
+    if due:
+        _push_to_devices(db, [p.email for p in people], "connection_request", {})
 
 # ── Groups: making one ───────────────────────────────────────────────────────
 

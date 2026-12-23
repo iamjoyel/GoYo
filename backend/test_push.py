@@ -274,7 +274,8 @@ _TEXT = "meet me at the fort gate at six"
 
 
 @pytest.mark.parametrize("kind, about", [
-    ("match", None), ("message", None), ("message", "trip"), ("intro", None)])
+    ("match", None), ("message", None), ("message", "trip"), ("intro", None),
+    ("connection_request", None)])
 def test_connect_pushes_never_carry_a_name_an_email_or_text(kind, about):
     """Whatever the caller hands in, a Connect push says only that something
     happened. Every field a careless caller might pass is here -- the other
@@ -366,7 +367,30 @@ def test_a_group_ref_that_is_not_one_is_dropped(kind, ref):
     assert build_message(_TOKEN, kind, None)["message"] == msg
 
 
-@pytest.mark.parametrize("kind", ["group_invite", "group_message"])
+def test_a_connection_request_is_the_same_whoever_it_is_from():
+    """Not even that there is more to know: no id, count or star gets through."""
+    payload = {"ref": _GROUP_REF, "match_id": 9, "title": _NAME, "body": _TEXT,
+               "name": _NAME, "email": _EMAIL, "count": 3, "starred": True,
+               "kind": _TEXT, "type": _TEXT}
+    for given in (payload, {}, None):
+        assert build_message(_TOKEN, "connection_request", given) == {
+            "message": {
+                "token": _TOKEN,
+                "notification": {
+                    "title": "New connection request",
+                    "body": "Someone would like to connect with you."},
+                "data": {"type": "intro", "kind": "connection_request"},
+                "android": {
+                    "priority": "HIGH",
+                    "notification": {"channel_id": CHANNEL_CONNECT,
+                                     "tag": "connection-request"},
+                },
+            }
+        }
+
+
+@pytest.mark.parametrize("kind", ["group_invite", "group_message",
+                                  "connection_request"])
 def test_a_group_push_opens_the_chats_list_in_an_app_already_installed(kind):
     """Its `type` has to be one that openFromNotification in the app's
     app_routing.dart has always known, and one it does not look for a chat
