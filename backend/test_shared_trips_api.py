@@ -312,7 +312,8 @@ def test_share_reaches_every_chat_and_keeps_one_copy(anywhere, told):
 
 
 def test_share_tells_each_chat_what_an_ordinary_message_tells_it(db, told):
-    """...but for the card, which an open app is told with a group's message."""
+    """...but for the card, which open apps are told with it, and that a bell
+    row and a push about a one-to-one chat say it is a trip."""
     asha = _person(db)
     ben, chat = _pair(db, asha)
     cy = _friend(db, asha, "Cy")
@@ -338,9 +339,118 @@ def test_share_tells_each_chat_what_an_ordinary_message_tells_it(db, told):
         return bells, live, list(told.pushes)
 
     usual = heard(lambda: [_sent(_say(asha, t)) for t in targets])
-    assert heard(lambda: _shared(_share(asha, *targets)),
-                 cards=["group_message"] * 2) == usual
-    assert len(usual[0]) == 2 and len(usual[1]) == 3 and len(usual[2]) == 2
+    bells, live, pushes = heard(lambda: _shared(_share(asha, *targets)),
+                                cards=["message"] + ["group_message"] * 2)
+    assert live == usual[1] and len(live) == 3
+    # To the byte, as it has always been.
+    line = (ben.email, "message",
+            f'{{"match_id": {chat}, "text": "New message"}}')
+    buzz = ([ben.email], "message", {"match_id": chat})
+    assert line in usual[0] and buzz in usual[2]
+    trip = (ben.email, "message",
+            f'{{"match_id": {chat}, "text": "Someone shared a trip with you", '
+            '"kind": "trip"}')
+    assert bells == sorted(trip if b == line else b for b in usual[0])
+    assert pushes == [
+        ([ben.email], "message", {"match_id": chat, "kind": "trip"})
+        if p == buzz else p for p in usual[2]]
+    assert len(bells) == len(pushes) == 2
+
+
+def test_share_says_no_more_in_the_bell_when_its_words_are_not_sealed(db, told):
+    """An ordinary message that is not sealed is quoted there."""
+    asha = _person(db)
+    ben, chat = _pair(db, asha)
+    told.clear()
+    _shared(_share(asha, {"match_id": chat, "text": "Edinburgh with Ashalata"}))
+    row = db.query(main.ConnectNotification).one()
+    assert (row.user_email, json.loads(row.payload)) == (ben.email, {
+        "match_id": chat, "text": "Someone shared a trip with you",
+        "kind": "trip"})
+    assert told.pushes == [([ben.email], "message",
+                            {"match_id": chat, "kind": "trip"})]
+
+
+def test_share_gives_open_phones_the_card_the_chat_shows(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    spot = _place(db)
+    _picture(db, spot)
+    told.clear()
+    _shared(_share(asha, _to_chat(asha, chat), plan=_plan("A", ids=(spot,))))
+    [(who, heard)] = told.live
+    said = _chat(ben, chat)[-1]
+    assert who == ben.email and heard == {
+        "type": "message", "match_id": chat, "message": {
+            k: said[k] for k in ("id", "mine", "text", "encrypted", "audio_url",
+                                 "audio_secs", "created_at", "trip")}}
+    assert heard["message"]["trip"] == {
+        **said["trip"], "title": "Spring in Edinburgh", "shared": True,
+        "mine": False, "cover_url": "/uploads/spot.jpg"}
+
+
+def test_share_is_told_though_its_card_cannot_be_looked_up(
+        anywhere, told, monkeypatch, caplog):
+    """As the ordinary message that carries it. The next time the chat is read
+    the card is there."""
+    db = anywhere
+    asha = _person(db, "Ashalata")
+    chats = [_pair(db, asha, name) for name in ("Benedikt", "Cyprian")]
+    targets = [_to_chat(asha, chat) for _, chat in chats]
+    look = main._trip_cards
+
+    def fails(session, *args):
+        if not told.pushes:
+            return look(session, *args)
+        # As the database does it: on Postgres nothing more works after this.
+        session.execute(main.text("SELECT :who FROM no_such_table"),
+                        {"who": asha.email})
+
+    told.clear()
+    with monkeypatch.context() as broken:
+        broken.setattr(main, "_trip_cards", fails)
+        sent = _shared(_share(asha, *targets))["sent"]
+    assert [(who, e["type"], e["message"]["id"], "trip" in e["message"])
+            for who, e in told.live] == [
+        (ben.email, "message", s["message"]["id"], False)
+        for (ben, _), s in zip(chats, sent)]
+    assert told.pushed("message") == _of(*(p for p, _ in chats))
+    db.rollback()
+    assert db.query(main.ConnectNotification).count() == 2
+    assert _cards(*chats[0])["shared"] is True
+    assert caplog.text.count("card not found") == 2
+    assert asha.email not in caplog.text
+
+
+@pytest.mark.parametrize("muted", [False, True])
+def test_share_to_a_muted_chat_reaches_the_bell_and_no_phone(anywhere,
+                                                             monkeypatch, muted):
+    """Not with `told`, which stands in for what decides who gets a push."""
+    db = anywhere
+    asha = _person(db)
+    ben, chat = _pair(db, asha)
+    db.add(main.PushDevice(user_email=ben.email, token=uuid.uuid4().hex,
+                           platform="android", created_at=NOW, last_seen_at=NOW))
+    if muted:
+        db.add(main.ConnectMute(match_id=chat, user_email=ben.email,
+                                created_at=NOW))
+    db.commit()
+    queued = []
+    monkeypatch.setattr(main, "_PUSH_SENDER", object())
+    monkeypatch.setattr(main, "_PUSH_POOL", SimpleNamespace(
+        submit=lambda send, tokens, *what: queued.append((len(tokens), *what))))
+    try:
+        _shared(_share(asha, _to_chat(asha, chat)))
+        assert queued == ([] if muted else [
+            (1, "message", {"match_id": chat, "kind": "trip"})])
+        db.rollback()
+        assert db.query(main.ConnectNotification).filter_by(
+            user_email=ben.email).count() == 1
+    finally:
+        db.rollback()
+        for table in (main.PushDevice, main.ConnectMute):
+            db.query(table).filter_by(user_email=ben.email).delete()
+        db.commit()
 
 
 def test_share_can_name_a_chat_in_words_that_are_not_sealed(db, told):

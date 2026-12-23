@@ -20228,30 +20228,45 @@ def _chat_message_sent(msg: "ConnectMessage") -> dict:
 def _chat_notify_message(db: Session, other_email: str,
                          msg: "ConnectMessage") -> None:
     """Tell the other person in a one-to-one chat of a message that is already
-    committed: the bell, a push and their open app. Commits the bell row."""
+    committed: the bell, a push and their open app. Commits the bell row.
+
+    One that carries a trip is told once too, as a message: `kind` says it is a
+    trip to an app that knows of them, and any other opens the chat as ever."""
     match_id = msg.match_id
+    carries_trip = msg.shared_trip_id is not None
+    kind = {"kind": "trip"} if carries_trip else {}
     db.add(ConnectNotification(
         user_email=other_email, type="message",
         payload=pyjson.dumps({
             # match_id is what the client opens the chat from; the sender's
             # address was never read and only sat here waiting to leak.
             "match_id": match_id,
-            # An encrypted message has no preview we could honestly show.
-            "text": ("Voice message" if msg.audio_url
+            # An encrypted message has no preview we could honestly show, and
+            # of a trip the bell says no more than the push.
+            "text": (push_service.TRIP_COPY[0] if carries_trip
+                     else "Voice message" if msg.audio_url
                      else "New message" if msg.encrypted else msg.text[:120]),
+            **kind,
         }),
         created_at=_now_str(),
     ))
     db.commit()
-    _push_to_devices(db, [other_email], "message", {"match_id": match_id})
+    _push_to_devices(db, [other_email], "message",
+                     {"match_id": match_id, **kind})
+    message = {"id": msg.id, "mine": False, "text": msg.text,
+               "encrypted": bool(msg.encrypted),
+               "audio_url": msg.audio_url, "audio_secs": msg.audio_secs,
+               "created_at": msg.created_at}
+    if carries_trip:
+        try:
+            cards = _trip_cards(db, [msg], SharedTripTarget.match_id)
+            _with_trip(message, cards.get(msg.id))
+        except Exception as exc:  # noqa: BLE001 -- the message is told anyway
+            db.rollback()
+            # The type only: a database error quotes what it was asked.
+            log.error("[trips] card not found: %s", type(exc).__name__)
     _connect_ws.push(other_email, {
-        "type": "message",
-        "match_id": match_id,
-        "message": {"id": msg.id, "mine": False, "text": msg.text,
-                    "encrypted": bool(msg.encrypted),
-                    "audio_url": msg.audio_url, "audio_secs": msg.audio_secs,
-                    "created_at": msg.created_at},
-    })
+        "type": "message", "match_id": match_id, "message": message})
 
 @app.post("/api/connect/chat/{match_id}/messages")
 def connect_chat_send(match_id: int, data: ChatSendSchema,
