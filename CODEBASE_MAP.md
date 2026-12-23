@@ -209,6 +209,10 @@ part is a section headed `# ── Groups: …`; find them by that, not by line.
   its own `COPY` line in the Dockerfile.
 - **Locks, in this order:** account, then group. Nothing that takes `_PAIR_LOCK`
   may have queried before it waits, or it holds a connection meanwhile.
+- **Who counts as in a group** is `_takes_part()`: the account is Active and not
+  under 18. Never write `User.status == "Active"` in group code.
+- **A block** takes back the blocker's open invitations to that person
+  (`_uninvite_blocked`, called by both routes that write a `ConnectBlock`).
 - **The key is the server's**, one per version, wrapped with
   `key_service.wrap_group_key`. Recoverable, NOT end-to-end, like one-to-one.
 - A newcomer sees nothing from before `first_message_id`, and no

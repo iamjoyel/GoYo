@@ -6733,6 +6733,7 @@ def correct_user_dob(user_id: int, data: UserDobSchema,
         user.connect_profile.dob = dob
         user.connect_profile.age = _calculate_age(dob)
     db.commit()
+    _groups_follow_account(db, user_id)
     db.refresh(user)
     _audit(actor, "user_dob_corrected", target=user.email,
            detail="date of birth corrected by support" if had_one
@@ -20193,6 +20194,21 @@ _GROUP_NEEDS = {"member": {social_groups.ACTIVE},
                 "invited": {social_groups.INVITED},
                 "joining": {social_groups.INVITED, social_groups.ACTIVE}}
 
+def _takes_part():
+    """The condition on users for somebody who takes part in groups: an account
+    that is Active and that Connect is open to. Everybody else in a group or
+    invited to it keeps their place, and is not shown, counted or told of
+    anything. Below, an account that is "Active" is one of which this is true.
+
+    The age is _too_young_for_connect's, as a birth date can be corrected after
+    the card was made: one that cannot be read refuses nobody. Dates compare as
+    text, being written year first."""
+    today = datetime.now()
+    latest = f"{today.year - CONNECT_MIN_AGE}-{today:%m-%d}"
+    return and_(User.status == "Active",
+                or_(User.dob.is_(None), User.dob.notlike("____-__-__"),
+                    User.dob <= latest))
+
 def _group_caller(request: Request, db: Session) -> Tuple[str, int]:
     """(address, account id) of the signed-in caller, who must have a Connect
     card and be 18 or over. From the token alone, never from what was sent."""
@@ -20247,13 +20263,13 @@ def _group_for(db: Session, uid: int, ref: Optional[str], *,
     if group is not None and lock:
         group = _lock_group(db, group.id)
     if group is not None and group.closed_at is None:
-        # The account's status is asked of the database here, not of a users row
-        # this session may have read before it waited for the lock.
+        # Asked of the database here, and not of a users row this session may
+        # have read before it waited for the lock.
         row = (db.query(ConnectGroupMember)
                  .join(User, User.id == ConnectGroupMember.user_id)
                  .filter(ConnectGroupMember.group_id == group.id,
                          ConnectGroupMember.user_id == uid,
-                         User.status == "Active"))
+                         _takes_part()))
         mine = (row.populate_existing() if lock else row).first()
     if mine is None or mine.status not in statuses:
         raise HTTPException(status_code=404, detail="Group not found")
@@ -20279,7 +20295,7 @@ def _people(db: Session, uids) -> dict:
         func.lower(func.trim(other.email)) == func.lower(func.trim(User.email)),
         other.id != User.id)
     accounts = db.query(User.id, User.email, shared).filter(
-        User.id.in_(set(uids)), User.status == "Active").all()
+        User.id.in_(set(uids)), _takes_part()).all()
     # An older card is tied to its account by address alone, in any case. Where
     # two accounts share one but for its case, it could be either's: left out.
     by_address = {email.strip().lower(): uid
@@ -20368,7 +20384,7 @@ def _group_told(db: Session, group_id: int, status: str) -> list:
               .join(ConnectGroup, ConnectGroup.id == member.group_id)
               .filter(member.group_id == group_id, member.status == status,
                       ConnectGroup.closed_at.is_(None),
-                      User.status == "Active").all())
+                      _takes_part()).all())
 
 def _group_bells(ref: str, emails, kinds):
     """The condition for the bell rows of these kinds about this group. Theirs
@@ -20518,9 +20534,9 @@ def _group_event(db: Session, group_id: int, ref: str, *,
     not."""
     told = [p.email for p in _group_told(db, group_id, social_groups.ACTIVE)
             if p.role == social_groups.ADMIN or not admins_only]
-    others = db.query(User.id, User.email, User.status).filter(
+    others = db.query(User.id, User.email, _takes_part().label("live")).filter(
         User.id.in_({*also, *clear})).all()
-    told += [p.email for p in others if p.id in also and p.status == "Active"]
+    told += [p.email for p in others if p.id in also and p.live]
     for address in {_socket_key(email) for email in told}:
         _connect_ws.push(address, {"type": "group_changed", "ref": ref})
     db.query(ConnectNotification).filter(
@@ -20650,11 +20666,11 @@ def _invitable(db: Session, caller: str, uid: int, public_ids) -> dict:
     # _people). lower(trim()) is USERS_EMAIL_INDEX's own expression.
     address = func.lower(func.trim(User.email))
     active, holders = set(), {}
-    for account, held, status in db.query(User.id, address, User.status).filter(
+    for account, held, live in db.query(User.id, address, _takes_part()).filter(
             or_(User.id.in_([owner for _, owner, _ in cards if owner]),
                 address.in_(addresses))):
         holders.setdefault(held, []).append(account)
-        if status == "Active":
+        if live:
             active.add(account)
 
     found = {}
@@ -20675,7 +20691,7 @@ def _group_sizes(db: Session, group_ids) -> dict:
                   .join(User, User.id == ConnectGroupMember.user_id)
                   .filter(ConnectGroupMember.group_id.in_(group_ids),
                           ConnectGroupMember.status == social_groups.ACTIVE,
-                          User.status == "Active")
+                          _takes_part())
                   .group_by(ConnectGroupMember.group_id).all())
 
 def _group_out(group: "ConnectGroup", mine: Optional["ConnectGroupMember"],
@@ -20893,7 +20909,7 @@ def connect_groups(request: Request, db: Session = Depends(get_db)):
                     .filter(mine.group_id.in_([r.id for r in invitations]),
                             mine.user_id.in_(blocked),
                             mine.status == social_groups.ACTIVE,
-                            User.status == "Active").distinct()}
+                            _takes_part()).distinct()}
     people = _people(db, {m.sender_id for m in last.values()}
                      | {m.subject_id for m in last.values()}
                      | {r.invited_by_id for r in invitations})
@@ -20932,7 +20948,7 @@ def _open_invitations(db: Session, group_id: int) -> int:
               .join(User, User.id == ConnectGroupMember.user_id)
               .filter(ConnectGroupMember.group_id == group_id,
                       ConnectGroupMember.status == social_groups.INVITED,
-                      User.status == "Active").scalar() or 0)
+                      _takes_part()).scalar() or 0)
 
 def _account_behind(db: Session, public_id: str) -> Optional[int]:
     """The account id behind a profile handle, or None. Whatever became of the
@@ -21075,6 +21091,47 @@ def connect_group_invite_cancel(ref: str, public_id: str, request: Request,
                  clear=[invited])
     return answer
 
+@_one_at_a_time
+def _uninvite_blocked(db: Session, blocker: str, blocked: str) -> None:
+    """Take back what `blocker` has invited `blocked` to (both addresses in lower
+    case), for whoever has just COMMITTED that block: nobody is invited across
+    one. To the person who was blocked it is an invitation taken back, like any
+    other. What they themselves had sent stays: the blocker can see that it is
+    from somebody they blocked, and say no.
+
+    One at a time with connect_group_invite, which looks for a block and then
+    invites. Never raises: the block has succeeded and stays."""
+    member, address = ConnectGroupMember, func.lower(func.trim(User.email))
+
+    def held_by(email: str):
+        return select(User.id).where(address == email)
+
+    try:
+        open_ones = db.query(member.group_id, member.user_id).filter(
+            member.status == social_groups.INVITED,
+            member.user_id.in_(held_by(blocked)),
+            member.invited_by_id.in_(held_by(blocker))).order_by(
+                member.group_id).all()
+        for group_id, invited in open_ones:
+            group = _lock_group(db, group_id)
+            ref = group and group.ref
+            # Asked again, because they may have answered meanwhile.
+            taken = group and db.query(member).filter(
+                member.group_id == group_id, member.user_id == invited,
+                member.invited_by_id.in_(held_by(blocker)),
+                member.status == social_groups.INVITED).update(
+                    {"status": social_groups.CANCELLED},
+                    synchronize_session=False)
+            db.commit()
+            if taken:
+                _group_event(group_id, ref, admins_only=True, also=[invited],
+                             clear=[invited])
+    except Exception as exc:  # noqa: BLE001 -- see above
+        db.rollback()
+        # The type only: a database error quotes the addresses it was sent.
+        log.error("[groups] invitations left after a block: %s",
+                  type(exc).__name__)
+
 # ── Groups: answering an invitation ──────────────────────────────────────────
 # Both routes take the group's lock and no other, so the lock order that
 # connect_group_invite keeps is safe with them.
@@ -21168,7 +21225,7 @@ def _group_standing(db: Session, group_id: int) -> list:
     it: it can be restored for 30 days, and its membership with it."""
     member = ConnectGroupMember
     return (db.query(member.user_id, member.role, member.joined_at,
-                     (User.status == "Active").label("live"))
+                     _takes_part().label("live"))
               .join(User, User.id == member.user_id)
               .filter(member.group_id == group_id,
                       member.status == social_groups.ACTIVE).all())
@@ -21393,7 +21450,8 @@ def _put_group_right(db: Session, group_id: int, *, new_key: bool = False,
 
 def _groups_follow_account(db: Session, uid: Optional[int]) -> None:
     """Bring the groups this account is in into line with its status, which was
-    changed and COMMITTED just before: deleted, suspended, or Active again.
+    changed and COMMITTED just before: deleted, suspended, or Active again; or
+    into line with a birth date that was corrected (_takes_part).
 
     After that commit and not inside it, because a deletion holds the vault,
     which everybody's coins wait for. Each group is locked and committed by
@@ -21421,14 +21479,14 @@ def _groups_follow_account(db: Session, uid: Optional[int]) -> None:
                   .filter(member.user_id == uid,
                           member.status == social_groups.ACTIVE)
                   .order_by(member.group_id)]
-        status = groups and db.query(User.status).filter(
-            User.id == uid).scalar()
+        status, live = (db.query(User.status, _takes_part()).filter(
+            User.id == uid).first() or (None, False)) if groups else (None, None)
     except Exception as exc:  # noqa: BLE001 -- see above
         return failed(exc)
     for group_id in groups:
         try:
             _put_group_right(db, group_id, new_key=status == "Deleted",
-                             tell=status != "Active")
+                             tell=not live)
         except Exception as exc:  # noqa: BLE001 -- the next one may be fine
             failed(exc)
 
@@ -21448,7 +21506,7 @@ def _groups_without_admin(db: Session, after: int):
                       ConnectGroup.id > after,
                       ConnectGroup.id <= after + _GROUPS_AT_ONCE,
                       member.status == social_groups.ACTIVE,
-                      User.status == "Active", ConnectGroup.closed_at.is_(None))
+                      _takes_part(), ConnectGroup.closed_at.is_(None))
               .group_by(member.group_id)
               .having(func.count(case((member.role == social_groups.ADMIN, 1)))
                       == 0)
@@ -21538,7 +21596,7 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
     # Who is left, asked once for all of them (_group_standing): the vault, and
     # with it everybody's coins, waits for this. Somebody whose account is
     # deleted still counts as in the group.
-    live, runs = User.status == "Active", member.role == social_groups.ADMIN
+    live, runs = _takes_part(), member.role == social_groups.ADMIN
     left = {group_id: rest for group_id, *rest in
             db.query(member.group_id, func.count(case((live, 1))),
                      func.count(case((and_(live, runs), 1))),
@@ -21620,7 +21678,7 @@ def connect_group_details(ref: str, request: Request,
                      member.joined_at, member.invited_at)
               .join(User, User.id == member.user_id)
               .filter(member.group_id == group.id, member.status.in_(statuses),
-                      User.status == "Active").all())
+                      _takes_part()).all())
     members = sorted((r for r in rows if r.status == social_groups.ACTIVE),
                      key=lambda r: (r.role != social_groups.ADMIN,
                                     r.joined_at is None, r.joined_at or "",
@@ -22532,6 +22590,8 @@ def connect_block(data: BlockSchema, request: Request,
         db.add(ConnectBlock(blocker_email=blocker, blocked_email=blocked,
                             created_at=_now_str()))
         db.commit()
+    db.rollback()                        # hold no connection while that waits
+    _uninvite_blocked(db, blocker, blocked)
     # The status alone. This used to add `blocked_email`: the real address behind
     # whatever opaque handle the caller sent, which turned a handle back into an
     # address for any signed-in account (audit 2026-10-31, finding 1). No client
@@ -23348,7 +23408,7 @@ def nearby_sync_blocks(data: NearbyBlocksSchema, request: Request,
         key = (item.key or "").strip()
         if not _HEX_KEY.match(key) or key in own:
             continue
-        owner = _key_owner(db, key)
+        owner, matched = _key_owner(db, key), False
         row = (db.query(NearbyBlock)
                  .filter(NearbyBlock.blocker_email == email,
                          NearbyBlock.blocked_key == key).first())
@@ -23368,9 +23428,12 @@ def nearby_sync_blocks(data: NearbyBlocksSchema, request: Request,
                     func.lower(ConnectBlock.blocked_email) == owner).first()):
             db.add(ConnectBlock(blocker_email=email, blocked_email=owner,
                                 created_at=_now_str()))
+            matched = True
         try:
             # Per item, so a race on one cannot roll back the others.
             db.commit()
+            if matched:
+                _uninvite_blocked(db, email, owner)
         except IntegrityError:
             # The phone's own resend raced this call; that block is stored.
             db.rollback()

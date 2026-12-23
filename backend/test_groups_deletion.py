@@ -44,7 +44,7 @@ import main  # noqa: E402
 from sqlalchemy import event, func, text  # noqa: E402
 # Fixtures among them: pytest finds those by name in this module.
 from test_groups_api import (  # noqa: E402,F401
-    PG, _admins, _close, _details, _events, _files_of, _friend, _headers,
+    PG, _admins, _answer, _close, _details, _events, _files_of, _friend, _headers,
     _idle_maintenance, _joined, _keys, _leave, _like, _list, _listed,
     _made_by, _match, _message, _opened, _page, _person, _pg_factory,
     _photo_of, _queries, _remove, _rename, _seal, _send, _send_invites, _sent,
@@ -474,6 +474,135 @@ def test_suspend_gives_the_group_an_admin_and_no_new_key(db, told, suspend):
     assert _admins(db, group) == {asha.id, ben.id}
     assert _details(asha, group).json()["role"] == "admin"
     assert _version(db, group) == 1
+
+
+# ── ...finding that Connect is not open to it ────────────────────────────────
+
+def _correct_birth_date(person, dob):
+    _as_admin("PUT", f"users/{person.id}/dob", dob=dob)
+
+
+def _years_ago(years, days=0):
+    today = datetime.now()
+    return (today.replace(year=today.year - years, day=min(today.day, 28))
+            + timedelta(days=days)).strftime("%Y-%m-%d")
+
+
+def test_under_age_is_neither_shown_nor_told_nor_in_charge(db, told):
+    """Every route already refuses them, so they could not even leave."""
+    asha, ben = _person(db), _person(db, "Ben")
+    cy = _friend(db, asha, "Cy")
+    _match(db, asha, ben)
+    _match(db, ben, cy)
+    group = _made_by(db, asha, ben)
+    assert _send_invites(asha, group, [cy]).status_code == 200
+    told.clear()
+
+    _correct_birth_date(asha, _years_ago(15))
+    assert _details(asha, group).status_code == 403
+    assert _admins(db, group) == {asha.id, ben.id}
+    assert told.heard("group_changed") == _of(ben)
+    seen = _details(ben, group).json()
+    assert [m["name"] for m in seen["members"]] == ["Ben"]
+    assert seen["people"] == _listed(ben)["people"] == 1
+    assert _listed(ben)["last_message"]["sender_name"] == "Ben"
+    told.clear()
+    _sent(_talk(ben, group))
+    assert told.heard("group_message") == _of(ben)
+    assert not told.pushes and not _bells(db, asha, "group_message")
+
+    # An invitation: nothing more is heard of it either.
+    _correct_birth_date(cy, _years_ago(15))
+    assert _details(ben, group).json()["invited"] == []
+
+    # It was the correction that was wrong.
+    _correct_birth_date(asha, "1990-04-17")
+    assert _details(asha, group).json()["role"] == "admin"
+    assert _details(ben, group).json()["people"] == 2
+
+
+def test_under_age_cannot_be_invited(db):
+    asha = _person(db)
+    ben = _friend(db, asha, "Ben")
+    group = _made_by(db, asha)
+    _correct_birth_date(ben, _years_ago(17))
+    assert _send_invites(asha, group, [ben]).status_code == 400
+    _correct_birth_date(ben, _years_ago(19))
+    assert _send_invites(asha, group, [ben]).status_code == 200
+
+
+@pytest.mark.parametrize("dob", [
+    None, "", "not a date", "1990-04-17", _years_ago(18), _years_ago(18, 1),
+    _years_ago(18, -1), _years_ago(18, 40), _years_ago(13)])
+def test_under_age_is_what_the_rest_of_connect_calls_it(db, dob):
+    person = _person(db, dob=dob)
+    takes_part = db.query(main.User.id).filter(
+        main.User.id == person.id, main._takes_part()).first() is not None
+    assert takes_part is not main._too_young_for_connect(db, person.email)
+
+
+# ── ...and blocking somebody it had invited ──────────────────────────────────
+
+def _block_in_connect(blocker, blocked):
+    answer = client.post("/api/connect/block", headers=_headers(blocker),
+                         json={"blocker_email": blocker.email,
+                               "blocked_id": blocked.handle})
+    assert answer.json() == {"status": "blocked"}, answer.text
+
+
+def test_block_made_offline_takes_them_back_too(db, monkeypatch):
+    asha = _person(db)
+    ben = _friend(db, asha, "Ben")
+    assert _send_invites(asha, _made_by(db, asha), [ben]).status_code == 200
+    monkeypatch.setattr(main, "_key_owner", lambda session, key: ben.email)
+    key = uuid.uuid4().hex * 2
+    answer = client.post("/api/nearby/blocks", headers=_headers(asha),
+                         json={"blocks": [{"key": key}]})
+    assert answer.json()["stored"] == 1, answer.text
+    assert _list(ben)["invitations"] == []
+    db.query(main.NearbyBlock).filter_by(blocked_key=key).delete()
+    db.commit()
+
+
+def test_block_takes_back_what_the_blocker_had_invited_them_to(db, told):
+    asha = _person(db)
+    ben, cy = _friend(db, asha, "Ben"), _friend(db, asha, "Cy")
+    _match(db, ben, cy)
+    mine, joined = _made_by(db, asha), _made_by(db, asha, ben)
+    from_cy, from_ben = _made_by(db, cy), _made_by(db, ben)
+    assert _send_invites(asha, mine, [ben, cy]).status_code == 200
+    assert _send_invites(cy, from_cy, [ben]).status_code == 200
+    assert _send_invites(ben, from_ben, [asha]).status_code == 200
+    told.clear()
+
+    _block_in_connect(asha, ben)
+    assert [i["ref"] for i in _list(ben)["invitations"]] == [from_cy.ref]
+    assert _answer(ben, mine, "accept").status_code == 404
+    assert told.heard("group_changed") == _of(asha, ben)
+    assert [i["ref"] for i in _list(cy)["invitations"]] == [mine.ref]
+    # Neither leaves a group they are both in, and what Ben sent is Asha's to
+    # answer.
+    assert _details(ben, joined).json()["people"] == 2
+    assert [(i["ref"], i["has_blocked"]) for i in _list(asha)["invitations"]
+            ] == [(from_ben.ref, True)]
+    told.clear()
+    _block_in_connect(asha, ben)             # a retry
+    assert not told.live
+
+
+def test_block_stays_when_the_invitations_cannot_be_taken_back(db, monkeypatch):
+    asha = _person(db)
+    ben = _friend(db, asha, "Ben")
+    assert _send_invites(asha, _made_by(db, asha), [ben]).status_code == 200
+
+    def fails(*_):
+        raise RuntimeError("no connection")
+
+    monkeypatch.setattr(main, "_lock_group", fails)
+    _block_in_connect(asha, ben)
+    db.rollback()
+    assert db.query(main.ConnectBlock).filter_by(
+        blocker_email=asha.email, blocked_email=ben.email).count() == 1
 
 
 # ── When the group's part of it fails ────────────────────────────────────────
