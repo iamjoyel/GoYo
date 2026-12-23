@@ -836,6 +836,19 @@ def test_create_refuses_a_name_it_cannot_show_without_quoting_it(db):
     assert _create(asha, name="Q" * 60).status_code == 200
 
 
+@pytest.mark.parametrize("name", [
+    "GoYo Support", "goyo-team", "The G0YO Official group", "Go\u3164Yo Support",
+    "G\u043eYo Chat Support"])
+def test_name_that_reads_as_goyos_own_team_is_refused(db, name):
+    """An invitation shows the name before anybody has joined."""
+    asha = _person(db)
+    group = _made_by(db, asha)
+    for answer in (_create(asha, name=name), _rename(asha, group, name)):
+        assert (answer.status_code, answer.json()["detail"]) == (
+            400, main.RESERVED_NAME_COPY)
+    assert _create(asha, name="GoYo friends").status_code == 200
+
+
 def test_create_refuses_an_absurd_name_before_working_through_it(db, monkeypatch):
     """The work is done under a lock other people wait for."""
     asha = _person(db)

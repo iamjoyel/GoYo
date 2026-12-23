@@ -12566,6 +12566,7 @@ def run_deletion_maintenance(db: Session) -> dict:
             "ledger_retired": retired,
             "suspensions_lifted": lift_ended_suspensions(db),
             "groups_given_admin": give_groups_an_admin(db),
+            "closed_groups_erased": erase_closed_groups(db),
             "voice_notes_expired": expire_voice_notes(db),
             "voice_orphans_swept": sweep_orphaned_voice_objects(db),
             "notifications_expired": expire_notifications(db),
@@ -20594,6 +20595,9 @@ def _group_name(raw: str) -> str:
     if contains_banned_words(social_groups.as_read(name)):
         raise HTTPException(status_code=400,
                             detail="Group name contains inappropriate language")
+    # An invitation shows it to people who know nothing else about the group.
+    if reserved_name(social_groups.as_read(name)):
+        raise HTTPException(status_code=400, detail=RESERVED_NAME_COPY)
     return name
 
 def _lock_account(db: Session, uid: int) -> None:
@@ -21529,6 +21533,29 @@ def give_groups_an_admin(db: Session) -> int:
                           type(exc).__name__)
     return given
 
+def erase_closed_groups(db: Session) -> int:
+    """The daily sweep: erase every group that was closed CLOSED_KEPT_DAYS ago
+    or more, with everything in it. Its photo is a job that the hourly worker
+    runs. Each is locked and committed by itself. Returns how many."""
+    # Written as _now_str writes, since the column is compared as text.
+    until = (datetime.now() - timedelta(days=social_groups.CLOSED_KEPT_DAYS)
+             ).strftime("%Y-%m-%d %H:%M:%S")
+    due = [i for (i,) in db.query(ConnectGroup.id).filter(
+        ConnectGroup.closed_at <= until).order_by(ConnectGroup.id)]
+    db.rollback()                        # so that nothing is held meanwhile
+    erased = 0
+    for group_id in due:
+        try:
+            group = _lock_group(db, group_id)
+            if group is not None:        # or its last account was just erased
+                _erase_group(db, group)
+                erased += 1
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 -- tried again tomorrow
+            db.rollback()
+            log.error("[groups] closed one not erased: %s", type(exc).__name__)
+    return erased
+
 def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
     """purge_personal_data's part about groups. The account's memberships,
     invitations, likes and counted actions go. What it wrote stays as "Message
@@ -21831,8 +21858,8 @@ def connect_group_close(ref: str, request: Request,
     back: from now on _group_for answers as if it had never been."""
     _, uid = _group_caller(request, db)
     group, _ = _group_for(db, uid, ref, need="admin", lock=True)
-    # Its people, messages, keys and photo stay as they are for now, out of
-    # everybody's reach: how long to keep them is for the owner to decide.
+    # Its people, messages, keys and photo stay as they are, out of everybody's
+    # reach, until erase_closed_groups.
     group.closed_at = _now_str()
     group_id, ref = group.id, group.ref
     everybody = _group_everybody(db, group_id)

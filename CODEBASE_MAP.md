@@ -202,7 +202,7 @@ part is a section headed `# ── Groups: …`; find them by that, not by line.
 | who may see one | `_group_caller` then `_group_for(db, uid, ref, need=, lock=)`: every route starts with these. Anything not yours is one plain 404. `_lock_group` before a change; `_people` is the only way a person is described to others |
 | telling people | `_group_event`, `_group_notify_message`, `_group_notify_invited`: call them after the commit, with values and not rows. They run after the answer on `_GROUP_NOTICE_POOLS`, one thread per half of the groups, which is what keeps a group's notices in order |
 | making one · inviting · answering · leaving, removing, roles · details | `/api/connect/groups` and below. `_ensure_admin`, `_end_membership` (raises `key_version`), `_erase_group` |
-| when an account goes or comes back | `_groups_follow_account` (after the commit of a deletion, suspension or restore), `give_groups_an_admin` (daily sweep), `_erase_from_groups` (inside `purge_personal_data`) |
+| when an account goes or comes back | `_groups_follow_account` (after the commit of a deletion, suspension or restore), `give_groups_an_admin` and `erase_closed_groups` (daily sweep; 30 days after closing), `_erase_from_groups` (inside `purge_personal_data`) |
 | keys · messages · reports | `_group_keys`, `_group_text` (opens and judges what is sent), `_group_message_out` (one viewer's version: needs their `first_message_id` and blocks), `_file_group_report` |
 
 - `backend/social/groups.py` is pure: roles, status moves, limits, names. It has

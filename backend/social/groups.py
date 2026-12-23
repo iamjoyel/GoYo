@@ -31,6 +31,8 @@ MESSAGES_PER_MINUTE = 30
 REINVITE_AFTER_DAYS = 7
 MAX_DECLINES = 2
 NAME_MAX = 60
+# Nobody can open a closed group; what is left of it goes after this.
+CLOSED_KEPT_DAYS = 30
 
 # Stored in the database as they are written here.
 ADMIN = "admin"

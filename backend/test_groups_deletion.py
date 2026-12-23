@@ -661,6 +661,65 @@ def test_sweep_is_part_of_the_daily_one_and_works_in_batches(db, monkeypatch):
         assert _admins(db, group) == {admin.id}
 
 
+def _closed_for(session, group, **ago):
+    session.query(main.ConnectGroup).filter_by(id=group.id).update({
+        "closed_at": (datetime.now() - timedelta(**ago)).strftime(
+            "%Y-%m-%d %H:%M:%S")})
+    session.commit()
+
+
+def _rows_of(session, group):
+    """How many rows of any kind are left of this group."""
+    session.rollback()
+    msg = main.ConnectGroupMessage
+    return (sum(session.query(t).filter(t.group_id == group.id).count()
+                for t in (msg, main.ConnectGroupKey, main.ConnectGroupMember))
+            + session.query(main.ConnectGroup).filter_by(id=group.id).count())
+
+
+def test_sweep_erases_a_group_a_month_after_it_was_closed(db, storage,
+                                                          monkeypatch):
+    c = _shared_group(db, storage)
+    recent, still_open = _made_by(db, c.asha), _made_by(db, c.asha)
+    broken = _made_by(db, c.asha)
+    assert _report(c.asha, c.group, c.first["id"]).status_code == 200
+    for group in (c.group, recent, broken):
+        assert _close(c.asha, group).status_code == 200
+    _closed_for(db, broken, days=40)
+    _closed_for(db, c.group, days=30, minutes=1)
+    _closed_for(db, recent, days=29, hours=23)
+
+    erase = main._erase_group
+
+    def fails_for_one(session, group):
+        if group.id == broken.id:
+            raise RuntimeError("no connection")
+        return erase(session, group)
+
+    monkeypatch.setattr(main, "_erase_group", fails_for_one)
+    with main.SessionLocal() as session:
+        result = main.run_deletion_maintenance(session)
+    assert result["closed_groups_erased"] == 1
+    assert _rows_of(db, c.group) == 0
+    assert db.query(main.ConnectGroupMessageLike).filter_by(
+        message_id=c.first["id"]).count() == 0
+    assert db.query(main.MediaDeletionJob).filter(
+        main.MediaDeletionJob.reason == "group_erased",
+        main.MediaDeletionJob.all_keys.contains(
+            os.path.basename(c.photo))).count() == 1
+    # What was reported outlives it.
+    assert db.query(main.SafetyReport).filter_by(group_id=c.group.id).count() == 1
+    for group in (recent, still_open, broken):
+        assert _rows_of(db, group) > 0
+
+    # The one that failed is there for the next day.
+    monkeypatch.setattr(main, "_erase_group", erase)
+    with main.SessionLocal() as session:
+        assert main.erase_closed_groups(session) == 1
+        assert main.erase_closed_groups(session) == 0
+    assert _rows_of(db, broken) == 0
+
+
 @pg_only
 def test_sweep_finds_them_by_index(PG):
     """Every group is asked about, but nothing is read from end to end."""

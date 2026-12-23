@@ -62,7 +62,7 @@ Spot photos and links are looked up when the trip is opened, not stored, so a sp
 
 **Limits.** 50 people including open invitations, 10 new groups and 50 invitations per account per day, 30 messages per person per minute.
 
-**Last admin.** A sole admin who leaves picks a successor. If none is given (or their account is deleted), the longest-standing active member becomes admin. When the last person leaves, the group, its messages and its photo are erased.
+**Last admin.** A sole admin who leaves picks a successor. If none is given (or their account is deleted), the longest-standing active member becomes admin. When the last person leaves, the group, its messages and its photo are erased. A closed group is erased the same way 30 days after it was closed.
 
 **What a new member can read.** Only messages from the moment they join. Someone who comes back starts again from their new joining point.
 
@@ -100,6 +100,7 @@ Pushes keep the house rule: they say that something happened, never who or what.
 ### 5. Safety and privacy
 
 - Connect's 18+ rule, traveller card, restrictions and bans apply to every group and sharing route. An account found to be under 18 later keeps its place in its groups, but is not shown, counted or told of anything.
+- Group names that read as GoYo's own team ("GoYo Support") are refused, as they are for people.
 - Group names, trip titles and messages go through the existing banned-word check; group photos through the existing photo check.
 - Members see each other's first name, photo and handle. Full profiles still need a match. No response carries an email address.
 - A message, a group (name or photo) or a trip can be reported. The server reads the reported message itself, so the evidence cannot be altered by the reporter. Reports land in the existing Safety queue.
