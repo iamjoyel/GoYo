@@ -25537,6 +25537,9 @@ async def connect_websocket(websocket: WebSocket, email: str):
                 await _connect_ws.register(claimed, websocket, accept=False)
                 registered = True
     except WebSocketDisconnect:
+        pass
+    finally:
+        # However it ends: cancelled in the middle of a check as well.
         _connect_ws.unregister(claimed, websocket)
 
 def backfill_coin_economy():

@@ -8,6 +8,7 @@ layers three minor versions. The route authenticates by a first frame, never a q
 Same DB hazard as test_app_security.py: import `main` only after
 GOYO_DATABASE_URL points at a scratch file.
 """
+import asyncio
 import json
 import os
 import sys
@@ -96,6 +97,40 @@ def test_the_owner_is_registered_and_the_socket_stays_open():
         ws.send_text("ping")
         assert OWNER in main._connect_ws.online_emails
     assert _until(lambda: OWNER not in main._connect_ws.online_emails)
+
+
+def test_a_socket_that_ends_while_its_session_is_checked_is_let_go(monkeypatch):
+    """The task can be cancelled there, which is no WebSocketDisconnect. Left
+    behind, the phone would count as online until the server restarts."""
+    checked, checking, let_go = [], threading.Event(), threading.Event()
+
+    def check(token, email):
+        checked.append(email)
+        if len(checked) > 1:                    # the first is the sign-in
+            checking.set()
+            let_go.wait(5)
+        return True
+
+    monkeypatch.setattr(main, "_socket_session_live", check)
+
+    class Phone:
+        async def accept(self):
+            pass
+
+        async def receive_text(self):
+            return _first_frame(OWNER)
+
+    async def end_it():
+        task = asyncio.create_task(main.connect_websocket(Phone(), OWNER))
+        await asyncio.to_thread(checking.wait, 5)
+        assert OWNER in main._connect_ws.online_emails
+        task.cancel()
+        let_go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(end_it())
+    assert OWNER not in main._connect_ws.online_emails
 
 
 def test_a_bare_token_frame_is_tolerated():
