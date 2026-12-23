@@ -21204,6 +21204,83 @@ def connect_group_close(ref: str, request: Request,
     db.commit()
     return {"ok": True}
 
+# ── Groups: keys ─────────────────────────────────────────────────────────────
+# See ConnectGroupKey. The server can open these keys, so this is not
+# end-to-end encryption, and nothing shown to people may call it that.
+
+def _group_keys(db: Session, group: "ConnectGroup", first: int,
+                last: int) -> dict:
+    """{version: raw key} for the stored versions from `first` to `last`, with
+    None in place of a key that will not open. A version that has no key is
+    missing. Never makes one, and never log what this returns."""
+    row = ConnectGroupKey
+    return {version: key_service.unwrap_group_key(group.id, version, wrapped)
+            for version, wrapped in db.query(row.version, row.wrapped_key)
+            .filter(row.group_id == group.id, row.version.between(first, last))
+            .order_by(row.version)}
+
+def _group_key(db: Session, group: "ConnectGroup",
+               version: int) -> Optional[bytes]:
+    """The raw key of one version, for the server's own use: checking the words
+    of a message, or reading one that was reported. None when there is no such
+    key or it will not open. Whether anybody may see it is not judged here."""
+    return _group_keys(db, group, version, version).get(version)
+
+@app.post("/api/connect/groups/{ref}/key")
+def connect_group_key(ref: str, request: Request,
+                      db: Session = Depends(get_db)):
+    """The keys a member needs: every version from the one they joined at to the
+    group's current one, whose key is made here when nobody has asked before.
+    Open to somebody restricted, who may still read. POST for the reason
+    connect_master_key gives.
+
+    A version that nobody asked for while it was the current one has no key,
+    and is left out. Nothing is lost by it: a phone can only seal a message
+    with a key it was given here, so no message is waiting for that one."""
+    _, uid = _group_caller(request, db)
+    # First without the lock, since every member's phone asks for this and the
+    # key is nearly always there. Only making one needs it, and by then the
+    # caller may be out of the group or its version may have gone up, so all of
+    # it is asked again. The third time is for a key that somebody else saved
+    # first, which can only happen where the lock is a no-op.
+    for lock in (False, True, True):
+        group, mine = _group_for(db, uid, ref, lock=lock)
+        version, first = group.key_version, mine.first_key_version
+        # With no joining version on record, the current one and no more. One
+        # that is above `version` means they joined after the group was read:
+        # nothing is found, and the lock settles it.
+        keys = _group_keys(db, group, version if first is None else first,
+                           version)
+        if version in keys:
+            break
+        if lock:
+            keys[version] = key_service.new_key()
+            db.add(ConnectGroupKey(
+                group_id=group.id, version=version,
+                wrapped_key=key_service.wrap_group_key(group.id, version,
+                                                       keys[version]),
+                created_at=_now_str()))
+            try:
+                db.commit()
+                break
+            except IntegrityError:
+                db.rollback()
+    else:
+        raise HTTPException(status_code=500,
+                            detail="Encryption keys are unavailable")
+    broken = [str(v) for v, raw in keys.items() if raw is None]
+    if broken:
+        # As in a one-to-one chat (_open_own_chat_key): refuse loudly and leave
+        # the row alone. A new key in its place would make every message sealed
+        # with the old one unreadable for good.
+        _audit("system", "group_key_unwrap_failed",
+               detail=f"group {group.id} version {', '.join(broken)}",
+               severity="critical")
+        raise HTTPException(status_code=500,
+                            detail="Encryption keys are unavailable")
+    return {"version": version,
+            "keys": {str(v): key_service.b64(raw) for v, raw in keys.items()}}
+
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
     reporter_email: str

@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 _SCRATCH_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "_test_groups_api.db")
@@ -185,6 +186,8 @@ def _clean_up(db):
             (main.ConnectGroup.id, groups),
             (main.ConnectGroupAction.user_id, ids),
             (main.ConnectMatch.user_a, emails),
+            (main.ChatKey.user_email, emails),
+            (main.UserMasterKey.user_email, emails),
             (main.ConnectBlock.blocker_email, emails),
             (main.ConnectNotification.user_email, emails),
             (main.ModerationAction.subject_email, emails),
@@ -3544,3 +3547,415 @@ def test_details_photo_mute_and_close_are_the_same_on_postgres(
             storage.files.clear()
             test_photo_of_somebody_no_longer_an_admin_is_refused_and_deleted(
                 db, storage, change)
+
+
+# ── Keys ─────────────────────────────────────────────────────────────────────
+NO_KEYS = (500, {"detail": "Encryption keys are unavailable"})
+
+
+def _ask_key(person, group):
+    return _in_group(person, "POST", group, "key")
+
+
+def _keys(person, group):
+    """(current version, {version: key}) as this person's phone is told it."""
+    answer = _ask_key(person, group)
+    assert answer.status_code == 200, answer.text
+    told = answer.json()
+    assert set(told) == {"version", "keys"}
+    return told["version"], told["keys"]
+
+
+def _made_by(db, admin, *friends):
+    """A group made and joined over the API, so everybody has the first key
+    version the server gave them."""
+    ref = _create(admin, friends).json()["ref"]
+    group = SimpleNamespace(ref=ref, id=db.query(
+        main.ConnectGroup.id).filter_by(ref=ref).scalar())
+    for friend in friends:
+        assert _answer(friend, group, "accept").status_code == 200
+    return group
+
+
+def _stored(db, group):
+    """{version: the wrapped key in the database}"""
+    db.rollback()
+    row = main.ConnectGroupKey
+    return dict(db.query(row.version, row.wrapped_key)
+                .filter_by(group_id=group.id).all())
+
+
+def _seal(key, words):
+    """A message sealed as the app seals one (connect_crypto.dart)."""
+    nonce = os.urandom(12)
+    sealed = ChaCha20Poly1305(main.key_service.unb64(key)).encrypt(
+        nonce, words.encode(), None)
+    return main.key_service.b64(
+        bytes([12]) + nonce + bytes([16]) + sealed[-16:] + sealed[:-16])
+
+
+def _opened(key, sealed):
+    return main.key_service.open_message(main.key_service.unb64(key), sealed)
+
+
+def test_key_is_the_same_for_two_members_and_opens_what_the_other_sealed(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group, other = _made_by(db, asha, ben), _made_by(db, asha, ben)
+    assert _stored(db, group) == {}              # none until somebody asks
+    version, keys = _keys(asha, group)
+    assert (version, set(keys)) == (1, {"1"})
+    assert _keys(ben, group) == (version, keys) == _keys(asha, group)
+    assert len(main.key_service.unb64(keys["1"])) == 32
+    sealed = _seal(keys["1"], "the ferry at nine?")
+    assert _opened(_keys(ben, group)[1]["1"], sealed) == "the ferry at nine?"
+    # Another group of the same people has a key of its own.
+    assert _opened(_keys(ben, other)[1]["1"], sealed) is None
+
+
+def test_key_is_never_stored_or_logged_as_it_is(db, monkeypatch, caplog, capfd):
+    noted = []
+    monkeypatch.setattr(main, "_audit", lambda *a, **k: noted.append((a, k)))
+    caplog.set_level("DEBUG")
+    asha = _person(db)
+    group = _made_by(db, asha)
+    key = _keys(asha, group)[1]["1"]
+    raw = main.key_service.unb64(key)
+    (wrapped,) = _stored(db, group).values()
+    assert key not in wrapped
+    assert raw not in main.key_service.unb64(wrapped)
+    said = caplog.text + "".join(capfd.readouterr()) + repr(noted)
+    assert key not in said and raw.hex() not in said
+
+
+def test_key_of_a_version_from_before_a_newcomer_joined_is_not_theirs(db):
+    asha = _person(db)
+    ben, cy, dee = (_friend(db, asha, n) for n in ("Ben", "Cy", "Dee"))
+    group = _made_by(db, asha, ben, cy)
+    _, old = _keys(asha, group)
+    assert _remove(asha, group, cy).status_code == 200
+    _keys(asha, group)
+    _send_invites(asha, group, [dee])
+    assert _answer(dee, group, "accept").status_code == 200
+    version, keys = _keys(dee, group)
+    assert (version, set(keys)) == (2, {"2"})
+    assert _keys(asha, group) == _keys(ben, group) == (2, {**old, **keys})
+    assert old["1"] != keys["2"]
+
+
+def test_key_changes_when_somebody_is_removed(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _made_by(db, asha, ben, cy)
+    _, held = _keys(ben, group)
+    assert _remove(asha, group, ben).status_code == 200
+    refused, made_up = _ask_key(ben, group), _ask_key(ben, "made-up")
+    assert _told(refused) == NO_GROUP
+    assert refused.content == made_up.content
+    version, keys = _keys(cy, group)
+    assert (version, set(keys)) == (2, {"1", "2"})
+    assert keys["1"] == held["1"]                # what was said stays readable
+    assert _opened(held["1"], _seal(keys["2"], "about Ben")) is None
+
+
+def test_key_of_a_version_nobody_asked_for_is_absent(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _made_by(db, asha, ben, cy)
+    _, first = _keys(asha, group)
+    _remove(asha, group, ben)
+    _remove(asha, group, cy)
+    version, keys = _keys(asha, group)
+    assert (version, set(keys)) == (3, {"1", "3"})
+    assert keys["1"] == first["1"]
+    assert set(_stored(db, group)) == {1, 3}
+
+
+def test_key_for_somebody_who_came_back_starts_at_their_return(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _made_by(db, asha, ben, cy)
+    _keys(ben, group)
+    _leave(ben, group)
+    _keys(asha, group)                           # version 2, while he is away
+    _remove(asha, group, cy)
+    _send_invites(asha, group, [ben])
+    assert _told(_ask_key(ben, group)) == NO_GROUP
+    assert _answer(ben, group, "accept").status_code == 200
+    version, keys = _keys(ben, group)
+    assert (version, set(keys)) == (3, {"3"})
+    assert set(_keys(asha, group)[1]) == {"1", "2", "3"}
+
+
+def test_key_with_no_joining_version_on_record_is_the_current_one_alone(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    _keys(asha, group)
+    _remove(asha, group, ben)
+    _set_member(db, group, asha, first_key_version=None)
+    version, keys = _keys(asha, group)
+    assert (version, set(keys)) == (2, {"2"})
+
+
+def test_key_is_for_members_and_nobody_else_learns_of_the_group(db):
+    asha = _person(db)
+    invited, outsider, left, removed = (_person(db) for _ in range(4))
+    group, closed = _group(db, asha), _group(db, asha)
+    for person, status in ((invited, "invited"), (left, "left"),
+                           (removed, "removed")):
+        _join(db, group, person, status=status, role="admin")
+    assert _close(asha, closed).status_code == 200
+    before = _rows(db), _everything(db)
+    for person, where in ((invited, group), (outsider, group), (left, group),
+                          (removed, group), (asha, closed)):
+        refused, made_up = _ask_key(person, where), _ask_key(person, "made-up")
+        assert _told(refused) == NO_GROUP
+        assert refused.content == made_up.content
+    assert client.post(
+        f"/api/connect/groups/{group.ref}/key").status_code == 401
+    assert (_rows(db), _everything(db)) == before
+
+
+def test_key_is_given_to_somebody_restricted_who_may_still_read(db):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    _restrict(db, asha)
+    version, keys = _keys(asha, group)           # even the first one
+    assert (version, set(keys)) == (1, {"1"})
+
+
+@pytest.mark.parametrize("broken", [1, 2])
+def test_key_that_will_not_open_is_refused_as_in_a_one_to_one_chat(
+        db, monkeypatch, broken):
+    """Loudly, and the row left alone: a new key in its place would make every
+    message sealed with the old one unreadable for good."""
+    noted = []
+    monkeypatch.setattr(main, "_audit", lambda *a, **k: noted.append((a, k)))
+    asha = _person(db)
+    ben = _friend(db, asha)
+    match = db.query(main.ConnectMatch.id).filter(
+        main.ConnectMatch.user_a == min(asha.email, ben.email)).scalar()
+
+    def chat_key():
+        return client.post(f"/api/connect/chat/{match}/key",
+                           json={"email": asha.email}, headers=_headers(asha))
+
+    assert chat_key().status_code == 200
+    db.query(main.ChatKey).filter_by(user_email=asha.email).update(
+        {"wrapped_key": "junk"})
+    db.commit()
+    group = _made_by(db, asha, ben)
+    _keys(asha, group)
+    _remove(asha, group, ben)
+    _keys(asha, group)
+    db.query(main.ConnectGroupKey).filter_by(
+        group_id=group.id, version=broken).update({"wrapped_key": "junk"})
+    db.commit()
+    noted.clear()
+    before = _stored(db, group)
+    one_to_one, answer = chat_key(), _ask_key(asha, group)
+    assert _told(answer) == _told(one_to_one) == NO_KEYS
+    assert _stored(db, group) == before
+    (chat, ours) = noted
+    assert chat[0] == ("system", "chat_key_unwrap_failed")
+    assert ours == (("system", "group_key_unwrap_failed"), {
+        "detail": f"group {group.id} version {broken}",
+        "severity": "critical"})
+
+
+def test_key_is_there_again_once_the_servers_secret_is_put_right(
+        db, monkeypatch):
+    monkeypatch.setattr(main, "_audit", lambda *a, **k: None)
+    asha = _person(db)
+    group = _made_by(db, asha)
+    told, before = _keys(asha, group), _stored(db, group)
+    with monkeypatch.context() as wrong:
+        wrong.setattr(main.key_service, "WRAP_SECRET", "another")
+        assert _told(_ask_key(asha, group)) == NO_KEYS
+    assert _stored(db, group) == before
+    assert _keys(asha, group) == told
+
+
+def test_key_that_exists_is_given_without_taking_the_groups_lock(
+        db, monkeypatch):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    told, took = _keys(asha, group), []
+    lock = main._lock_group
+    monkeypatch.setattr(main, "_lock_group",
+                        lambda *a: (took.append(a), lock(*a))[1])
+    assert _keys(asha, group) == told
+    assert took == []
+    db.query(main.ConnectGroup).filter_by(id=group.id).update(
+        {"key_version": 2})
+    db.commit()
+    _keys(asha, group)
+    assert len(took) == 1                        # and only then
+
+
+def test_key_costs_the_same_for_one_version_and_for_thirty(db):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    _keys(asha, group)
+    one = _queries(db, lambda: _keys(asha, group))
+    db.add_all(main.ConnectGroupKey(
+        group_id=group.id, version=v, created_at=main._now_str(),
+        wrapped_key=main.key_service.wrap_group_key(
+            group.id, v, main.key_service.new_key())) for v in range(2, 31))
+    db.query(main.ConnectGroup).filter_by(id=group.id).update(
+        {"key_version": 30})
+    db.commit()
+    assert _queries(db, lambda: _keys(asha, group)) == one
+    assert list(_keys(asha, group)[1]) == [str(v) for v in range(1, 31)]
+
+
+def test_key_for_the_servers_own_use_is_the_same_one_or_none(db):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    assert main._group_key(db, group, 1) is None
+    assert _stored(db, group) == {}              # it never makes one
+    key = _keys(asha, group)[1]["1"]
+    assert main._group_key(db, group, 1) == main.key_service.unb64(key)
+    assert main._group_key(db, group, 2) is None
+    db.query(main.ConnectGroupKey).filter_by(group_id=group.id).update(
+        {"wrapped_key": "junk"})
+    db.commit()
+    assert main._group_key(db, group, 1) is None
+
+
+def test_key_that_another_request_made_first_is_the_one_given(db, monkeypatch):
+    """SQLite has no row lock, so there the unique rule settles it."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    new_key, first = main.key_service.new_key, []
+
+    def overtaken():
+        monkeypatch.setattr(main.key_service, "new_key", new_key)
+        first.append(_keys(ben, group))
+        return new_key()
+
+    monkeypatch.setattr(main.key_service, "new_key", overtaken)
+    assert _keys(asha, group) == first[0]
+    assert len(_stored(db, group)) == 1
+
+
+def test_key_asked_for_as_they_are_removed_never_includes_the_next_one(
+        db, monkeypatch):
+    """They were in the group when asked about, and by the time the keys are
+    read the others have moved on to the next."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    held, read = _keys(ben, group), main._group_keys
+
+    def overtaken(*args):
+        monkeypatch.setattr(main, "_group_keys", read)
+        assert _remove(asha, group, ben).status_code == 200
+        assert _keys(asha, group)[0] == 2
+        return read(*args)
+
+    monkeypatch.setattr(main, "_group_keys", overtaken)
+    assert _keys(ben, group) == held
+
+
+def test_key_asked_for_as_they_join_never_includes_an_earlier_one(db):
+    """The group is read first and their membership second. If somebody is
+    removed and they join in between, the version read is older than theirs."""
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _made_by(db, asha, cy)
+    _, old = _keys(asha, group)
+    _send_invites(asha, group, [ben])
+    waiting = [True]
+
+    def overtaken(conn, cursor, statement, *rest):
+        if waiting and "FROM connect_group_members" in statement:
+            waiting.clear()
+            assert _remove(asha, group, cy).status_code == 200
+            assert _answer(ben, group, "accept").status_code == 200
+
+    event.listen(db.get_bind(), "before_cursor_execute", overtaken)
+    try:
+        version, keys = _keys(ben, group)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", overtaken)
+    assert not waiting
+    assert (version, set(keys)) == (2, {"2"})
+    assert old["1"] not in keys.values()
+
+
+@pg_only
+def test_key_asked_for_first_by_two_at_once_is_one_key(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        group = _made_by(db, asha, ben)
+        answers = _together(monkeypatch, lambda: _ask_key(asha, group),
+                            lambda: _ask_key(ben, group), at="_group_keys")
+        assert [a.status_code for a in answers] == [200, 200], answers
+        assert answers[0].content == answers[1].content
+        assert set(_stored(db, group)) == {1}
+
+
+@pg_only
+def test_key_that_exists_does_not_wait_for_the_groups_lock(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db, PG() as holding, ThreadPoolExecutor(1) as pool:
+        asha = _person(db)
+        group = _made_by(db, asha)
+        told = _keys(asha, group)
+        main._lock_group(holding, group.id)
+        try:
+            assert pool.submit(_keys, asha, group).result(20) == told
+        finally:
+            holding.rollback()
+
+
+@pg_only
+def test_key_asked_for_first_while_being_removed_is_never_the_next_one(
+        PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        group = _made_by(db, asha, ben)
+
+        def remove(session):
+            main._end_membership(
+                session, main._lock_group(session, group.id),
+                session.query(main.ConnectGroupMember).filter_by(
+                    group_id=group.id, user_id=ben.id).one(), "removed")
+
+        assert _told(_overtaken_by(
+            PG, remove, lambda: _ask_key(ben, group))) == NO_GROUP
+        assert _stored(db, group) == {}
+
+        # And at the same moment, where either may be first.
+        group = _made_by(db, asha, ben)
+        asked, removed = _together(
+            monkeypatch, lambda: _ask_key(ben, group),
+            lambda: _remove(asha, group, ben), at="_group_for")
+        assert removed.status_code == 200
+        version, keys = _keys(asha, group)
+        assert version == 2
+        if asked.status_code == 200:
+            assert asked.json() == {"version": 1, "keys": {"1": keys["1"]}}
+        else:
+            assert _told(asked) == NO_GROUP and set(keys) == {"2"}
+
+
+@pg_only
+def test_key_answers_are_the_same_on_postgres(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        test_key_is_the_same_for_two_members_and_opens_what_the_other_sealed(db)
+        test_key_of_a_version_from_before_a_newcomer_joined_is_not_theirs(db)
+        test_key_changes_when_somebody_is_removed(db)
+        test_key_of_a_version_nobody_asked_for_is_absent(db)
+        test_key_for_somebody_who_came_back_starts_at_their_return(db)
+        test_key_with_no_joining_version_on_record_is_the_current_one_alone(db)
+        test_key_is_for_members_and_nobody_else_learns_of_the_group(db)
+        test_key_for_the_servers_own_use_is_the_same_one_or_none(db)
