@@ -514,6 +514,30 @@ void main() {
       }
     });
 
+    test('a tap on a pile goes in at least a whole zoom, even where the pins '
+        'only just touch or the view has no room to frame them', () {
+      const px = 360 / (256 * 2048);
+      final pins = PlaceClusterIndex.build([
+        const ClusterPoint(1, 51.5, -0.12),
+        const ClusterPoint(2, 51.5, -0.12 + 36 * px),
+      ]).nodesAt(kClusterTop);
+      final camera = cameraAt(const LatLng(51.5, -0.12), 11);
+      expect(pileFlightTarget(pins, camera, padding).zoom, closeTo(12, 1e-9));
+      final cramped = MapCamera(
+        crs: const Epsg3857(),
+        center: camera.center,
+        zoom: 11,
+        rotation: 0,
+        nonRotatedSize: const Size(130, 490),
+        minZoom: kClusterFloor.toDouble(),
+        maxZoom: kClusterTop.toDouble(),
+      );
+      expect(pileFlightTarget(pins, cramped, padding).zoom, closeTo(12, 1e-9));
+      // Half a zoom from the closest there is only half a zoom to go.
+      final near = cameraAt(const LatLng(51.5, -0.12), 17.5);
+      expect(pileFlightTarget(pins, near, padding).zoom, 18);
+    });
+
     /// The node behind each marker key at the camera's level.
     Map<int, ClusterNode> nodesAt(
       WidgetTester tester,
@@ -722,7 +746,7 @@ void main() {
         ClusterPoint(5001 + i, here.latitude, here.longitude + i * 2 * px),
       ClusterPoint(5010, here.latitude, here.longitude + 100 * px),
     ];
-    // Named out of id order, so the list's order can only be the names'.
+    // Named out of id order, so a name can't be told from its id.
     const names = {
       5001: 'Spot C',
       5002: 'Spot A',
@@ -750,15 +774,21 @@ void main() {
     Offset headOf(WidgetTester tester, int id) =>
         tester.getTopLeft(pinOf(id)) + const Offset(23, 19);
 
-    /// [name] in the open list, found by its header: the places sheet under
-    /// the map may name the same spots.
-    Finder listed(int count, String name) => find.descendant(
-      of: find.ancestor(
-        of: find.text('$count spots here'),
-        matching: find.byType(SingleChildScrollView),
-      ),
-      matching: find.text(name),
-    );
+    /// How near two of [ids]' pin points come on screen.
+    double closestOf(WidgetTester tester, List<int> ids) {
+      final at = [for (final id in ids) headOf(tester, id)];
+      var closest = double.infinity;
+      for (var i = 0; i < at.length; i++) {
+        for (var j = 0; j < i; j++) {
+          closest = math.min(closest, (at[i] - at[j]).distance);
+        }
+      }
+      return closest;
+    }
+
+    /// The zoom that takes [from] px between two pins at 11 to a pin's
+    /// whole width.
+    double apartFrom(double from) => 11 + math.log(46 / from) / math.ln2;
 
     Finder sheetOf(String name) => find.descendant(
       of: find.byType(BottomSheet),
@@ -841,23 +871,72 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('a tap on pins that lie on each other lists them all by '
-        'name, and each opens its sheet', (tester) async {
-      await openAt(tester, 11);
-      await tester.tapAt(headOf(tester, 5003));
+    testWidgets('a tap on pins that lie on each other flies in until they '
+        'come apart, and then each opens', (tester) async {
+      await openAt(tester, 11, active: true);
       await pumpFor(tester, 400);
+      const six = [5001, 5002, 5003, 5004, 5005, 5006];
+      expect(closestOf(tester, six), closeTo(2, 0.1));
+      await tester.tapAt(headOf(tester, 5003));
+      await pumpFor(tester, 80);
+      final zoom = controllerOf(tester).camera.zoom;
+      expect(zoom, inExclusiveRange(11, apartFrom(2)), reason: 'under way');
+      await pumpFor(tester, 600);
 
-      final ys = [
-        for (final name in ['A', 'B', 'C', 'D', 'E', 'F'])
-          tester.getCenter(listed(6, 'Spot $name')).dy,
-      ];
-      expect(ys, [...ys]..sort(), reason: 'listed by name');
-      expect(listed(6, 'Alone'), findsNothing);
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.textContaining('spots here'), findsNothing, reason: 'no list');
+      // No further in than it takes, so the streets around stay in view.
+      expect(controllerOf(tester).camera.zoom, closeTo(apartFrom(2), 0.01));
+      expect(closestOf(tester, six), closeTo(46, 0.5));
+      for (final id in six) {
+        final at = headOf(tester, id);
+        expect(at.dx, inInclusiveRange(60, 412 - 60), reason: '$id across');
+        expect(at.dy, inInclusiveRange(100, 915 - 320), reason: '$id down');
+      }
 
-      await tester.tap(listed(6, 'Spot B'));
+      await tester.tapAt(headOf(tester, 5003));
       await pumpFor(tester, 800);
-      expect(find.text('6 spots here'), findsNothing, reason: 'list closed');
       expect(sheetOf('Spot B'), findsWidgets);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('pins the closest zoom cannot part open the one touched', (
+      tester,
+    ) async {
+      // About 2 px apart at 18.
+      final twins = [
+        ClusterPoint(5031, here.latitude + 0.01, here.longitude),
+        ClusterPoint(5032, here.latitude + 0.01, here.longitude + 1e-5),
+      ];
+      rows = [
+        ...rows,
+        row(twins[0], 'Twin one'),
+        row(twins[1], 'Twin two'),
+      ];
+      phone(tester);
+      await pumpExplore(tester);
+      controllerOf(tester).move(LatLng(twins[0].lat, twins[0].lon), 16);
+      await settle(tester);
+
+      await tester.tapAt(headOf(tester, 5031));
+      await settle(tester);
+      expect(controllerOf(tester).camera.zoom, 18);
+      expect(find.byType(BottomSheet), findsNothing);
+
+      // A flight can land a hair short of it, and that is the closest too.
+      controllerOf(tester).move(controllerOf(tester).camera.center, 18 - 1e-9);
+      await settle(tester);
+      final centre = controllerOf(tester).camera.center;
+      final upper = layerMarkers(tester, 'spot-pins')!.last.key;
+      await tester.tapAt(headOf(tester, 5031));
+      await pumpFor(tester, 800);
+      expect(controllerOf(tester).camera.zoom, 18 - 1e-9);
+      expect(controllerOf(tester).camera.center, centre);
+      expect(
+        sheetOf(upper == const ValueKey(5031) ? 'Twin one' : 'Twin two'),
+        findsWidgets,
+      );
       expect(tester.takeException(), isNull);
     });
 
@@ -906,7 +985,7 @@ void main() {
     });
 
     testWidgets('with a filter on, the spots it hides fade without a layer '
-        'each, and a tap offers the ones that match', (tester) async {
+        'each, and a tap parts the ones that match', (tester) async {
       bool isCastle(int id) => id.isEven;
       serveCastles(isCastle);
       final match = [
@@ -935,11 +1014,12 @@ void main() {
       }
 
       // 5002, 5004 and 5006 are the castles of the six.
+      // They are 4 px apart. The spots between them, 2 px away, are hidden,
+      // and would have taken the map a whole zoom further.
       await tester.tapAt(headOf(tester, 5004));
-      await pumpFor(tester, 400);
-      for (final name in ['Spot A', 'Spot F', 'Spot D']) {
-        expect(listed(3, name), findsOneWidget);
-      }
+      await settle(tester);
+      expect(controllerOf(tester).camera.zoom, closeTo(apartFrom(4), 0.01));
+      expect(closestOf(tester, [5002, 5004, 5006]), closeTo(46, 0.5));
       expect(tester.takeException(), isNull);
     });
 

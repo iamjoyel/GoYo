@@ -57,7 +57,7 @@ Tests with the pins from 11: analyzer clean, 2,384 passed, none failed.
 ## How it differs from the design
 
 - A long press, and a screen reader's tap, open the very pin they are on. Only a
-  finger's tap lists the spots whose pin heads it touches.
+  finger's tap on pins that overlap flies the map in.
 - See "Changed while building" in design.md for the pins and the transition.
 
 ## Tests on the final code (5b0e152)

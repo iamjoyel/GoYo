@@ -113,3 +113,10 @@ says 12 is now **11** (about 18 km across a phone, a whole city), and 11.8 is **
 the two constants changed. From 3,769 live places, one phone view at zoom 11 holds (touching
 another): London 99 (89), Birmingham 84 (74), Oxford 53 (42), Edinburgh 53 (41), York 25 (22).
 The busiest view anywhere holds 105 pins; at 12 it was 77.
+
+## A tap on a pile zooms in (2026-12-23)
+
+The owner asked for the "3 spots here" list of section 4 to go. A tap where pin heads overlap
+now flies the map in with the bubble's own move (`pileFlightTarget`): far enough that the
+closest two stand a pin's width apart, at least one whole zoom, and never so far that the pile
+leaves the view. At zoom 18 there is no further in to go, so there the pin touched opens.

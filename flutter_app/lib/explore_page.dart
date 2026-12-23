@@ -41,7 +41,6 @@ import 'services/globe_handover.dart';
 import 'services/map_tile_watch.dart';
 import 'services/place_clusters.dart';
 import 'widgets/cluster_bubble.dart';
-import 'widgets/action_popover.dart';
 import 'widgets/globe_config.dart';
 import 'widgets/earth_pins.dart' show EarthPin, kPinBox;
 import 'widgets/pin_picture.dart';
@@ -229,22 +228,68 @@ bool pinsNeedRefresh(LatLngBounds? drawn, LatLngBounds now) {
 /// zoom where it splits.
 ({LatLng centre, double zoom}) clusterFlightTarget(
     ClusterNode node, MapCamera camera, EdgeInsets padding) {
-  final split = node.splitZoom.clamp(kClusterFloor, kClusterTop).toDouble();
+  return _framed(
+    LatLngBounds(LatLng(node.south, node.west), LatLng(node.north, node.east)),
+    camera,
+    padding,
+    least: node.splitZoom.clamp(kClusterFloor, kClusterTop).toDouble(),
+    most: kClusterTop.toDouble(),
+    otherwise: LatLng(node.lat, node.lon),
+  );
+}
+
+/// Where a tap on [pins], which lie on each other, flies the map: just far
+/// enough in that the closest two stand a pin's width apart, so what is
+/// around them stays in view. Never so far that they leave the view inside
+/// [padding], where a second tap goes on, but always a whole zoom, so a tap
+/// is seen to do something, and never past the map's closest zoom.
+({LatLng centre, double zoom}) pileFlightTarget(
+    List<ClusterNode> pins, MapCamera camera, EdgeInsets padding) {
+  var closest = double.infinity;
+  for (var i = 0; i < pins.length; i++) {
+    for (var j = 0; j < i; j++) {
+      closest = math.min(closest,
+          Offset(pins[i].x - pins[j].x, pins[i].y - pins[j].y).distance);
+    }
+  }
+  // Spots on one point never come apart: that is infinitely far in, and the
+  // closest zoom is as near as it gets.
+  final apart = math.log(kPinBox.width / (256 * closest)) / math.ln2;
+  final least = math.min(camera.zoom + 1, kClusterTop.toDouble());
+  return _framed(
+    LatLngBounds.fromPoints([for (final n in pins) LatLng(n.lat, n.lon)]),
+    camera,
+    padding,
+    least: least,
+    most: apart.clamp(least, kClusterTop.toDouble()).toDouble(),
+    otherwise: LatLng(pins.first.lat, pins.first.lon),
+  );
+}
+
+/// [bounds] framed in [camera]'s view inside [padding], no further out than
+/// [least] and no further in than [most].
+({LatLng centre, double zoom}) _framed(
+  LatLngBounds bounds,
+  MapCamera camera,
+  EdgeInsets padding, {
+  required double least,
+  required double most,
+  required LatLng otherwise,
+}) {
   final fit = CameraFit.bounds(
-    bounds: LatLngBounds(
-        LatLng(node.south, node.west), LatLng(node.north, node.east)),
+    bounds: bounds,
     padding: padding,
-    // The fit's own clamp, so a zoom held at the split is still centred
+    // The fit's own clamp, so a zoom held at either end is still centred
     // inside the padding, not on the whole screen under the sheet.
-    minZoom: split,
-    maxZoom: kClusterTop.toDouble(),
+    minZoom: least,
+    maxZoom: most,
   ).fit(camera);
   final centre = fit.center;
   // A NaN fails every comparison, so it is caught here, before any.
   if (!fit.zoom.isFinite ||
       !centre.latitude.isFinite ||
       !centre.longitude.isFinite) {
-    return (centre: LatLng(node.lat, node.lon), zoom: split);
+    return (centre: otherwise, zoom: least);
   }
   return (centre: centre, zoom: fit.zoom);
 }
@@ -1353,8 +1398,8 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   /// After a flight: the map from its floor on to where code wanted it, in
-  /// one short move, so the curl and this read as one. A cluster tap flies
-  /// in with the same move, from wherever the map is.
+  /// one short move, so the curl and this read as one. A tap on a bubble or a
+  /// pile of pins flies in with the same move, from wherever the map is.
   void _mapGoOn(({LatLng centre, double zoom}) to) {
     final from = _mapController.camera;
     _stopMapGoOn();
@@ -1708,27 +1753,29 @@ class _ExplorePageState extends State<ExplorePage>
           : null;
 
   /// A pin opens its spot. Where the finger is on more than one pin's head
-  /// they are listed instead, so a spot under others can always be reached.
+  /// the map flies in instead, until they come apart (see
+  /// [pileFlightTarget]). At the closest zoom there is no further in to go,
+  /// so there the pin touched opens.
   ///
   /// Spots that match the filters are looked for first, and faded ones only
   /// where none is. A tap on the pin's tail means that pin alone, and so does
   /// a screen reader's, which comes from no pointer Flutter knows and is
   /// given the pin's middle.
   void _onPinTap(PlaceModel place, ClusterNode node, TapUpDetails tap) {
-    final here = <PlaceModel>[];
+    final here = <ClusterNode>[];
     final at = tap.localPosition;
+    final camera = _mapController.camera;
     if (_revealed &&
+        // A flight to it can land a hair short.
+        camera.zoom < kClusterTop - 0.01 &&
         tap.kind != PointerDeviceKind.unknown &&
         (at - kPinHead).distance <= kPinHeadRadius) {
-      final byId = _placesById;
-      final px = 256 * math.pow(2.0, _mapController.camera.zoom);
+      final px = 256 * math.pow(2.0, camera.zoom);
       for (final layer in [_brightPins, _fadedPins]) {
         for (final n in layer.nodes) {
           final head =
               kPinHead + Offset((n.x - node.x) * px, (n.y - node.y) * px);
-          if ((at - head).distance > kPinHeadRadius) continue;
-          final other = byId[n.key];
-          if (other != null) here.add(other);
+          if ((at - head).distance <= kPinHeadRadius) here.add(n);
         }
         if (here.isNotEmpty) break;
       }
@@ -1736,7 +1783,7 @@ class _ExplorePageState extends State<ExplorePage>
     if (here.length < 2) {
       _showPlaceSheet(place);
     } else {
-      _showSpotsHere(here, tap.globalPosition);
+      _mapGoOn(pileFlightTarget(here, camera, _fitPadding));
     }
   }
 
@@ -1769,33 +1816,6 @@ class _ExplorePageState extends State<ExplorePage>
   /// a new target: the finger has already stopped the move where it was.
   void _onClusterTap(ClusterNode node) {
     _mapGoOn(clusterFlightTarget(node, _mapController.camera, _fitPadding));
-  }
-
-  /// Spots whose pins lie on each other, listed by name; each opens its own
-  /// sheet. The card scrolls by itself when the list is long.
-  void _showSpotsHere(List<PlaceModel> here, Offset at) {
-    final places = [...here]..sort((a, b) {
-        final byName =
-            a.placeName.toLowerCase().compareTo(b.placeName.toLowerCase());
-        return byName != 0 ? byName : a.id.compareTo(b.id);
-      });
-    ActionPopover.show(
-      context: context,
-      anchorPoint: at,
-      header: Text('${places.length} spots here', style: GoYoType.strongSmall),
-      actions: [
-        for (final place in places)
-          PopoverAction(
-            icon: Icons.place_rounded,
-            label: place.placeName,
-            // It runs once the list has closed, by when the page may have
-            // gone too.
-            onSelected: () {
-              if (mounted) _showPlaceSheet(place);
-            },
-          ),
-      ],
-    );
   }
 
   @override
@@ -1897,8 +1917,8 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   /// Room a fit leaves for what floats over the map: the search bar and its
-  /// chips above, the places sheet below. Fit-all and a cluster tap frame
-  /// spots inside it.
+  /// chips above, the places sheet below. Fit-all and a tap on a bubble or a
+  /// pile of pins frame spots inside it.
   static const _fitPadding = EdgeInsets.fromLTRB(60, 160, 60, 320);
 
   /// Frames [targets] on the map: fit-all's framing, shared with a cluster

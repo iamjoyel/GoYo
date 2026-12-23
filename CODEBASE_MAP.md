@@ -564,7 +564,7 @@ levels 4 to 10 gather into numbered bubbles, 80 px apart; `kClusterReveal`, 11,
 is one level to 18 with every spot a single, none left out; `levelFor` keeps
 them apart down to 10.8; above 2,000 spots it builds on another isolate). In
 `explore_page.dart`, `_spotLayers` draws it and glides the pins out of their
-bubbles, `_onPinTap` lists the spots whose pin heads share the finger ·
+bubbles, `_onPinTap` flies in (`pileFlightTarget`) where pin heads share the finger ·
 `pin_picture.dart` (`PinPicture`: a map pin in two draws, one shared picture
 of the `_MapPin` frame from `PinFrames` and the photo as a circle on it; it
 fades by its paint, so never wrap pins in an `Opacity` layer: on the OnePlus
