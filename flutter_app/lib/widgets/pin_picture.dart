@@ -1,6 +1,6 @@
 /// Explore's map pin, drawn as pictures rather than a widget each.
 ///
-/// From zoom 12 a busy city shows some eighty pins at once. As widgets each
+/// From zoom 11 a busy city shows some hundred pins at once. As widgets each
 /// was a blurred shadow, a ring, a clipped photo and a tail, and the phone
 /// drew them all again on every frame of a pan. Here the frame round the
 /// photo is one shared picture of that same widget (see [PinFrames]), and

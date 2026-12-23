@@ -964,7 +964,7 @@ class _ExplorePageState extends State<ExplorePage>
   /// 1,000+ UK places were one Marker each, culled to the screen and thinned
   /// by `topmostPins`, and zoomed out they piled up. Now each level draws
   /// the nodes of one precomputed level: numbered bubbles that never
-  /// overlap, and single pins; from zoom 12 in, every place is its own pin.
+  /// overlap, and single pins; from zoom 11 in, every place is its own pin.
   ///
   /// `build()` hands it the lists' key each time, which costs one `==` when
   /// nothing changed. A big list builds on another isolate, and

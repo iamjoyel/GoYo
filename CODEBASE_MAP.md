@@ -560,9 +560,9 @@ paint's; clamp on an axis the window spans); `debugPaintFailure` for the
 fallback check) ·
 `cluster_bubble.dart` (`ClusterBubble` and `paintClusterBubble`, one drawing for
 the map and the globe) over `services/place_clusters.dart` (the spots' index:
-levels 4 to 11 gather into numbered bubbles, 80 px apart; `kClusterReveal`, 12,
+levels 4 to 10 gather into numbered bubbles, 80 px apart; `kClusterReveal`, 11,
 is one level to 18 with every spot a single, none left out; `levelFor` keeps
-them apart down to 11.8; above 2,000 spots it builds on another isolate). In
+them apart down to 10.8; above 2,000 spots it builds on another isolate). In
 `explore_page.dart`, `_spotLayers` draws it and glides the pins out of their
 bubbles, `_onPinTap` lists the spots whose pin heads share the finger ·
 `pin_picture.dart` (`PinPicture`: a map pin in two draws, one shared picture

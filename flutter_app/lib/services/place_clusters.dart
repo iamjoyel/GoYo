@@ -1,7 +1,7 @@
 /// Explore's place clusters: every place, gathered per zoom level, so the map
 /// shows one numbered bubble where a heap of pins would pile up.
 ///
-/// From zoom 12 in ([kClusterReveal]), past the view of a whole city, nothing
+/// From zoom 11 in ([kClusterReveal]), the view of a whole city, nothing
 /// is gathered: every place is its own marker at its true point, however
 /// close its neighbours stand (the owner's choice, 2026-12-23). Those levels
 /// were clusters too, down to a stack of pins at 18, which left a busy
@@ -44,14 +44,14 @@ const int kClusterFloor = 4;
 /// Explore's `maxZoom`, as far in as the map goes.
 const int kClusterTop = 18;
 
-/// From this zoom in every place is its own marker: about 9 km across a
-/// phone, the inner part of a city. It is the index's highest level, and one
+/// From this zoom in every place is its own marker: about 18 km across a
+/// phone, a whole city. It is the index's highest level, and one
 /// level all the way to [kClusterTop], since nothing changes after it.
-const int kClusterReveal = 12;
+const int kClusterReveal = 11;
 
 /// Once the places stand alone they gather again only below this, so a pinch
 /// that hovers at [kClusterReveal] doesn't flip the map back and forth.
-const double kClusterRegroupBelow = 11.8;
+const double kClusterRegroupBelow = 10.8;
 
 /// A camera flown to a whole zoom can land a hair short of it, and floor()
 /// would then draw the level below.
@@ -67,7 +67,7 @@ const double kClusterRadius = 80.0;
 const double _maxLat = 85.0511287798;
 
 /// Grid cells per row in a cell key: 2^22, more than the finest level is
-/// cells wide (about 13,000 at 80 px and zoom 12), so a key names one cell. Two cells sharing a key would only add candidates, since distance
+/// cells wide (about 6,500 at 80 px and zoom 11), so a key names one cell. Two cells sharing a key would only add candidates, since distance
 /// still decides who is a neighbour.
 const int _rowCells = 4194304;
 

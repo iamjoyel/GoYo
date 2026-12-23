@@ -126,15 +126,15 @@ void main() {
         (3.2, 4),
         (4.0, 4),
         (6.99, 6),
-        (11.0, 11),
-        (11.99, 11),
+        (10.0, 10),
+        (10.99, 10),
         // From here in the places all stand alone, so it is one level.
-        (12.0, 12),
-        (17.5, 12),
-        (18.0, 12),
-        (25.0, 12),
+        (11.0, 11),
+        (17.5, 11),
+        (18.0, 11),
+        (25.0, 11),
         // A flight to a whole zoom can land a hair short of it.
-        (11.9999999, 12),
+        (10.9999999, 11),
         (8.9999999, 9),
       ];
       for (final (zoom, level) in cases) {
@@ -142,17 +142,17 @@ void main() {
       }
       expect(PlaceClusterIndex.levelFor(double.nan), 4);
       // floor() throws on an infinity, and a camera can report one.
-      expect(PlaceClusterIndex.levelFor(double.infinity), 12);
+      expect(PlaceClusterIndex.levelFor(double.infinity), 11);
       expect(PlaceClusterIndex.levelFor(double.negativeInfinity), 4);
     });
 
-    test('once revealed, places gather again only below 11.8', () {
+    test('once revealed, places gather again only below 10.8', () {
       int level(double zoom) =>
           PlaceClusterIndex.levelFor(zoom, revealed: true);
-      expect(level(12.4), 12);
-      expect(level(11.9), 12);
-      expect(level(11.8), 12);
-      expect(level(11.79), 11);
+      expect(level(11.4), 11);
+      expect(level(10.9), 11);
+      expect(level(10.8), 11);
+      expect(level(10.79), 10);
       expect(level(9.5), 9);
       expect(level(double.nan), 4);
     });

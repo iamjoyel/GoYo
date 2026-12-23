@@ -35,6 +35,25 @@ build 57, 172 MB on this branch.
 
 **Not checked:** a real two-finger pinch, a filter's frame times, iOS.
 
+## At zoom 11 (the same day, after the owner tried 12)
+
+The sections above were measured at 12. Moved to 11, against 3,769 live places: London 100,
+Birmingham 85, Oxford 53 and Edinburgh 53 pins, each exactly the places in view, and 3,769 in
+the opening view's bubbles. Both builds back to back, no finger on the phone:
+
+| | Build 57 | Pins from 11 |
+|---|---|---|
+| Pan, zoom 11 London | 59.5 fps, no pause over 34 ms | 56.2 fps, none |
+| Pan, zoom 11 Birmingham | 59.7 fps, none | 56.3 fps, one |
+| Zoom back and forth, 10.4 to 11.6 | 57.5 fps, two | 53.2 fps, two |
+| The change itself, 8 times | longest pause 31-35 ms | 33-34 ms in five, 50 ms in three |
+| Graphics memory | 157 MB | 196 MB |
+
+Building the pins over five frames instead of three showed no gain (that run had touches in
+it, so it is no proof either way), and was put back.
+
+Tests with the pins from 11: analyzer clean, 2,384 passed, none failed.
+
 ## How it differs from the design
 
 - A long press, and a screen reader's tap, open the very pin they are on. Only a

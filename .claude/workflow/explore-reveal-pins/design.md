@@ -105,3 +105,11 @@ fallback, a plain cross-fade, needed the same full-screen layer. So instead:
 - **Bubbles shrink away** as the pins come out, rather than fade. With reduced
   motion they still only fade.
 - **Pins are built over the first three frames** of the change, not all at once.
+
+## Moved to zoom 11 (2026-12-23)
+
+The owner tried zoom 12 on the phone and asked for the pins sooner, so everything above that
+says 12 is now **11** (about 18 km across a phone, a whole city), and 11.8 is **10.8**. Only
+the two constants changed. From 3,769 live places, one phone view at zoom 11 holds (touching
+another): London 99 (89), Birmingham 84 (74), Oxford 53 (42), Edinburgh 53 (41), York 25 (22).
+The busiest view anywhere holds 105 pins; at 12 it was 77.
