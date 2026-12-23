@@ -5607,13 +5607,17 @@ def test_like_and_a_block_reveal_nothing_to_the_blocked(db):
     his, hers = (_sent(_talk(p, group))["id"] for p in (ben, asha))
     assert _told(_like(asha, group, his)) == _liked(True, 1)
     _block(db, asha, ben)
-    # Asha is shown nothing of his message, so there is nothing to like...
-    for wanted in (True, False):
-        assert _told(_like(asha, group, his, wanted)) == GONE
+    # Asha is shown nothing of his message, so there is nothing to like, but
+    # she can still take back the like she gave it before...
+    assert _told(_like(asha, group, his)) == GONE
     assert _likers(db, his) == [asha.id]
+    for _ in range(2):
+        assert _told(_like(asha, group, his, False)) == _liked(False, 0)
+    assert _told(_like(asha, group, his)) == GONE
+    assert _likers(db, his) == []
     # ...and he is told exactly what he would be without the block.
     assert _told(_like(ben, group, hers)) == _liked(True, 1)
-    assert _told(_like(ben, group, his)) == _liked(True, 2)
+    assert _told(_like(ben, group, his)) == _liked(True, 1)
     # His like counts for her too.
     assert _page(asha, group)["messages"][-1]["likes"] == 1
     assert _told(_like(asha, group, hers)) == _liked(True, 2)

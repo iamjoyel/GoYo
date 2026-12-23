@@ -20436,8 +20436,9 @@ def _group_event(db: Session, group_id: int, ref: str, *,
                  kinds=("group_invite", "group_message")) -> None:
     """Have the open apps of everybody in the group read it again, or those of
     its admins, for what only they are shown. `also`: accounts no longer in it
-    whose list has to drop it. `clear`: accounts whose bell rows of these kinds
-    about it go, seen or not."""
+    whose list has to drop it, on their other phones when it was their doing.
+    `clear`: accounts whose bell rows of these kinds about it go, seen or
+    not."""
     told = [p.email for p in _group_told(db, group_id, social_groups.ACTIVE)
             if p.role == social_groups.ADMIN or not admins_only]
     others = db.query(User.id, User.email, User.status).filter(
@@ -21069,7 +21070,7 @@ def connect_group_decline(ref: str, request: Request,
     group_id, ref = group.id, group.ref
     _answer_invitation(mine, social_groups.DECLINED)
     db.commit()
-    _group_event(db, group_id, ref, admins_only=True, clear=[uid])
+    _group_event(db, group_id, ref, admins_only=True, also=[uid], clear=[uid])
     return {"ok": True}
 
 # ── Groups: leaving, removing, roles ─────────────────────────────────────────
@@ -21202,7 +21203,8 @@ def _leave_group(request: Request, db: Session, ref: str,
         invited = _group_everybody(db, group_id) - {uid}
         job_id = _erase_group(db, group)
     db.commit()
-    _group_event(db, group_id, ref, also=invited, clear=[uid, *invited])
+    _group_event(db, group_id, ref, also=[uid, *invited],
+                 clear=[uid, *invited])
     return job_id
 
 @app.post("/api/connect/groups/{ref}/leave")
@@ -22027,8 +22029,9 @@ def connect_group_message_like(ref: str, message_id: int,
     # deleted: it would stay behind for good.
     group, mine = _group_for(db, uid, ref, lock=True)
     msg = _group_message_or_404(db, group, mine, message_id)
-    if msg.sender_id in blocked:
-        # They are shown nothing of it, so there is nothing to like.
+    if data.liked and msg.sender_id in blocked:
+        # They are shown nothing of it, so there is nothing to like. A like
+        # from before the block can still be taken back.
         raise HTTPException(status_code=404, detail="Message not found")
     group_id, ref = group.id, group.ref
     own = db.query(ConnectGroupMessageLike).filter_by(message_id=message_id,

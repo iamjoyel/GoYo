@@ -565,7 +565,7 @@ def test_group_change_reaches_the_people_who_would_see_it(db, told, storage):
         (lambda: _set_role(asha, group, ben, "admin"), c.inside),
         (lambda: _set_role(asha, group, ben, "admin"), ()),
         # Members are not shown who is invited.
-        (lambda: _answer(dee, group, "decline"), (asha, ben)),
+        (lambda: _answer(dee, group, "decline"), (asha, ben, dee)),
         (lambda: _send_invites(asha, group, [ben]), ()),  # nobody new
     ]
     for step, (call, hear) in enumerate(steps):
@@ -579,7 +579,8 @@ def test_group_change_reaches_the_people_who_would_see_it(db, told, storage):
     assert _who_hears(c, told, lambda: _answer(fay, group, "accept")) == []
     assert _who_hears(c, told, lambda: _remove(asha, group, fay)
                       ) == _of(*c.inside, fay)
-    assert _who_hears(c, told, lambda: _leave(cy, group)) == _of(asha, ben)
+    assert _who_hears(c, told, lambda: _leave(cy, group)) == _of(
+        asha, ben, cy)
     assert _send_invites(asha, group, [fay]).status_code == 200
     assert _who_hears(c, told, lambda: _close(asha, group)
                       ) == _of(asha, ben, fay)
@@ -591,7 +592,8 @@ def test_group_erased_by_its_last_member_is_gone_for_whoever_was_invited(
     ben = _friend(db, asha)
     c = SimpleNamespace(group=SimpleNamespace(
         ref=_create(asha, [ben]).json()["ref"]))
-    assert _who_hears(c, told, lambda: _leave(asha, c.group)) == _of(ben)
+    assert _who_hears(c, told, lambda: _leave(asha, c.group)) == _of(
+        asha, ben)
     assert _bells(db, ben) == []
 
 
