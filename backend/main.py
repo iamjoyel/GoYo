@@ -37,7 +37,7 @@ from trails.osm_path import osm_route as trails_osm_route
 from trails.summary import summarise as trails_summarise
 from trails.timing import hike_minutes as trails_hike_minutes
 from trails.timing import normalise_terrain as trails_normalise_terrain
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, Index, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast, tuple_
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, Index, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast, tuple_, union
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload, aliased
@@ -6546,9 +6546,11 @@ def _lift_suspension_if_due(db: Session, user: "User") -> bool:
     _set_user_status(db, user, "Active")
     for a in owners:
         a.applied_status = False
+    uid = user.id
     db.commit()
     _audit("system", "suspension_lifted", target=email,
            detail="the moderation suspension ended")
+    _groups_follow_account(db, uid)
     return True
 
 
@@ -6585,6 +6587,7 @@ def update_user_status(user_id: int, data: UserStatusSchema,
        .update({ModerationAction.applied_status: False},
                synchronize_session=False))
     db.commit()
+    _groups_follow_account(db, user_id)
     db.refresh(user)
     _audit(actor, "user_status_change", target=user.email,
            detail=f"{old} -> {data.status}",
@@ -11707,6 +11710,7 @@ def _soft_delete_account(db: Session, user: "User"):
     if held:
         _hold_settlement(rec, row, held)
     db.add(rec)
+    uid = user.id
     user.status = "Deleted"
     # The phone only cleared its own copy of the token; the token itself stayed
     # valid for the rest of its 30 days, so a "deleted" account could still
@@ -11720,6 +11724,8 @@ def _soft_delete_account(db: Session, user: "User"):
     db.commit()
     if held:
         _audit_settlement_held(email, held, "deletion")
+    # Not before that commit: until it, everybody's coins wait for the vault.
+    _groups_follow_account(db, uid)
 
 def _lock_deletion_record(db: Session, rec_id: int,
                           account_id: Optional[int] = None
@@ -11971,6 +11977,7 @@ def _reactivate_on_signin(db: Session, user: "User") -> str:
         raise _held_for_review()
     if _restorable(rec):
         if _restore_account(db, user, rec):
+            _groups_follow_account(db, account_id)
             return "restored"
         # The window closed between the two checks, and the declined restore
         # committed -- which released the lock. Decide again from the top.
@@ -12173,8 +12180,11 @@ def purge_personal_data(db: Session, email: str,
     _n("connect_image_hashes", db.query(ConnectImageHash)
        .filter(ConnectImageHash.user_email == email)
        .delete(synchronize_session=False))
+    # Those about a group are kept under the address as the account spells it
+    # (_group_bells), which on an old account may not be in lower case.
     _n("connect_notifications", db.query(ConnectNotification)
-       .filter(ConnectNotification.user_email == email)
+       .filter(ConnectNotification.user_email.in_(
+           {email, user.email if user is not None else email}))
        .delete(synchronize_session=False))
     _n("connect_profiles", db.query(ConnectProfile)
        .filter(ConnectProfile.user_email == email)
@@ -12383,6 +12393,15 @@ def purge_personal_data(db: Session, email: str,
        .filter(Place.created_by == email)
        .update({Place.created_by: None}, synchronize_session=False))
 
+    # After everything else, so that nobody in those groups waits longer than
+    # they must, but before the account's own row: see _erase_from_groups.
+    told = []
+    if owner is not None:
+        in_groups, photos_set, told = _erase_from_groups(db, owner)
+        for table, rows in in_groups.items():
+            _n(table, rows)
+        doomed_media += photos_set
+
     if user is not None:
         db.delete(user)
         counts["users"] = 1
@@ -12397,6 +12416,8 @@ def purge_personal_data(db: Session, email: str,
                               always=ledger is not None):
         counts["media_deletion_jobs"] = 1
     db.commit()
+    for group_id, ref, invited in told:
+        _group_event(group_id, ref, also=invited, clear=invited)
 
     # Recompute the averages this user's ratings were part of.
     # In id order: each recalculation holds its place row until the commit
@@ -12529,6 +12550,7 @@ def run_deletion_maintenance(db: Session) -> dict:
     return {"purged": purged, "ledger_expired": expired,
             "ledger_retired": retired,
             "suspensions_lifted": lift_ended_suspensions(db),
+            "groups_given_admin": give_groups_an_admin(db),
             "voice_notes_expired": expire_voice_notes(db),
             "voice_orphans_swept": sweep_orphaned_voice_objects(db),
             "notifications_expired": expire_notifications(db),
@@ -14760,6 +14782,8 @@ def admin_case_account_action(case_id: int, data: CaseAccountActionSchema,
     conv = _case_conversation(db, report, "owner", create=True)
     _post_support_message(db, user=owner, conversation=conv, sender="support",
                           text=reason, author=actor)
+    if data.kind == "suspended":         # which that has committed
+        _groups_follow_account(db, owner.id)
     _audit(actor, "moderation_action_issue", target=f"action:{action.id}",
            detail=f"{data.kind} on account {owner.id} · case {label}",
            severity="warning")
@@ -20983,7 +21007,8 @@ def connect_group_invite(ref: str, data: GroupInviteSchema, request: Request,
         erased = True
     if erased:
         # An invited account was erased in between, which waits for no lock
-        # taken here. The next try finds it gone.
+        # taken here unless it had been in the group before. The next try finds
+        # it gone.
         db.rollback()
         raise HTTPException(status_code=409, detail="Please try again.")
     if invitees:
@@ -21126,7 +21151,7 @@ def _give_group_role(db: Session, member: "ConnectGroupMember",
         created_at=_now_str()))
 
 def _ensure_admin(db: Session, group: "ConnectGroup",
-                  successor: Optional[int] = None) -> None:
+                  successor: Optional[int] = None) -> bool:
     """Give the group an admin if nobody whose account is Active is one:
     `successor` (an account id the caller has checked is Active and in it), or
     else whoever has been in it longest. For anything that may take the last
@@ -21134,20 +21159,22 @@ def _ensure_admin(db: Session, group: "ConnectGroup",
 
     When every account left in it is deleted, one of those has to be an admin
     instead: any of them may be restored, and a group with people in it must
-    have somebody to run it. Only under _lock_group; does not commit."""
+    have somebody to run it. Returns whether somebody was made one. Only under
+    _lock_group; does not commit."""
     db.flush()                           # to see what the caller changed
     people = _group_standing(db, group.id)
     people = [p for p in people if p.live] or people
     if any(p.role == social_groups.ADMIN for p in people):
-        return
+        return False
     if successor is None:
         successor = social_groups.next_admin(
             (p.user_id, p.joined_at) for p in people)
-    if successor is not None:
-        _give_group_role(db, db.query(ConnectGroupMember).filter(
-            ConnectGroupMember.group_id == group.id,
-            ConnectGroupMember.user_id == successor).one(),
-            social_groups.ADMIN)
+    if successor is None:
+        return False
+    _give_group_role(db, db.query(ConnectGroupMember).filter(
+        ConnectGroupMember.group_id == group.id,
+        ConnectGroupMember.user_id == successor).one(), social_groups.ADMIN)
+    return True
 
 def _end_membership(db: Session, group: "ConnectGroup",
                     member: "ConnectGroupMember", status: str) -> bool:
@@ -21301,6 +21328,210 @@ def connect_group_member_role(ref: str, public_id: str, data: GroupRoleSchema,
     if changes:
         _group_event(group_id, ref)
     return {"ok": True, "role": data.role}
+
+# ── Groups: when an account goes or comes back ───────────────────────────────
+# A deleted account keeps its memberships and roles for the 30 days in which it
+# can be restored. Whoever is shown a group is not shown its people whose
+# accounts are not Active, and _group_for lets none of them in, so there are two
+# things left to do when one goes: see that the group has somebody to run it,
+# and start a new key. Erasing it for good is _erase_from_groups.
+
+# How many groups the daily sweep looks at in one question.
+_GROUPS_AT_ONCE = 200
+
+def _put_group_right(db: Session, group_id: int, *, new_key: bool = False,
+                     tell: bool = False) -> bool:
+    """See that an open group has an admin whose account is Active, start a new
+    version of its key when `new_key`, and COMMIT. Its open apps read it again
+    if it was given an admin, or in any case with `tell`. Returns whether it
+    was given one. Nothing happens to a group that is closed or gone."""
+    group = _lock_group(db, group_id)
+    if group is None or group.closed_at is not None:
+        db.rollback()
+        return False
+    if new_key:
+        group.key_version += 1
+    given, ref = _ensure_admin(db, group), group.ref
+    db.commit()
+    if given or tell:
+        _group_event(group_id, ref)
+    return given
+
+def _groups_follow_account(db: Session, uid: Optional[int]) -> None:
+    """Bring the groups this account is in into line with its status, which was
+    changed and COMMITTED just before: deleted, suspended, or Active again.
+
+    After that commit and not inside it, because a deletion holds the vault,
+    which everybody's coins wait for. Each group is locked and committed by
+    itself, in id order, so no two are ever held at once.
+
+    A deleted account's phone still has the key it was given, so what is said
+    next is sealed with another. A suspended one is given no new messages
+    either, but it is still their phone and their group, so the key stays.
+
+    Never raises: what the account was changed to has succeeded and stays so.
+    A group left without an admin by a failure or a crash here is found by
+    give_groups_an_admin. A key that was not renewed is not made up for, and
+    need not be: _group_for and the revoked session give that account nothing
+    sealed with it, and if it is restored it may read all of it anyway."""
+    member = ConnectGroupMember
+
+    def failed(exc: Exception) -> None:
+        db.rollback()
+        # The type only: a database error quotes what it was sent.
+        log.error("[groups] not put right after an account changed: %s",
+                  type(exc).__name__)
+
+    try:
+        groups = [group_id for (group_id,) in db.query(member.group_id)
+                  .filter(member.user_id == uid,
+                          member.status == social_groups.ACTIVE)
+                  .order_by(member.group_id)]
+        status = groups and db.query(User.status).filter(
+            User.id == uid).scalar()
+    except Exception as exc:  # noqa: BLE001 -- see above
+        return failed(exc)
+    for group_id in groups:
+        try:
+            _put_group_right(db, group_id, new_key=status == "Deleted",
+                             tell=status != "Active")
+        except Exception as exc:  # noqa: BLE001 -- the next one may be fine
+            failed(exc)
+
+def _groups_without_admin(db: Session, after: int):
+    """Of the next _GROUPS_AT_ONCE group ids above `after`: the open groups
+    that hold somebody whose account is Active, but no admin whose account
+    is."""
+    member = ConnectGroupMember
+    # A range of ids and not a LIMIT, which would count what is found: with
+    # nothing to find, Postgres would read all three tables from end to end.
+    # Said of both columns, because it does not carry it from one to the other.
+    return (db.query(member.group_id)
+              .join(User, User.id == member.user_id)
+              .join(ConnectGroup, ConnectGroup.id == member.group_id)
+              .filter(member.group_id > after,
+                      member.group_id <= after + _GROUPS_AT_ONCE,
+                      ConnectGroup.id > after,
+                      ConnectGroup.id <= after + _GROUPS_AT_ONCE,
+                      member.status == social_groups.ACTIVE,
+                      User.status == "Active", ConnectGroup.closed_at.is_(None))
+              .group_by(member.group_id)
+              .having(func.count(case((member.role == social_groups.ADMIN, 1)))
+                      == 0)
+              .order_by(member.group_id))
+
+def give_groups_an_admin(db: Session) -> int:
+    """The daily sweep's half of _groups_follow_account: every group that a
+    failure or a crash right after an account was deleted or suspended left
+    with nobody to run it. Returns how many were given an admin."""
+    given, last = 0, db.query(func.max(ConnectGroup.id)).scalar() or 0
+    for after in range(0, last, _GROUPS_AT_ONCE):
+        groups = [i for (i,) in _groups_without_admin(db, after)]
+        db.rollback()                    # so that nothing is held meanwhile
+        for group_id in groups:
+            try:
+                given += _put_group_right(db, group_id)
+            except Exception as exc:  # noqa: BLE001 -- the others still count
+                db.rollback()
+                log.error("[groups] not given an admin: %s",
+                          type(exc).__name__)
+    return given
+
+def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
+    """purge_personal_data's part about groups. The account's memberships,
+    invitations, likes and counted actions go. What it wrote stays as "Message
+    deleted", from nobody, so that the others' answers still point at something.
+    Every other mention of it is emptied, and a photo it had set comes off. A
+    group with nobody left in it is erased.
+
+    Returns the counts; the URLs of those photos, which the caller queues for
+    deletion with the account's other uploads; and, for _group_event after the
+    commit, (group id, ref, whose invitation went with the group). Does not
+    commit. Every write is spelled out, because SQLite follows no foreign key.
+
+    Every group is locked, in id order, before anything about it changes, and
+    stays so until the caller's commit. Erasing cannot end up in a circle of
+    requests that wait for each other:
+    - Two of these take their groups in the same order.
+    - Every other route holds one group and then waits for no lock that an
+      erasure takes, but one: a line about this account, say that it was
+      removed, needs its users row to stay for that moment. So the caller must
+      not have touched that row yet, and deletes it after this.
+    - A request of the account's own could hold that row and wait for a group
+      (_lock_account), but only while the account is Active, which it stopped
+      being before it could be erased."""
+    group, member = ConnectGroup, ConnectGroupMember
+    msg, like = ConnectGroupMessage, ConnectGroupMessageLike
+    ids = {i for (i,) in db.execute(union(*[
+        select(where).where(who == uid) for where, who in (
+            (member.group_id, member.user_id),
+            (member.group_id, member.invited_by_id),
+            (group.id, group.created_by_id),
+            (group.id, group.name_set_by_id),
+            (group.id, group.photo_set_by_id),
+            (msg.group_id, msg.sender_id),
+            (msg.group_id, msg.subject_id))],
+        select(msg.group_id).join(like, like.message_id == msg.id)
+        .where(like.user_id == uid)))}
+    groups = [g for g in [_lock_group(db, i) for i in sorted(ids)]
+              if g is not None]
+
+    def erase(table, *where) -> int:
+        return db.query(table).filter(*where).delete(synchronize_session=False)
+
+    def empty(column, **also) -> int:
+        return db.query(column.class_).filter(column == uid).update(
+            {column.key: None, **also}, synchronize_session=False)
+
+    # For somebody in no group, the only statement besides the one above.
+    counts = {"connect_group_actions": erase(
+        ConnectGroupAction, ConnectGroupAction.user_id == uid)}
+    if not groups:
+        return counts, [], []
+    counts["connect_group_message_likes"] = (
+        erase(like, like.user_id == uid)
+        + erase(like, like.message_id.in_(
+            select(msg.id).where(msg.sender_id == uid))))
+    # What deleting a message clears, and the two things that would still say
+    # whose it was.
+    counts["connect_group_messages_blanked"] = empty(
+        msg.sender_id, text=None, encrypted=False, key_version=None,
+        edited_at=None, client_id=None,
+        deleted_at=func.coalesce(msg.deleted_at, _now_str()))
+    counts["connect_group_lines_unnamed"] = empty(msg.subject_id)
+    counts["connect_group_members"] = erase(member, member.user_id == uid)
+    counts["connect_group_invites_unnamed"] = empty(member.invited_by_id)
+
+    photos, told, unnamed, erased = [], [], 0, 0
+    for row in groups:
+        # On the row itself, so that _erase_group does not find the photo there
+        # and queue it a second time.
+        mine = uid in (row.created_by_id, row.name_set_by_id,
+                       row.photo_set_by_id)
+        if row.created_by_id == uid:
+            # The other is their phone's own number for making it.
+            row.created_by_id = row.client_id = None
+        if row.name_set_by_id == uid:
+            row.name_set_by_id = None    # the name is the group's, and stays
+        if row.photo_set_by_id == uid:
+            photos.append(row.photo_url)
+            row.photo_url = row.photo_set_by_id = None
+        group_id, ref, invited = row.id, row.ref, set()
+        # Somebody whose account is deleted still counts as in it.
+        if _group_standing(db, group_id):
+            if row.closed_at is None:
+                _ensure_admin(db, row)
+            unnamed += mine
+        else:
+            invited = _group_everybody(db, group_id)
+            # Its photo, if somebody else set it, is a job of its own, which
+            # the hourly sweep runs like the account's.
+            _erase_group(db, row)
+            erased += 1
+        told.append((group_id, ref, invited))
+    counts["connect_groups_unnamed"] = unnamed
+    counts["connect_groups"] = erased
+    return counts, photos, told
 
 # ── Groups: details, name, photo, mute, close ────────────────────────────────
 # A new name or photo reaches everybody in the group, so somebody restricted
@@ -24163,6 +24394,11 @@ def admin_issue_action(data: ModerationActionSchema, request: Request,
         internal_note=data.internal_note, duration_days=data.duration_days,
         report_ids=data.report_ids)
     db.commit()
+    if data.kind == "suspended":
+        # Found as _issue_moderation_action found it.
+        subject = db.query(User.id).filter(
+            func.lower(User.email) == action.subject_email).first()
+        _groups_follow_account(db, subject and subject.id)
     db.refresh(action)
     _audit(actor, "moderation_action_issue", target=f"action:{action.id}",
            detail=f"{data.kind} on {data.subject_email.strip().lower()}",
