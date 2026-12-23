@@ -32,6 +32,7 @@ from itinerary import needs as itinerary_needs
 from itinerary import weather as itinerary_weather
 from itinerary import travel_time as itinerary_travel_time
 from itinerary.hours import resolve_week as itinerary_resolve_week
+from social import groups as social_groups
 from trails.osm_path import osm_route as trails_osm_route
 from trails.summary import summarise as trails_summarise
 from trails.timing import hike_minutes as trails_hike_minutes
@@ -20086,6 +20087,94 @@ def connect_chat_send(match_id: int, data: ChatSendSchema,
     })
     return {"id": msg.id, "mine": True, "text": msg.text,
             "encrypted": bool(msg.encrypted), "created_at": msg.created_at}
+
+# ── Groups: who may see one ──────────────────────────────────────────────────
+# Every group route finds its caller with _group_caller and its group with
+# _group_for, so the rules on who gets in are here and nowhere else.
+
+# What a route can ask of the caller, and the membership status that takes.
+_GROUP_NEEDS = {"member": social_groups.ACTIVE, "admin": social_groups.ACTIVE,
+                "invited": social_groups.INVITED}
+
+def _group_caller(request: Request, db: Session) -> Tuple[str, int]:
+    """(address, account id) of the signed-in caller, who must have a Connect
+    card and be 18 or over. From the token alone, never from what was sent."""
+    caller = _caller(request)
+    _my_profile_or_404(db, caller)
+    return caller, _caller_account(request, db).id
+
+def _lock_group(db: Session, group_id: int) -> Optional["ConnectGroup"]:
+    """Hold this group's row until the transaction ends, and read it afresh;
+    None when it is gone. Changes to one group then happen one at a time.
+
+    The FIRST commit releases it, so nothing may commit between this and the
+    write it protects. Whatever was read before it may be out of date: the
+    request it waited for may have removed the caller or closed the group. So
+    read the membership again after it, which _group_for(lock=True) does.
+    A no-op on SQLite, like the other row locks here."""
+    return (db.query(ConnectGroup).filter(ConnectGroup.id == group_id)
+              .with_for_update().populate_existing().first())
+
+def _group_for(db: Session, uid: int, ref: Optional[str], *,
+               need: str = "member", lock: bool = False
+               ) -> Tuple["ConnectGroup", "ConnectGroupMember"]:
+    """The group called `ref` and the caller's own membership of it, or the
+    refusal to send. `need`: "member" or "admin" of it, or "invited" to it.
+
+    Unknown, closed, never in it, no longer in it: all one 404, so nobody
+    outside a group learns that it exists. Only a member who is not an admin
+    is told so, because they can see the group anyway.
+
+    `lock` takes _lock_group first and judges what is true under it. Ask for
+    it in any route that changes the group or its people, before changing
+    anything: rows are read again, over changes not yet flushed."""
+    status = _GROUP_NEEDS[need]        # a misspelt need must fail, not let in
+    # Cleaned as _email_for_public_id does: Postgres cannot compare a zero byte.
+    ref = sanitize_text(ref or "").strip()
+    group = mine = None
+    if ref:
+        group = db.query(ConnectGroup).filter(ConnectGroup.ref == ref).first()
+    if group is not None and lock:
+        group = _lock_group(db, group.id)
+    if group is not None and group.closed_at is None:
+        row = db.query(ConnectGroupMember).filter(
+            ConnectGroupMember.group_id == group.id,
+            ConnectGroupMember.user_id == uid)
+        mine = (row.populate_existing() if lock else row).first()
+    if mine is None or mine.status != status:
+        raise HTTPException(status_code=404, detail="Group not found")
+    if need == "admin" and mine.role != social_groups.ADMIN:
+        raise HTTPException(status_code=403,
+                            detail="Only a group admin can do this.")
+    return group, mine
+
+def _people(db: Session, uids) -> dict:
+    """{account id: {"public_id", "name", "photo_url"}} for showing people to
+    others in a group: a first name and one picture, never an address or a
+    birth date. The number of queries does not grow with the list.
+
+    Left out: accounts that are not Active, and any without a Connect card,
+    which have no handle to be named by. So a caller must expect fewer people
+    than it asked for.
+
+    May COMMIT (_discovery_profiles does, for a card that has no handle yet),
+    so never call it between _lock_group and the write that protects."""
+    accounts = {email: uid for uid, email in db.query(User.id, User.email)
+                .filter(User.id.in_(set(uids)), User.status == "Active")}
+    cards = db.query(ConnectProfile).filter(or_(
+        ConnectProfile.user_id.in_(accounts.values()),
+        # An older card is tied to its account by address alone.
+        and_(ConnectProfile.user_id.is_(None),
+             ConnectProfile.user_email.in_(accounts)))).all()
+    ids = [p.user_id or accounts[p.user_email] for p in cards]
+    people = {}
+    for uid, seen in zip(ids, _discovery_profiles(db, cards)):
+        images = seen["images"]
+        # The account picture, else the Connect photo: the app's chat list
+        # chooses the same way.
+        people[uid] = {"public_id": seen["id"], "name": seen["first_name"],
+                       "photo_url": images["dp"] or images["main"]}
+    return people
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
