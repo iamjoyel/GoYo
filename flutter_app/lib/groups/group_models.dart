@@ -8,6 +8,11 @@
 /// Times are kept as the server wrote them. `ServerTime` is what reads one.
 library;
 
+/// What the server allows (backend/social/groups.py). It is the one that holds
+/// people to it. Open invitations count as people.
+const int maxGroupPeople = 50;
+const int maxGroupName = 60;
+
 /// Somebody in a group, as the others in it are shown them: a first name, one
 /// picture and their handle. Never an address.
 class GroupPerson {
@@ -24,6 +29,20 @@ class GroupPerson {
         name: _str(json['name']),
         photoUrl: _text(json['photo_url']),
       );
+
+  /// The friend in a row of the chat list, which has its own shape. Null when
+  /// there is nobody in it to name to the server.
+  static GroupPerson? fromMatch(Object? raw) {
+    final other = _object(_object(raw)?['other']);
+    final id = _str(other?['id']);
+    if (other == null || id.isEmpty) return null;
+    final images = _object(other['images']);
+    return GroupPerson(
+      id: id,
+      name: _text(other['display_name']) ?? _str(other['first_name']),
+      photoUrl: _text(images?['dp']) ?? _text(images?['main']),
+    );
+  }
 }
 
 /// The newest thing in a group, for its row in the chat list.
@@ -318,6 +337,26 @@ class GroupMessage {
       liked: json['liked'] is bool ? json['liked'] as bool : null,
     );
   }
+
+  /// The same message with what this phone knows of its likes.
+  GroupMessage withLiked(bool? liked, {int? likes}) => GroupMessage(
+        id: id,
+        system: system,
+        mine: mine,
+        sender: sender,
+        subject: subject,
+        text: text,
+        encrypted: encrypted,
+        keyVersion: keyVersion,
+        deleted: deleted,
+        hidden: hidden,
+        clientId: clientId,
+        replyToId: replyToId,
+        createdAt: createdAt,
+        editedAt: editedAt,
+        likes: likes ?? this.likes,
+        liked: liked,
+      );
 }
 
 /// A stretch of a group's chat, oldest first.

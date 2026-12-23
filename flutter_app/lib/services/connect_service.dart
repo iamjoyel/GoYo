@@ -140,7 +140,7 @@ class ConnectService {
   void receive(dynamic raw) {
     try {
       final data = Map<String, dynamic>.from(jsonDecode(raw));
-      if (_isUnread(data)) unreadCount.value = unreadCount.value + 1;
+      if (isUnread(data)) unreadCount.value = unreadCount.value + 1;
       _events.add(data);
     } catch (_) {}
   }
@@ -149,7 +149,7 @@ class ConnectService {
   /// it of everything, so theirs from another phone comes back here too, and so
   /// do those that are not to be made anything of: from a group they muted, by
   /// somebody they blocked, or a line the server added.
-  static bool _isUnread(Map<String, dynamic> event) {
+  static bool isUnread(Map<String, dynamic> event) {
     if (event['type'] == 'message') return true;
     if (event['type'] != 'group_message' || event['quiet'] == true) return false;
     final message = event['message'];

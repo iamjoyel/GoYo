@@ -1,0 +1,393 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_app/groups/group_api.dart';
+import 'package:flutter_app/groups/group_chat_page.dart';
+import 'package:flutter_app/services/connect_crypto.dart';
+import 'package:flutter_app/services/connect_service.dart';
+import 'package:flutter_app/services/secure_http.dart' as http;
+import 'package:flutter_app/widgets/message_bubble.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import 'fake_group_server.dart';
+
+void main() {
+  setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
+
+  late FakeGroupServer server;
+  setUp(() async {
+    server = FakeGroupServer();
+    await server.start();
+  });
+
+  Future<void> open(WidgetTester tester,
+          {Size size = const Size(400, 800), double text = 1}) =>
+      openOver(tester, () => GroupChatPage(ref: 'g-1'), size: size, text: text);
+
+  Future<void> write(WidgetTester tester, String words) async {
+    await tester.enterText(find.byType(TextField), words);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send'));
+    await settle(tester);
+  }
+
+  int sends() => server.asked.where((a) => a == 'POST /messages').length;
+
+  testWidgets('who said what, opened, with the day and who joined',
+      (tester) async {
+    server.add({'kind': 'system', 'text': 'joined',
+      'subject': FakeGroupServer.person('u-ben', 'Ben')});
+    await server.say('Ben', 'castle at six?');
+    await server.say('Ben', 'bring boots');
+    await server.say(null, 'yes!');
+    server.add({'hidden': true});
+    server.add({'deleted': true, 'sender': FakeGroupServer.person('u-cy', 'Cy')});
+    await open(tester);
+    expect(find.text('castle at six?'), findsOneWidget);
+    expect(find.text('yes!'), findsOneWidget);
+    expect(find.textContaining('Ben joined'), findsOneWidget);
+    expect(find.text('Message from someone you blocked'), findsOneWidget);
+    expect(find.text('Message deleted'), findsOneWidget);
+    // Two in a row by Ben, and his name once.
+    expect(find.text('Ben'), findsOneWidget);
+    expect(find.text('Ada'), findsNothing);
+    expect(find.text('Skye'), findsOneWidget);
+    expect(server.lastRead, 6);
+  });
+
+  testWidgets('what is written goes sealed, and shows as it was typed',
+      (tester) async {
+    await open(tester);
+    await write(tester, ' hello all ');
+    expect(find.text('hello all'), findsOneWidget);
+    expect(server.messages.single['text'], isNot(contains('hello')));
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty);
+  });
+
+  testWidgets('one that did not go says so, and is never posted twice',
+      (tester) async {
+    await open(tester);
+    var lost = true;
+    server.instead = (what) {
+      if (what != 'POST /messages' || !lost) return null;
+      throw http.ClientException('no signal');
+    };
+    await write(tester, 'hello');
+    expect(find.text('Not sent. Tap to retry'), findsOneWidget);
+    expect(find.text('hello'), findsOneWidget);
+    // Had it arrived after all, the same client_id would find it.
+    lost = false;
+    await tester.tap(find.text('Not sent. Tap to retry'));
+    await settle(tester);
+    expect(find.text('Not sent. Tap to retry'), findsNothing);
+    expect(find.text('hello'), findsOneWidget);
+    expect(server.messages, hasLength(1));
+    final ids = [
+      for (var i = 0; i < server.asked.length; i++)
+        if (server.asked[i] == 'POST /messages')
+          (server.bodies[i] as Map)['client_id'],
+    ];
+    expect(ids, [ids.first, ids.first]);
+  });
+
+  testWidgets('a lost answer to one that arrived makes no second one',
+      (tester) async {
+    await open(tester);
+    var first = true;
+    server.instead = (what) {
+      if (what != 'POST /messages' || !first) return null;
+      first = false;
+      final body = server.bodies.last as Map;
+      server.add({
+        'text': body['text'], 'encrypted': true, 'mine': true,
+        'key_version': body['key_version'], 'client_id': body['client_id'],
+      });
+      throw http.ClientException('lost on the way back');
+    };
+    await write(tester, 'hello');
+    expect(find.text('Not sent. Tap to retry'), findsOneWidget);
+    // Coming back to the app finds it in the group.
+    server.tell(ConnectService.ready);
+    await settle(tester);
+    expect(find.text('Not sent. Tap to retry'), findsNothing);
+    expect(find.text('hello'), findsOneWidget);
+    expect((sends(), server.messages.length), (1, 1));
+  });
+
+  testWidgets('several go one after another, in order', (tester) async {
+    await open(tester);
+    for (final words in ['one', 'two', 'three']) {
+      await tester.enterText(find.byType(TextField), words);
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+    }
+    await settle(tester);
+    expect(server.messages, hasLength(3));
+    final tops = [
+      for (final words in ['one', 'two', 'three'])
+        tester.getTopLeft(find.text(words)).dy,
+    ];
+    expect(tops, [...tops]..sort());
+  });
+
+  testWidgets('a new key is fetched, and it goes once', (tester) async {
+    await server.say('Ben', 'hi');
+    await open(tester);
+    server.version = 2;
+    await write(tester, 'after Cy left');
+    expect(server.messages.last['key_version'], 2);
+    expect(server.messages, hasLength(2));
+    expect(find.text('Not sent. Tap to retry'), findsNothing);
+  });
+
+  testWidgets('a refusal is said in the words of the server', (tester) async {
+    await open(tester);
+    server.instead = (what) => what == 'POST /messages'
+        ? FakeGroupServer.refuse(429, 'Slow down a little.')
+        : null;
+    await write(tester, 'hello');
+    expect(find.text('Slow down a little.'), findsOneWidget);
+    expect(find.text('Not sent. Tap to retry'), findsOneWidget);
+  });
+
+  testWidgets('leaving with one unsent asks first', (tester) async {
+    await open(tester);
+    server.instead = (what) => what == 'POST /messages'
+        ? throw http.ClientException('no signal')
+        : null;
+    await write(tester, 'hello');
+    await tester.tap(find.byTooltip('Back'));
+    await settle(tester);
+    expect(find.text('Leave without sending?'), findsOneWidget);
+    await tester.tap(find.text('Stay'));
+    await settle(tester);
+    expect(find.byType(GroupChatPage), findsOneWidget);
+    await tester.tap(find.byTooltip('Back'));
+    await settle(tester);
+    await tester.tap(find.text('Leave'));
+    await settle(tester);
+    expect(find.byType(GroupChatPage), findsNothing);
+  });
+
+  testWidgets('what others send, change and like arrives by itself',
+      (tester) async {
+    await open(tester);
+    final m = await server.say('Ben', 'first');
+    server.tell('group_message', {'message': m, 'quiet': false});
+    await settle(tester);
+    expect(find.text('first'), findsOneWidget);
+    expect(server.lastRead, 1);
+
+    final sealed = await ConnectCrypto.encryptGroup('g-1', 'second');
+    m.addAll({'text': sealed.text, 'edited_at': '2026-12-01 10:00:00'});
+    server.tell('group_message_changed',
+        {'message': {...m, 'likes': 2}..remove('liked')});
+    await settle(tester);
+    expect(find.text('second'), findsOneWidget);
+    expect(find.text('first'), findsNothing);
+    expect(find.text('edited'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+    // Of another group: nothing to do with this one.
+    server.tell('group_message', {'ref': 'g-2', 'message': {...m, 'id': 9}});
+    await settle(tester);
+    expect(find.byType(MessageBubble), findsOneWidget);
+  });
+
+  testWidgets('older ones come as they scroll up', (tester) async {
+    for (var i = 1; i <= 120; i++) {
+      server.add({'text': 'message $i',
+        'sender': FakeGroupServer.person('u-ben', 'Ben')});
+    }
+    await open(tester);
+    expect(find.text('message 120'), findsOneWidget);
+    for (var i = 0; i < 12; i++) {
+      await tester.drag(find.byType(ListView), const Offset(0, 900));
+      await settle(tester);
+    }
+    expect(find.text('message 1'), findsOneWidget);
+    expect(server.asked.where((a) => a == 'GET /messages'), hasLength(3));
+  });
+
+  testWidgets('away for longer than a page leaves no hole', (tester) async {
+    await server.say('Ben', 'before');
+    await open(tester);
+    for (var i = 1; i <= 60; i++) {
+      server.add({'text': 'missed $i',
+        'sender': FakeGroupServer.person('u-ben', 'Ben')});
+    }
+    server.tell(ConnectService.ready);
+    await settle(tester);
+    expect(find.text('missed 60'), findsOneWidget);
+    for (var i = 0; i < 10; i++) {
+      await tester.drag(find.byType(ListView), const Offset(0, 900));
+      await settle(tester);
+    }
+    expect(find.text('before'), findsOneWidget);
+    expect(find.text('missed 1'), findsOneWidget);
+  });
+
+  testWidgets('answering quotes, also what is further back', (tester) async {
+    await server.say('Cy', 'the question');
+    for (var i = 0; i < 55; i++) {
+      server.add({'text': 'talk $i',
+        'sender': FakeGroupServer.person('u-ben', 'Ben')});
+    }
+    await server.say('Ben', 'the answer', replyTo: 1);
+    await open(tester);
+    expect(find.text('the question'), findsOneWidget);
+    expect(find.text('Cy'), findsOneWidget);
+    await tester.drag(find.text('the answer'), const Offset(80, 0));
+    await settle(tester);
+    expect(find.text('Replying to Ben'), findsOneWidget);
+    await write(tester, 'thanks');
+    expect(server.messages.last['reply_to_id'], 57);
+    expect(find.text('Replying to Ben'), findsNothing);
+  });
+
+  Future<void> menu(WidgetTester tester, String words) async {
+    await tester.longPress(find.text(words));
+    await settle(tester);
+  }
+
+  testWidgets('an admin may delete anybody\'s, a member not', (tester) async {
+    await server.say('Ben', 'rude');
+    await open(tester);
+    await menu(tester, 'rude');
+    expect(find.text('Edit'), findsNothing);
+    await tester.tap(find.text('Delete'));
+    await settle(tester);
+    await tester.tap(find.text('Delete'));
+    await settle(tester);
+    expect(find.text('Message deleted'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    server.role = 'member';
+    await server.say('Ben', 'fine');
+    await open(tester);
+    await menu(tester, 'fine');
+    expect(find.text('Report'), findsOneWidget);
+    expect(find.text('Delete'), findsNothing);
+  });
+
+  testWidgets('one\'s own can be edited for ten minutes', (tester) async {
+    await server.say(null, 'old', at: '2026-12-01 10:00:00');
+    await server.say(null, 'helo');
+    server.role = 'member';
+    await open(tester);
+    await menu(tester, 'old');
+    expect(find.text('Edit'), findsNothing);
+    expect(find.text('Delete'), findsNothing);
+    await tester.tapAt(const Offset(5, 5));
+    await settle(tester);
+
+    await tester.enterText(find.byType(TextField), 'a draft');
+    await menu(tester, 'helo');
+    await tester.tap(find.text('Edit'));
+    await settle(tester);
+    expect(find.text('Editing your message'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Save'));
+    await settle(tester);
+    expect(find.text('hello'), findsOneWidget);
+    expect(find.text('helo'), findsNothing);
+    expect(find.text('Editing your message'), findsNothing);
+    expect(find.text('a draft'), findsOneWidget, reason: 'it comes back');
+    expect(server.messages[1]['text'], isNot(contains('hello')));
+  });
+
+  testWidgets('a like shows at once, and goes back when it fails',
+      (tester) async {
+    await server.say('Ben', 'nice');
+    await open(tester);
+    Future<void> like() async {
+      await tester.tap(find.text('nice'));
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(find.text('nice'));
+      await settle(tester);
+    }
+
+    await like();
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    server.instead = (what) => what.endsWith('/like')
+        ? throw http.ClientException('no signal')
+        : null;
+    await like();
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+  });
+
+  testWidgets('a report says whether it arrived', (tester) async {
+    await server.say('Ben', 'rude');
+    await open(tester);
+    server.instead = (what) => what.endsWith('/report')
+        ? throw http.ClientException('no signal')
+        : null;
+    await menu(tester, 'rude');
+    await tester.tap(find.text('Report'));
+    await settle(tester);
+    await tester.tap(find.text('Harassment or abuse'));
+    await settle(tester);
+    expect(find.textContaining('Not reported.'), findsOneWidget);
+  });
+
+  testWidgets('locked, nothing readable is left', (tester) async {
+    await server.say('Ben', 'secret');
+    await open(tester);
+    expect(find.text('secret'), findsOneWidget);
+    ConnectCrypto.lock();
+    await settle(tester);
+    expect(find.text('secret'), findsNothing);
+    expect(find.text('Messages are locked'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('Unlock'));
+    await settle(tester);
+    // It asks the phone, whose answer the fake clock never brings.
+    await tester.runAsync(() => pumpEventQueue());
+    await settle(tester);
+    expect(find.text('secret'), findsOneWidget);
+  });
+
+  testWidgets('taken out of the group, the page closes and says so',
+      (tester) async {
+    await server.say('Ben', 'hi');
+    await open(tester);
+    // With something open over it.
+    await menu(tester, 'hi');
+    server.instead = (_) => FakeGroupServer.refuse(404, 'Group not found');
+    server.tell('group_changed');
+    await settle(tester);
+    await settle(tester);
+    expect(find.byType(GroupChatPage), findsNothing);
+    expect(find.text('Report'), findsNothing);
+    expect(find.text('open'), findsOneWidget);
+    expect(find.textContaining("not in this group any more"), findsOneWidget);
+  });
+
+  testWidgets('one that could not be loaded can be tried again',
+      (tester) async {
+    server.instead = (_) => throw http.ClientException('no signal');
+    await open(tester);
+    expect(find.text("Couldn't load this chat"), findsOneWidget);
+    expect(find.text(GroupFailure.offlineMessage), findsOneWidget);
+    server.instead = null;
+    await server.say('Ben', 'hi');
+    await tester.tap(find.text('Try again'));
+    await settle(tester);
+    expect(find.text('hi'), findsOneWidget);
+  });
+
+  for (final (what, size, text) in [
+    ('a small phone, largest text', const Size(320, 568), 3.0),
+    ('a tablet', const Size(1280, 800), 1.0),
+  ]) {
+    testWidgets('it fits $what', (tester) async {
+      server.name = 'The very long weekend in the Outer Hebrides with friends';
+      await server.say('Ben', 'word ' * 60);
+      await server.say(null, 'A' * 200, replyTo: 1);
+      await open(tester, size: size, text: text);
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(find.byType(TextField)).width, lessThan(800));
+    });
+  }
+}

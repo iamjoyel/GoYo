@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart' show Uint8List, visibleForTesting;
 
@@ -46,6 +47,15 @@ class GroupFailure implements Exception {
 
   @override
   String toString() => 'GroupFailure($status): $message';
+}
+
+/// A name for one attempt at something that must not be done twice.
+String newClientId() {
+  final random = Random.secure();
+  return [
+    for (var i = 0; i < 16; i++)
+      random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ].join();
 }
 
 /// Each call answers with typed values or throws a [GroupFailure], and nothing
@@ -100,10 +110,8 @@ class GroupApi {
       ..files.add(
           http.MultipartFile.fromBytes('file', bytes, filename: 'photo.jpg'));
     // Longer than for words: a photo goes up slowly from a hillside.
-    return _summary(_json(await _answer(() => client
-        .send(request)
-        .then(http.Response.fromStream)
-        .timeout(const Duration(seconds: 90)))));
+    return _summary(
+        _json(await _send(request, limit: const Duration(seconds: 90))));
   }
 
   Future<GroupSummary> removePhoto(String ref) =>
@@ -117,6 +125,25 @@ class GroupApi {
 
   /// Close it for everybody. There is no way back.
   Future<void> close(String ref) => _call('DELETE', _in(ref));
+
+  /// Everybody this traveller could invite: whom they are connected with, by
+  /// name. `/api/connect/matches` is the list their chats come from.
+  Future<List<GroupPerson>> friends(String email) async {
+    final request = http.Request(
+        'GET',
+        Uri.parse('${ApiConfig.baseUrl}/api/connect/matches/'
+            '${Uri.encodeComponent(email)}'));
+    final body = _json(await _send(request));
+    final matches = body['matches'];
+    if (matches is! List) throw _unreadable;
+    final found = <String, GroupPerson>{};
+    for (final match in matches) {
+      final friend = GroupPerson.fromMatch(match);
+      if (friend != null) found[friend.id] = friend;
+    }
+    return found.values.toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  }
 
   // ── People ────────────────────────────────────────────────────────────────
 
@@ -282,12 +309,16 @@ class GroupApi {
       request.headers['Content-Type'] = 'application/json';
       request.body = json.encode(body);
     }
-    // Until the answer is read: one that stops half way has to end as well.
-    return _answer(() => client
-        .send(request)
-        .then(http.Response.fromStream)
-        .timeout(http.kRequestTimeout));
+    return _send(request);
   }
+
+  // Until the answer is read: one that stops half way has to end as well.
+  Future<http.Response> _send(http.BaseRequest request,
+          {Duration limit = http.kRequestTimeout}) =>
+      _answer(() => client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(limit));
 
   Future<http.Response> _answer(Future<http.Response> Function() ask) async {
     final http.Response res;
