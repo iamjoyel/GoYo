@@ -8558,7 +8558,13 @@ def _admin_conversation_view(db: Session, conv) -> dict:
                      "status": st, "solved": st in CASE_SOLVED,
                      "priority": report.priority or "Normal",
                      "assignee_email": report.assignee_email,
-                     "place_name": report.place_name}
+                     "place_name": report.place_name,
+                     # So the inbox's evidence tiles can warn before a file
+                     # is on screen, as the Centre's do. Not derivable on the
+                     # panel's side: the only field it had was
+                     # `category_label`, which an admin may rename, while the
+                     # test here is the raw reason key.
+                     "sensitive": report.reason in _CASE_HIGH_PRIORITY_REASONS}
     notes = db.query(InternalNote).filter(
         InternalNote.case_id == conv.case_id if conv.case_id
         else InternalNote.conversation_id == conv.id)

@@ -1309,6 +1309,28 @@ def test_a_general_reply_reaches_the_traveller_by_push_and_bell(admins):
                        headers=_ha()).status_code == 400
 
 
+@pytest.mark.parametrize("reason,warned", [("explicit", True),
+                                           ("hate_violence", True),
+                                           ("spam", False)])
+def test_the_inbox_is_told_when_a_case_is_reported_as_explicit(admins, reason,
+                                                               warned):
+    """So an evidence tile can warn before it is on screen.
+
+    The Moderation Centre has always been sent this; the inbox was not, and
+    its tiles therefore offered a traveller's file with no word of what it
+    had been reported for. It cannot be worked out on the panel's side
+    either: the only field the inbox had was `category_label`, which an
+    admin can rename on Moderation setup, while the server's own test is the
+    raw reason key.
+    """
+    w = admins
+    report = _open_case(w, REPORTER3, reason=reason)
+    conv = _conv(report.id, "reporter")
+    r = client.get(f"/api/admin/support/conversations/{conv.id}", headers=_ha())
+    assert r.status_code == 200, r.text
+    assert r.json()["case"]["sensitive"] is warned
+
+
 def test_a_case_conversation_is_worked_from_the_inbox(admins):
     w = admins
     report = _open_case(w)

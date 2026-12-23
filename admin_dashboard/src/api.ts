@@ -212,6 +212,48 @@ export interface SupportThreadDetail {
   notes: CaseNote[];
 }
 
+/**
+ * What the admin bell shows.
+ *
+ * Every group is optional, and an ABSENT group is the server saying this
+ * admin's role could not open the page behind it -- `admin_roles._RULES`
+ * grants whole areas, so a Moderator sent to /api/admin/stats collects a
+ * 403 and a row promising it would be a row that cannot be clicked. Absent
+ * is not zero: zero is a measurement, "you may not ask" is not one, and a
+ * bell must never let the two look the same.
+ *
+ * `since_seen` is likewise optional WITHIN a group: it is missing until this
+ * admin has opened the bell at least once, because with no mark the honest
+ * answer is that we cannot say -- not zero, and certainly not the whole
+ * history announced as news.
+ */
+export interface AdminAttention {
+  /**
+   * The one number on the bell: work waiting.
+   *
+   * Things that clear when an admin does something, never merely by looking
+   * at them -- so it does not empty because somebody glanced. Travellers are
+   * deliberately outside it: a signup is not a task, and a dot that always
+   * shows a number because the app is growing says nothing at all.
+   */
+  dot: number;
+  cases?: { new: number; urgent: number; total: number; since_seen?: number };
+  /** Conversations with a traveller waiting for a reply. No `since_seen` on
+   *  purpose: unread already means nobody has answered them, and it clears
+   *  on the reply rather than on a glance. */
+  support?: { unread: number };
+  photos?: { waiting: number; since_seen?: number };
+  feedback?: { new: number; since_seen?: number };
+  deletions?: { pending: number; since_seen?: number };
+  /** Only ever a delta: there is no backlog of people having joined. Empty
+   *  until the bell has been opened once. */
+  travellers?: { since_seen?: number };
+  /** When this admin last opened the bell. Shown, never computed from --
+   *  the server counts by row id, because the tables behind these figures
+   *  disagree about whether a timestamp is local or UTC. */
+  seen_at: string | null;
+}
+
 /** Every filter the thread list understands; all of them optional. */
 export interface SupportQuery {
   page?: number;
@@ -293,18 +335,23 @@ export interface SupportConversationRecord extends Omit<CaseConversation, 'messa
 /**
  * The case a conversation is about, as this detail carries it.
  *
- * Nine fields of `CaseRecord`, and deliberately not `CaseRecord` itself: the
+ * Ten fields of `CaseRecord`, and deliberately not `CaseRecord` itself: the
  * inbox is sent no description, no traveller-facing status wording, no
- * timestamps, no outcome, no sensitive flag and nothing about duplicates,
- * because it renders a header that links into the Moderation Centre instead
- * of being the Centre. Written as a Pick of that type so the two can never
- * disagree about what a `status` or a `priority` may say, and so a page that
- * reaches for a field this response was never sent is a build error rather
- * than a blank line.
+ * timestamps, no outcome and nothing about duplicates, because it renders a
+ * header that links into the Moderation Centre instead of being the Centre.
+ * Written as a Pick of that type so the two can never disagree about what a
+ * `status` or a `priority` may say, and so a page that reaches for a field
+ * this response was never sent is a build error rather than a blank line.
+ *
+ * `sensitive` is here because the inbox now draws the evidence a traveller
+ * sent, and a tile reported as explicit has to say so before it is fetched.
+ * It cannot be worked out on this side: the only other field that comes
+ * close is `category_label`, which an admin may rename on Moderation setup,
+ * while the server's own test is the raw reason key.
  */
 export type SupportConversationCase = Pick<CaseRecord,
   'id' | 'case_ref' | 'label' | 'category_label' | 'status' | 'solved'
-  | 'priority' | 'assignee_email' | 'place_name'>;
+  | 'priority' | 'assignee_email' | 'place_name' | 'sensitive'>;
 
 /** One case conversation as the inbox opens it. */
 export interface SupportConversationDetail {
@@ -1874,6 +1921,26 @@ export const api = {
   caseAttention: () =>
     axios.get<{ new: number; urgent: number; total?: number }>(`${ADMIN}/cases/attention`)
       .then(res => res.data),
+  /**
+   * Everything wanting this admin's attention, in one request.
+   *
+   * Replaces the bell's old pair -- `caseAttention` and
+   * `getDeletionRequests`, the second of which returned the WHOLE table, one
+   * object per request ever made and every address with it, so the browser
+   * could count the Pending ones. The bell fires on every navigation and now
+   * polls as well, so that is the wrong shape twice over.
+   */
+  attention: () =>
+    axios.get<AdminAttention>(`${ADMIN}/attention`).then(res => res.data),
+  /**
+   * Mark this admin's bell read, and take the fresh view back.
+   *
+   * One round trip rather than a POST and then a GET: opening the bell is
+   * the moment the numbers it is about to show become the numbers that were
+   * just marked seen, and two calls could only disagree about them.
+   */
+  attentionSeen: () =>
+    axios.post<AdminAttention>(`${ADMIN}/attention/seen`).then(res => res.data),
   // See CasePatch: escalating cannot be combined with a status or a priority.
   updateCase: (id: number, patch: CasePatch) =>
     axios.patch<CaseDetail>(`${ADMIN}/cases/${id}`, patch).then(res => res.data),

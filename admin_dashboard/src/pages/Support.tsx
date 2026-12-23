@@ -1325,16 +1325,15 @@ export default function Support() {
                       }}
                     >
                       {m.text}
-                      {/* `sensitive` false, and not a guess: this response
-                          carries no such flag (SupportConversationCase is a
-                          Pick that leaves it out), and the only thing here
-                          that could stand in for it is `category_label` --
-                          a label an admin can rename on Moderation setup,
-                          where the server's own test is the raw reason key.
-                          Reading the warning off a renameable word would put
-                          it on the wrong files the day somebody renames one.
-                          The case panel above still names the category. */}
-                      <MessageFiles files={m.files} sensitive={false}
+                      {/* The server's own flag, not a guess from the
+                          category label -- which an admin may rename on
+                          Moderation setup, while the test behind this is
+                          the raw reason key. False when the report under
+                          the conversation has been deleted: there is then
+                          no reason to read, and a warning nobody can
+                          explain is worse than none. */}
+                      <MessageFiles files={m.files}
+                                    sensitive={openCase.case?.sensitive ?? false}
                                     spaced={Boolean(m.text)} onView={setViewing} />
                       <div style={{ fontSize: 10, opacity: 0.7, marginTop: 4 }}>
                         {[m.sender === 'support' ? m.sender_name : null, timeAgo(m.created_at)]
