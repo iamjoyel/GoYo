@@ -19,6 +19,7 @@ import sys
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -42,13 +43,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
 from social import shared_trip  # noqa: E402
 from sqlalchemy import event  # noqa: E402
+from sqlalchemy.orm.exc import StaleDataError  # noqa: E402
 # Fixtures among them: pytest finds those by name in this module.
 from test_groups_api import (  # noqa: E402,F401
     PG, _account, _answer, _block, _clean_up, _close, _fill, _friend, _headers,
     _idle_maintenance, _join, _keys, _leave, _made_by, _match, _pg_factory,
     _person, _queries, _remove, _restrict, _seal, _send, _send_invites, _sent,
     _set_member, _together, _until_blocking, client, pg_only)
+from test_groups_deletion import (  # noqa: E402
+    _ask_deletion_of, _clean as _clean_erased, _closed_for, _erase,
+    _one_after_the_other, _record)
 from test_groups_notify import _of, told  # noqa: E402,F401
+from test_groups_reports import _evidence, _report, _reports  # noqa: E402
 
 NOW = "2026-12-23 10:00:00"
 
@@ -64,9 +70,14 @@ def teardown_module(module):
 
 def _clean(session):
     """Trips, targets and one-to-one messages: test_groups_api.py's own cleaning
-    does not know of them."""
+    does not know of them. Nor of reports and of what an erasure leaves."""
     session.rollback()
     here = "%@groups.test"
+    main._report_hits.clear()
+    _clean_erased(session)
+    session.query(main.ConnectReport).filter(
+        main.ConnectReport.reporter_email.like(here)).delete(
+            synchronize_session=False)
     mine = [i for (i,) in session.query(main.User.id).filter(
         main.User.email.like(here))]
     trips = [i for (i,) in session.query(main.SharedTrip.id).filter(
@@ -2620,3 +2631,674 @@ def test_open_while_it_is_stopped_is_whole_or_not_found(PG, told, monkeypatch):
                 assert _get(ben, ref).status_code == 404
         finally:
             _clean(db)
+
+
+# ── Reporting a message that carries a trip ──────────────────────────────────
+
+def _complain(person, chat, message_id, words="Shared a trip", **body):
+    """Report a message, as this person's phone does in that kind of chat. A
+    one-to-one chat is sent the words that were on the screen."""
+    if not isinstance(chat, int):
+        return _report(person, chat, message_id, **body)
+    return client.post("/api/connect/report-message", headers=_headers(person),
+                       json={"reporter_email": person.email, "match_id": chat,
+                             "reason": "Harassment", "message_text": words,
+                             "message_id": message_id, **body})
+
+
+def _received(answer):
+    assert (answer.status_code, answer.json()) == (
+        200, {"status": "received"}), answer.text
+
+
+def _held(db, person):
+    """[(kind, words, when)] of everything this person's reports hold."""
+    return [e for r in _reports(db, person) for e in _evidence(db, r)]
+
+
+def _trip_held(db, person):
+    return [(words, when) for kind, words, when in _held(db, person)
+            if kind == "shared_trip"]
+
+
+def _when(db, chat, message_id):
+    table = main.ConnectMessage if isinstance(chat, int) else main.ConnectGroupMessage
+    db.rollback()
+    return db.query(table.created_at).filter_by(id=message_id).scalar()
+
+
+@pytest.mark.parametrize("where", ["chat", "group"])
+@pytest.mark.parametrize("stopped", [False, True])
+def test_report_holds_what_the_trip_said(anywhere, told, caplog, where, stopped):
+    """...from the copy itself, so a sender who stops sharing it before anybody
+    has complained does not get away with it."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    here = chat if where == "chat" else group
+    ref, sent = _sent_there(
+        asha, chat, group, title="Rude title", include_stay=True,
+        plan=_plan("Grim Glen", "Calton Hill", "Grim Glen", theme="Nasty theme"))
+    if stopped:
+        _stopped(asha, ref, sent, where)
+    with caplog.at_level("DEBUG"):
+        _received(_complain(ben, here, sent[where]))
+    (report,) = _reports(db, ben)
+    at = _when(db, here, sent[where])
+    trip = ("shared_trip", "Title: Rude title\nDestination: Edinburgh\n"
+            "Spot: Grim Glen\nSpot: Calton Hill", at)
+    words = (("quote", "Shared a trip", None) if where == "chat"
+             else ("group_message", "Shared a trip", at))
+    assert _evidence(db, report) == [words, trip]
+    assert (report.reported_email, report.evidence_verified) == (
+        asha.email, False)
+
+    # Nowhere else, and nobody can read it there without opening it.
+    for column in main.SafetyReport.__table__.columns:
+        assert "Grim" not in str(getattr(report, column.name))
+    for row in db.query(main.SafetyEvidence).filter_by(report_id=report.id):
+        assert "Grim" not in row.wrapped
+    for entry in db.query(main.AuditLog):
+        assert "Grim" not in f"{entry.target} {entry.detail}"
+    assert "Grim" not in caplog.text and "Rude title" not in caplog.text
+
+    # The message goes, and then the trip: the report keeps what it has.
+    assert _delete(asha, here, sent[where]).status_code == 200
+    db.query(main.SharedTripTarget).delete()
+    db.query(main.SharedTrip).delete()
+    db.commit()
+    assert _held(db, ben) == [words, trip]
+
+
+def test_report_of_a_deleted_message_follows_the_rule_of_that_chat(anywhere,
+                                                                   told):
+    """One to one, the words on the reporter's screen still count after the
+    message was taken back, and so does the trip. A group's message is gone."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, sent = _sent_there(asha, chat, group)
+    for here in (chat, group):
+        assert _delete(asha, here, sent[
+            "chat" if here == chat else "group"]).status_code == 200
+    assert _complain(ben, group, sent["group"]).status_code == 404
+    assert _held(db, ben) == []
+    _received(_complain(ben, chat, sent["chat"]))
+    assert [kind for kind, *_ in _held(db, ben)] == ["quote", "shared_trip"]
+
+
+@pytest.mark.parametrize("where", ["chat", "group"])
+def test_report_sent_again_holds_the_trip_once_and_another_trip_too(
+        anywhere, told, where):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    here = chat if where == "chat" else group
+    _, first = _sent_there(asha, here, title="One")
+    _, second = _sent_there(asha, here, title="Two")
+    for sent in (first, first, second, second, first):
+        _received(_complain(ben, here, sent[where]))
+    assert len(_reports(db, ben)) == 1
+    assert [words.split("\n")[0] for words, _ in _trip_held(db, ben)] == [
+        "Title: One", "Title: Two"]
+
+
+def test_report_begins_another_when_the_trip_would_not_fit(db, told):
+    asha, ben, _, group = _both(db)
+    first, second = (_shared(_share(asha, _to_group(asha, group, words)))["sent"][
+        0]["message"]["id"] for words in ("One trip", "Another"))
+    _received(_complain(ben, group, first))
+    db.query(main.SafetyReport).update(
+        {"evidence_count": main.EVIDENCE_PER_REPORT_CAP - 1})
+    db.commit()
+    _received(_complain(ben, group, second))
+    db.rollback()
+    full, new = _reports(db, ben)
+    assert full.evidence_count == main.EVIDENCE_PER_REPORT_CAP - 1
+    assert [kind for kind, *_ in _evidence(db, new)] == [
+        "group_message", "shared_trip"]
+
+
+def test_report_holds_a_very_long_trip_in_short(db, told):
+    asha, ben, chat, _ = _both(db)
+    leg = {"kind": "spot", "lat": 57.5, "lon": -6.2}
+    plan = {"days": [{"legs": [{**leg, "name": f"Spot {day}-{n} " + "é" * 60}
+                               for n in range(60)]} for day in range(30)]}
+    _, sent = _sent_there(asha, chat, plan=plan, destination=None)
+    _received(_complain(ben, chat, sent["chat"]))
+    [(words, _)] = _trip_held(db, ben)
+    lines = words.split("\n")
+    named = [line for line in lines if line.startswith("Spot: Spot ")]
+    assert lines[0] == "Title: Spring in Edinburgh" and "Destination" not in words
+    assert lines[1:-1] == named and len(named) > 20
+    assert lines[-1] == f"and {1800 - len(named)} more spots"
+    assert len(words) <= main._TRIP_EVIDENCE_MAX
+
+
+def test_report_holds_no_trip_the_reporter_was_not_sent(anywhere, told):
+    """The answer is the same, and so is what the report holds without it."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    cy, cys = _pair(db, asha, "Cyprian")
+    _, sent = _sent_there(asha, chat, group)
+    _, elsewhere = _sent_there(asha, cys)
+    _, own = _sent_there(ben, chat)
+    plain = _sent(_say(asha, _to_chat(asha, chat, "hello")))["id"]
+    numbers = [elsewhere["chat"], own["chat"], plain, None, 0, -1, 2 ** 31,
+               10 ** 30]
+    for number in numbers:
+        _received(_complain(ben, chat, number))
+    assert _held(db, ben) == [("quote", "Shared a trip", None)] * len(numbers)
+
+    # A group's message has a number of its own, which is nobody's in the chat.
+    row = db.query(main.ConnectGroupMessage).filter_by(id=sent["group"])
+    row.update({"id": 2 ** 30})
+    db.query(main.SharedTripTarget).filter_by(group_id=group.id).update(
+        {"message_id": 2 ** 30})
+    db.commit()
+    _received(_complain(ben, chat, 2 ** 30))
+    # Nor does somebody who came later get at what was shared before.
+    assert _send_invites(asha, group, [cy]).status_code == 200
+    assert _answer(cy, group, "accept").status_code == 200
+    db.query(main.ConnectGroupMember).filter_by(
+        group_id=group.id, user_id=cy.id).update({"first_message_id": 2 ** 30 + 1})
+    db.commit()
+    assert _complain(cy, group, 2 ** 30).status_code == 404
+    assert _complain(cy, chat, sent["chat"]).status_code == 403
+    assert _trip_held(db, ben) == _held(db, cy) == []
+
+
+def test_report_from_an_installed_app_is_as_it_was(db, told):
+    asha, ben, chat, _ = _both(db)
+    _sent_there(asha, chat)
+    _received(client.post(
+        "/api/connect/report-message", headers=_headers(ben), json={
+            "reporter_email": ben.email, "match_id": chat, "reason": "Spam",
+            "message_text": "Shared a trip: Edinburgh, 1 day."}))
+    assert _held(db, ben) == [
+        ("quote", "Shared a trip: Edinburgh, 1 day.", None)]
+
+
+# ── When what a trip was shared by, or to, is erased ─────────────────────────
+
+def _loose(db):
+    """Everything about trips that names something no longer there."""
+    db.rollback()
+    trip, target = main.SharedTrip, main.SharedTripTarget
+    said, line = main.ConnectGroupMessage, main.ConnectMessage
+    # Of somebody who is still here, a message may outlive the trip it carried.
+    there = {name: {i for (i,) in db.query(table.id)} for name, table in (
+        ("trip", trip), ("chat", main.ConnectMatch), ("line", line),
+        ("group", main.ConnectGroup), ("said", said), ("user", main.User))}
+    targets = db.query(target).all()
+    return (
+        [("no trip", t.id) for t in targets
+         if t.shared_trip_id not in there["trip"]]
+        + [("no chat", t.id) for t in targets if t.match_id is not None and not (
+            t.match_id in there["chat"] and t.message_id in there["line"])]
+        + [("no group", t.id) for t in targets if t.group_id is not None and not (
+            t.group_id in there["group"] and t.message_id in there["said"])]
+        + [("no owner", t.id) for t in db.query(trip.id, trip.owner_id)
+           if t.owner_id not in there["user"]]
+        + [("sent nowhere", i) for i in there["trip"]
+           - {t.shared_trip_id for t in targets}]
+        + [("message of a trip gone", m.id) for m in db.query(
+            said.id, said.shared_trip_id).filter(
+                said.shared_trip_id.isnot(None), said.sender_id.is_(None))
+           if m.shared_trip_id not in there["trip"]])
+
+
+def _trip_refs(db):
+    db.rollback()
+    return {ref for (ref,) in db.query(main.SharedTrip.ref)}
+
+
+def _erased(db, person):
+    _ask_deletion_of(db, person)
+    return _erase(db, person)
+
+
+def _trip_counts(counts):
+    return {k: n for k, n in counts.items() if "shared" in k}
+
+
+def _group_said(db, group):
+    """The messages people wrote in a group, column by column."""
+    db.rollback()
+    table = main.ConnectGroupMessage.__table__
+    return {m["id"]: dict(m) for m in db.execute(table.select().where(
+        table.c.group_id == group.id, table.c.kind == "text")).mappings()}
+
+
+def test_erase_of_the_sender_takes_their_trips_from_every_chat(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    cy = _friend(db, ben, "Cyprian")
+    bens = _made_by(db, ben, cy)
+    kept = [_sent_there(ben, group)[0], _sent_there(ben, bens)[0]]
+    ref, sent = _sent_there(asha, chat, group)
+    stopped, there = _sent_there(asha, group)
+    _stopped(asha, stopped, there, "group")
+    _, taken_back = _sent_there(asha, group)
+    assert _delete(asha, group, taken_back["group"]).status_code == 200
+    answer = _sent(_send(ben, group, _to_group(ben, group, "nice")["text"], 1,
+                         reply_to_id=sent["group"]))
+    before = _group_said(db, group)
+    copies = dict(db.query(main.SharedTrip.ref, main.SharedTrip.copy_json).filter(
+        main.SharedTrip.ref.in_(kept)))
+
+    counts = _erased(db, asha)
+
+    assert _trip_counts(counts) == {"shared_trips": 3, "shared_trip_targets": 4}
+    assert _trip_refs(db) == set(kept) and _loose(db) == []
+    assert dict(db.query(main.SharedTrip.ref, main.SharedTrip.copy_json)) == copies
+    after = _group_said(db, group)
+    # What Ben wrote is as it was, to the column, and what he answered is there.
+    assert {i: m for i, m in after.items() if m["sender_id"] == ben.id} == {
+        i: m for i, m in before.items() if m["sender_id"] == ben.id}
+    assert after[answer["id"]]["reply_to_id"] == sent["group"]
+    hers = [m for m in after.values() if m["sender_id"] is None]
+    assert len(hers) == 3
+    assert {(m["shared_trip_id"], m["text"], bool(m["deleted_at"]))
+            for m in hers} == {(None, None, True)}
+    shown = {m["id"]: m for m in _chat(ben, group)}
+    assert "trip" not in shown[sent["group"]]
+    for person, trip in ((ben, kept[0]), (cy, kept[1])):
+        assert _opened(person, trip)["shared"] is True
+    _not_found(ben, ref)
+
+
+def test_erase_of_a_recipient_takes_the_chat_and_leaves_the_rest(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    cy, cys = _pair(db, asha, "Cyprian")
+    only_there, _ = _sent_there(asha, chat)
+    both, _ = _sent_there(asha, chat, cys, group)
+    by_ben, _ = _sent_there(ben, chat)
+    counts = _erased(db, ben)
+    # Three were in that chat. The trip that went to other chats too stays.
+    assert _trip_counts(counts) == {"shared_trips": 2, "shared_trip_targets": 3}
+    assert _trip_refs(db) == {both} and _loose(db) == []
+    assert db.query(main.SharedTripTarget).count() == 2
+    assert _opened(cy, both)["shared"] is True
+    assert _cards(asha, group)["shared"] is True
+
+
+def test_erase_of_somebody_who_never_shared_counts_nothing(db, told):
+    asha, ben, chat, group = _both(db)
+    cy = _friend(db, asha, "Cyprian")
+    ref, _ = _sent_there(asha, chat, group)
+    assert _trip_counts(_erased(db, cy)) == {}
+    assert _trip_refs(db) == {ref} and _loose(db) == []
+
+
+@pytest.mark.parametrize("how", ["left", "closed", "account"])
+def test_erase_of_a_group_takes_its_trips(anywhere, told, how):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    only_there, _ = _sent_there(asha, group)
+    both, _ = _sent_there(asha, chat, group)
+    theirs, _ = _sent_there(ben, group)
+    if how == "closed":
+        assert _close(asha, group).status_code == 200
+        _closed_for(db, group, days=31)
+        assert main.erase_closed_groups(db) == 1
+    else:
+        assert _leave(ben, group).status_code == 200
+        if how == "left":
+            assert _leave(asha, group).status_code == 200
+        else:
+            _erased(db, asha)
+    assert db.query(main.ConnectGroup).filter_by(id=group.id).count() == 0
+    assert _loose(db) == []
+    assert _trip_refs(db) == (set() if how == "account" else {both})
+    if how != "account":
+        assert _opened(ben, both)["shared"] is True
+
+
+def test_delete_and_restore_change_no_trip(anywhere, told):
+    """Nor does an erasure that is held for a person to look at."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, sent = _sent_there(asha, chat, group)
+    tables = [t.__table__ for t in (main.SharedTrip, main.SharedTripTarget,
+                                    main.ConnectMessage)]
+
+    def everything():
+        db.rollback()
+        return ([db.execute(t.select()).all() for t in tables],
+                _group_said(db, group))
+
+    before = everything()
+    _ask_deletion_of(db, asha)
+    main._TOKEN_VERSIONS.clear()
+    assert everything() == before
+    _not_found(ben, ref)
+
+    record = _record(db, asha)
+    record.restore_until = "2020-01-01T00:00:00+00:00"
+    record.held_reason = "somebody has to look at it"
+    db.commit()
+    assert main._erase_deleted_account(db, record, asha.id, via="test") is None
+    assert everything() == before
+
+    record = _record(db, asha)
+    record.restore_until, record.held_reason = "2999-01-01T00:00:00+00:00", None
+    db.commit()
+    user = db.query(main.User).filter_by(id=asha.id).one()
+    assert main._reactivate_on_signin(db, user) == "restored"
+    assert everything() == before
+    assert _opened(ben, ref)["shared"] is True
+
+
+def test_erase_writes_nothing_of_a_trip_into_the_five_year_record(db, told):
+    asha, ben, chat, group = _both(db)
+    ref, _ = _sent_there(asha, chat, group, title="Quite a title")
+    trip = db.query(main.SharedTrip).one()
+    client_id = trip.client_id
+    _erased(db, asha)
+    table = main.DeletedAccount.__table__
+    (row,) = db.execute(table.select().where(
+        table.c.user_id == asha.id)).mappings()
+    kept = " ".join(map(str, row.values()))
+    for words in (ref, client_id, "Quite a title", "Edinburgh", "Calton"):
+        assert words not in kept
+
+
+def test_erase_takes_its_rows_in_the_order_everything_else_does(anywhere, told):
+    """Likes, messages, targets, trips, chats: a request that takes two of these
+    the other way round could wait for the erasure while that waits for it."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    _sent_there(asha, chat, group)
+    written = []
+
+    def note(conn, cursor, statement, *rest):
+        words = statement.split()
+        if words[0] == "DELETE":
+            written.append(words[2])
+
+    event.listen(db.get_bind(), "before_cursor_execute", note)
+    try:
+        _erased(db, ben)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", note)
+    mine = [t for t in written if t in (
+        "connect_message_likes", "connect_messages", "shared_trip_targets",
+        "shared_trips", "connect_matches")]
+    assert list(dict.fromkeys(mine)) == [
+        "connect_message_likes", "connect_messages", "shared_trip_targets",
+        "shared_trips", "connect_matches"]
+
+
+# ── The daily sweep of trips that are shared nowhere ─────────────────────────
+
+def _ago(**time):
+    return (datetime.now() - timedelta(**time)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _stopped_ago(db, ref, kind=None, **time):
+    """Make it look as if sharing this trip was stopped then."""
+    target = main.SharedTripTarget
+    trip = db.query(main.SharedTrip.id).filter_by(ref=ref).scalar()
+    q = db.query(target).filter(target.shared_trip_id == trip)
+    if kind:
+        q = q.filter((target.match_id if kind == "chat"
+                      else target.group_id).isnot(None))
+    q.update({"revoked_at": _ago(**time)}, synchronize_session=False)
+    db.commit()
+
+
+def test_sweep_erases_what_is_shared_nowhere(anywhere, told, monkeypatch):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    names = ("shared", "half", "recent", "old", "older", "nowhere")
+    refs = {n: _sent_there(asha, chat, group, title=n)[0] for n in names}
+    _stopped_ago(db, refs["half"], "chat", days=90)
+    _stopped_ago(db, refs["recent"], days=90)
+    _stopped_ago(db, refs["recent"], "group", days=29, hours=23)
+    _stopped_ago(db, refs["old"], days=30, minutes=1)
+    _stopped_ago(db, refs["older"], days=400)
+    # As two erasures at once can leave it, neither seeing what the other did.
+    nowhere = db.query(main.SharedTrip.id).filter_by(ref=refs["nowhere"]).scalar()
+    db.query(main.SharedTripTarget).filter_by(shared_trip_id=nowhere).delete()
+    db.commit()
+    monkeypatch.setattr(main, "_TRIPS_AT_ONCE", 2)
+    with main.SessionLocal() as session:
+        result = main.run_deletion_maintenance(session)
+    assert result["shared_trips_erased"] == 3
+    assert _trip_refs(db) == {refs[n] for n in ("shared", "half", "recent")}
+    assert db.query(main.SharedTripTarget).count() == 6
+    with main.SessionLocal() as session:
+        assert main.erase_unshared_trips(session) == 0
+    # The messages are still there, and say what they said since the stop.
+    cards = {(m["trip"]["shared"], m["trip"]["title"]) for m in _chat(ben, group)
+             if "trip" in m}
+    assert cards == {(True, "shared"), (True, "half"), (False, None)}
+    assert _opened(ben, refs["half"])["shared"] is True
+
+
+def test_sweep_goes_on_after_one_that_fails(db, told, monkeypatch):
+    asha, ben, chat, _ = _both(db)
+    refs = [_sent_there(asha, chat)[0] for _ in range(3)]
+    for ref in refs:
+        _stopped_ago(db, ref, days=31)
+    ids = [db.query(main.SharedTrip.id).filter_by(ref=r).scalar() for r in refs]
+    erase = main._erase_unshared_trip
+
+    def fails_for_one(session, trip_id):
+        if trip_id == ids[1]:
+            raise RuntimeError("no connection")
+        return erase(session, trip_id)
+
+    monkeypatch.setattr(main, "_erase_unshared_trip", fails_for_one)
+    with main.SessionLocal() as session:
+        assert main.erase_unshared_trips(session) == 2
+    assert _trip_refs(db) == {refs[1]}
+    monkeypatch.setattr(main, "_erase_unshared_trip", erase)
+    with main.SessionLocal() as session:
+        assert main.erase_unshared_trips(session) == 1
+    assert _loose(db) == [] and _trip_refs(db) == set()
+
+
+@pg_only
+def test_sweep_waits_for_nobody(PG, told, monkeypatch):
+    """An erasure takes the targets of a trip one chat after the other. Were the
+    sweep to wait for one while it holds another, neither could go on."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha, ben, chat, group = _both(db)
+        ref, _ = _sent_there(asha, chat, group)
+        _stopped_ago(db, ref, days=31)
+        target = main.SharedTripTarget
+
+        def sweep():
+            with PG() as mine:
+                return main.erase_unshared_trips(mine)
+
+        with ThreadPoolExecutor(1) as pool, PG() as erasing:
+            erasing.query(target).filter(target.match_id == chat).delete()
+            assert pool.submit(sweep).result(20) == 0
+            # Nor is anything of it held for the erasure to wait for.
+            erasing.execute(main.text("SET LOCAL lock_timeout = '3s'"))
+            erasing.query(target).filter(target.group_id == group.id).delete()
+            erasing.commit()
+        assert sweep() == 1
+        assert _trip_refs(db) == set() and _loose(db) == []
+        _clean(db)
+
+
+@pg_only
+def test_sweep_of_trips_reads_no_table_from_end_to_end(PG):
+    with PG() as session:
+        run = lambda sql: session.execute(main.text(sql))  # noqa: E731
+        run("INSERT INTO users (user_name, email, status) VALUES"
+            " ('many', 'many@trips.test', 'Active')")
+        run("INSERT INTO connect_groups (ref, key_version) VALUES ('many', 1)")
+        run("INSERT INTO shared_trips (ref, client_id, owner_id, title, days,"
+            " copy_json) SELECT 'many' || n, n, u.id, 'A trip', 1,"
+            " repeat('copy ', 100) FROM generate_series(1, 20000) n, users u"
+            " WHERE u.email = 'many@trips.test'")
+        run("INSERT INTO shared_trip_targets (shared_trip_id, group_id,"
+            " message_id) SELECT t.id, g.id, t.id FROM shared_trips t,"
+            " connect_groups g WHERE g.ref = 'many'")
+        for table in ("shared_trips", "shared_trip_targets"):
+            run(f"ANALYZE {table}")
+        first = run("SELECT min(id) FROM shared_trips").scalar()
+        asked = main._unshared_trips(session, first, _ago(days=30)).statement
+        plan = "\n".join(run("EXPLAIN " + str(asked.compile(
+            session.get_bind(), compile_kwargs={"literal_binds": True})))
+            .scalars())
+        session.rollback()
+    assert "Seq Scan" not in plan, plan
+
+
+# ── Sharing while something is erased ────────────────────────────────────────
+
+@pg_only
+@pytest.mark.parametrize("what, first", [
+    ("recipient", "share"), ("recipient", "erase"),
+    # Once the account is deleted a share of its own is refused unasked, so
+    # there is nothing for it to wait for.
+    ("sender", "share"),
+    ("last to leave", "share"), ("last to leave", "erase"),
+    # Nor is anything sent to a group that is closed.
+    ("closed group", "share")])
+def test_share_racing_each_kind_of_erasure_leaves_nothing_over(
+        PG, told, monkeypatch, what, first):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha, ben, chat, group = _both(db)
+        _, cys = _pair(db, asha, "Cyprian")
+        if what == "last to leave":
+            assert _leave(ben, group).status_code == 200
+        targets = [_target_in(asha, c) for c in (group, cys, chat)]
+
+        def share():
+            return _share(asha, *targets).status_code
+
+        def erase():
+            with PG() as mine:
+                if what == "last to leave":
+                    return _leave(asha, group).status_code
+                if what == "closed group":
+                    assert _close(asha, group).status_code == 200
+                    _closed_for(mine, group, days=31)
+                    return main.erase_closed_groups(mine)
+                who = asha if what == "sender" else ben
+                main._soft_delete_account(mine, mine.query(main.User).filter_by(
+                    id=who.id).one())
+                return main.purge_personal_data(mine, who.email, who.id)["users"]
+
+        if first == "share":
+            shared, erased = _one_after_the_other(PG, monkeypatch, share, erase)
+        else:
+            erased, shared = _one_after_the_other(PG, monkeypatch, erase, share)
+        assert erased in (1, 200)
+        # Refused for the group: it is gone, or its key is no longer that one.
+        assert shared in ((200,) if first == "share" else (404, 409))
+        assert _loose(db) == []
+        db.rollback()
+        # What went to the chat that is still there, if anything did.
+        assert db.query(main.SharedTripTarget).count() == {
+            ("recipient", "share"): 2, ("last to leave", "share"): 2,
+            ("closed group", "share"): 2}.get((what, first), 0)
+        _clean(db)
+
+
+@pg_only
+def test_share_stop_sweep_and_erase_all_at_once(PG, told, monkeypatch):
+    """Nobody ends up waiting for each other, and nothing is left over but what
+    two erasures did not see of each other, which the next sweep takes."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    monkeypatch.setattr(main, "_TRIP_SHARES_PER_HOUR", 10_000)
+    with PG() as db:
+        for _ in range(3):
+            asha, ben, chat, group = _both(db)
+            cy, cys = _pair(db, asha, "Cyprian")
+            theirs = _match(db, ben, cy)
+            assert _send_invites(asha, group, [cy]).status_code == 200
+            assert _answer(cy, group, "accept").status_code == 200
+            old = [_sent_there(who, *chats) for who, chats in (
+                (asha, (chat, cys, group)), (ben, (chat, theirs, group)),
+                (cy, (cys, theirs, group))) for _ in range(2)]
+            for ref, _ in old[::2]:
+                _stopped_ago(db, ref, days=31)
+            targets = [_target_in(asha, c) for c in (cys, group)]
+            meet = threading.Barrier(6)
+
+            def at_once(call, *args):
+                meet.wait(20)
+                return call(*args)
+
+            def purge(who):
+                with PG() as mine:
+                    main.purge_personal_data(mine, who.email, who.id)
+
+            def sweep():
+                with PG() as mine:
+                    for _ in range(5):
+                        main.erase_unshared_trips(mine)
+
+            def share():
+                return [_share(asha, *targets).status_code for _ in range(3)]
+
+            def take_back():
+                answers = [_stop(asha, old[1][0], "group", old[1][1]["group"])]
+                try:
+                    answers.append(_delete(asha, cys, old[1][1]["chat"]))
+                except StaleDataError:
+                    pass        # it was erased while it was being deleted
+                return answers
+
+            for who in (ben, cy):
+                main._soft_delete_account(db, db.query(main.User).filter_by(
+                    id=who.id).one())
+            with ThreadPoolExecutor(6) as pool:
+                done = [pool.submit(at_once, *call) for call in (
+                    (purge, ben), (purge, cy), (sweep,), (sweep,), (share,),
+                    (take_back,))]
+                results = [f.result(90) for f in done]
+            assert set(results[4]) <= {200, 404, 409}
+            assert {a.status_code for a in results[5]} <= {200, 403, 404}
+            assert {why for why, _ in _loose(db)} <= {"sent nowhere"}
+            main.erase_unshared_trips(db)
+            assert _loose(db) == []
+        _clean(db)
+
+
+@pg_only
+@pytest.mark.parametrize("first", ["report", "erase"])
+def test_report_of_a_trip_racing_the_erasure_of_its_sender(PG, told, monkeypatch,
+                                                           first):
+    """One to one. In a group the group's own lock does this."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha, ben, chat, _ = _both(db)
+        _, sent = _sent_there(asha, chat)
+        _ask_deletion_of(db, asha)
+        held, once = threading.Event(), threading.Lock()
+        name = "_trip_evidence" if first == "report" else "_erase_from_groups"
+        go_on = getattr(main, name)
+
+        def wait_for_the_other(session, *args):
+            if once.acquire(blocking=False):
+                pid = session.connection().exec_driver_sql(
+                    "SELECT pg_backend_pid()").scalar()
+                held.set()
+                _until_blocking(PG, pid)
+            return go_on(session, *args)
+
+        def erase():
+            with PG() as mine:
+                main.purge_personal_data(mine, asha.email, asha.id)
+
+        monkeypatch.setattr(main, name, wait_for_the_other)
+        calls = {"report": lambda: _complain(ben, chat, sent["chat"]),
+                 "erase": erase}
+        with ThreadPoolExecutor(2) as pool:
+            one = pool.submit(calls.pop(first))
+            assert held.wait(30), one
+            (other,) = calls.values()
+            results = one.result, pool.submit(other).result
+            _received(results[0 if first == "report" else 1](60))
+            results[1 if first == "report" else 0](60)
+        assert _trip_held(db, ben) == []
+        _clean(db)

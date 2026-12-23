@@ -12175,6 +12175,9 @@ def purge_personal_data(db: Session, email: str,
     _n("connect_messages_orphaned", db.query(ConnectMessage)
        .filter(ConnectMessage.sender_email == email)
        .delete(synchronize_session=False))
+    # Whoever shared the trips: the other person's, too, are shared here no more.
+    targets_gone, trips_gone = _erase_trip_targets(
+        db, SharedTripTarget.match_id.in_(match_ids or [-1]))
     _n("connect_chat_keys_owned", db.query(ChatKey)
        .filter(ChatKey.user_email == email)
        .delete(synchronize_session=False))
@@ -12412,6 +12415,12 @@ def purge_personal_data(db: Session, email: str,
         for table, rows in in_groups.items():
             _n(table, rows)
         doomed_media += photos_set
+        # Their own trips, wherever else they went. After the groups, because
+        # those are locked by now: nobody can be erasing one of them as well.
+        targets, trips = _erase_trips_of(db, owner)
+        targets_gone, trips_gone = targets_gone + targets, trips_gone + trips
+    _n("shared_trip_targets", targets_gone)
+    _n("shared_trips", trips_gone)
 
     # After the groups, because a report about somebody in one is filed under
     # its lock (_file_group_report): any that got in first is there to be
@@ -12575,6 +12584,7 @@ def run_deletion_maintenance(db: Session) -> dict:
             "suspensions_lifted": lift_ended_suspensions(db),
             "groups_given_admin": give_groups_an_admin(db),
             "closed_groups_erased": erase_closed_groups(db),
+            "shared_trips_erased": erase_unshared_trips(db),
             "voice_notes_expired": expire_voice_notes(db),
             "voice_orphans_swept": sweep_orphaned_voice_objects(db),
             "notifications_expired": expire_notifications(db),
@@ -17496,7 +17506,8 @@ class SafetyEvidence(Base):
     id = Column(Integer, primary_key=True, index=True)
     report_id = Column(Integer, index=True)
     # message | request | accept | legacy_text | quote | group_message |
-    # group_message_unopened | group_name | group_photo
+    # group_message_edited | group_message_unopened | group_name | group_photo |
+    # shared_trip (what the message above it carried: _trip_evidence)
     kind = Column(String)
     wrapped = Column(Text)
     sig_valid = Column(Boolean, default=False)
@@ -19269,6 +19280,9 @@ class MessageReportSchema(BaseModel):
     # server never saw the plaintext, so without this a report says only that
     # somebody was upset, with nothing to act on.
     message_text: str = ""
+    # Which message it was. Apps from before shared trips do not say, and then
+    # the report holds the words alone.
+    message_id: Optional[int] = None
 
 @app.post("/api/connect/report-message")
 def connect_report_message(data: MessageReportSchema, request: Request,
@@ -19290,12 +19304,26 @@ def connect_report_message(data: MessageReportSchema, request: Request,
     reason = sanitize_text(data.reason).strip()[:200]
     quoted = sanitize_text(data.message_text).strip()[:500]
     detail = f'{reason} — "{quoted}"' if quoted else reason
+    trip = None
+    # Past what the column holds, SQLite fails instead of finding nothing.
+    if data.message_id is not None and 0 < data.message_id < 2 ** 31:
+        # Until the report is saved, for the reason connect_group_message_report
+        # gives: an erasure takes the chat first and the reports last.
+        _lock_matches(db, [match.id])
+        said = db.query(ConnectMessage).filter(
+            ConnectMessage.id == data.message_id,
+            ConnectMessage.match_id == match.id,
+            ConnectMessage.sender_email == other).first()
+        # One that was deleted counts, as the reporter's own copy of its words
+        # does. One that is not theirs to report changes nothing, and the
+        # answer does not say so.
+        trip = said and _trip_evidence(db, said)
     # The reporter's copy of the message: unverifiable (Connect messages are
     # not signed), so it joins the queue as a quote, never as verified.
     _feed_safety_queue_quietly(
         db, source="connect", reporter=data.reporter_email.strip().lower(),
         reason=reason, reported_email=other, note=reason,
-        quote=quoted or None)
+        quote=quoted or None, trip=trip)
     if existing:
         # Keep the newest evidence rather than silently dropping it.
         existing.reason = detail[:500]
@@ -21564,6 +21592,7 @@ def _erase_group(db: Session, group: "ConnectGroup") -> Optional[int]:
     for table in (ConnectGroupMessage, ConnectGroupKey, ConnectGroupMember):
         db.query(table).filter(table.group_id == group_id).delete(
             synchronize_session=False)
+    _erase_trip_targets(db, SharedTripTarget.group_id == group_id)
     db.query(ConnectGroup).filter(ConnectGroup.id == group_id).delete(
         synchronize_session=False)
     # After the group, which would otherwise still be using its photo.
@@ -21865,11 +21894,11 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
         erase(like, like.user_id == uid)
         + erase(like, like.message_id.in_(
             select(msg.id).where(msg.sender_id == uid))))
-    # What deleting a message clears, and the two things that would still say
-    # whose it was.
+    # What deleting a message clears, the two things that would still say whose
+    # it was, and the trip, which the caller erases.
     counts["connect_group_messages_blanked"] = empty(
         msg.sender_id, text=None, encrypted=False, key_version=None,
-        edited_at=None, client_id=None,
+        edited_at=None, client_id=None, shared_trip_id=None,
         deleted_at=func.coalesce(msg.deleted_at, _now_str()))
     counts["connect_group_lines_unnamed"] = empty(msg.subject_id)
     counts["connect_group_members"] = erase(member, member.user_id == uid)
@@ -22733,11 +22762,13 @@ class GroupReportSchema(GroupMessageReportSchema):
 def _file_group_report(db: Session, caller: str, uid: int, group_id: int,
                        about_id: Optional[int], data: GroupMessageReportSchema,
                        *, what: str, action: str, quote: str, quote_kind: str,
-                       sent_at: Optional[str] = None) -> None:
+                       sent_at: Optional[str] = None,
+                       said: Optional["ConnectGroupMessage"] = None) -> None:
     """Put a report into the Safety queue and COMMIT; raises when it could not
     be saved. It is about the account `about_id`, or about nobody by name when
     that was erased. `what` is a key of GROUP_REPORT_CONTEXTS. `quote` is what
-    the server itself has stored, never anything the reporter sent."""
+    the server itself has stored, never anything the reporter sent. `said` is
+    the message reported, for the trip it may carry."""
     if about_id == uid:
         raise HTTPException(status_code=400, detail="Cannot report yourself")
     if not _report_rate_ok(caller):
@@ -22755,7 +22786,8 @@ def _file_group_report(db: Session, caller: str, uid: int, group_id: int,
             # The queue has a few words for reasons, and calls the rest
             # "other". With no note, what the app called it says more.
             note=note or reason, context=GROUP_REPORT_CONTEXTS[what],
-            quote=quote, quote_kind=quote_kind, sent_at=sent_at)
+            quote=quote, quote_kind=quote_kind, sent_at=sent_at,
+            trip=said and _trip_evidence(db, said))
     except Exception as exc:  # noqa: BLE001 -- answered below
         # Not counted, or a phone that tries again and again would in the end
         # be told "received" for a report that was never saved.
@@ -22805,7 +22837,7 @@ def connect_group_message_report(ref: str, message_id: int,
         quote_kind=("group_message_unopened" if not opened
                     else "group_message_edited" if msg.edited_at
                     else "group_message"),
-        sent_at=msg.edited_at or msg.created_at)
+        sent_at=msg.edited_at or msg.created_at, said=msg)
     if key_at_fault:
         _report_group_key(db, group_id, [version])
     return {"status": "received"}
@@ -23364,6 +23396,143 @@ def connect_trip_stop(ref: str, kind: str, message_id: int, request: Request,
                 match.user_b if match.user_a == email else match.user_a,
                 chat_id, message_id)
     return {"ok": True}
+
+# ── Shared trips: what a report holds ────────────────────────────────────────
+
+# In characters. The names of a long trip, but not of the longest: that has
+# 1,800, and a name can be 200.
+_TRIP_EVIDENCE_MAX = 8000
+
+def _trip_evidence(db: Session, msg) -> Optional[Tuple[str, str]]:
+    """(what the trip this message carries says, when it was sent), for a report
+    about the message, or None when it carries none. `msg` is of either kind of
+    chat, and the reporter must be somebody who could see it.
+
+    Read from the trip itself and not from its card, which says nothing once
+    sharing was stopped: that would be the way out for whoever is about to be
+    reported. Only what somebody could have typed: the title, where it goes and
+    the names of its spots. Never the stay, a position, a date or the request.
+
+    One thing to a line, each with a word for what it is. No name can hold a
+    line break, so nobody can write a line of their own."""
+    if msg.shared_trip_id is None:
+        return None
+    trip = (db.query(SharedTrip.title, SharedTrip.destination,
+                     SharedTrip.copy_json)
+              .filter(SharedTrip.id == msg.shared_trip_id).first())
+    if trip is None:
+        return None
+    lines = [f"Title: {trip.title}"]
+    if trip.destination:
+        lines.append(f"Destination: {trip.destination}")
+    names = dict.fromkeys(
+        leg["name"] for day in pyjson.loads(trip.copy_json)["plan"]["days"]
+        for leg in day["legs"] if leg["kind"] == "spot" and "name" in leg)
+    # With room for the line that says how many there are besides.
+    room = _TRIP_EVIDENCE_MAX - sum(len(line) + 1 for line in lines) - 30
+    for shown, name in enumerate(names):
+        room -= len(f"Spot: {name}") + 1
+        if room < 0:
+            lines.append(f"and {len(names) - shown} more spots")
+            break
+        lines.append(f"Spot: {name}")
+    return "\n".join(lines), msg.created_at
+
+# ── Shared trips: erasing ────────────────────────────────────────────────────
+# A trip goes with the account that shared it, and with the last chat it was
+# sent to. Every delete is spelled out, targets before trips, because SQLite
+# follows no foreign key.
+#
+# Nobody waits in a circle for these rows: whoever erases a chat has locked it
+# (_erase_group, purge_personal_data) before touching its targets, and whoever
+# shared a trip is erased under the locks of all their chats. The sweep holds no
+# such lock, and so waits for nobody.
+
+# How many trip ids the daily sweep looks at in one question.
+_TRIPS_AT_ONCE = 1000
+
+def _sent_nowhere():
+    """Whether a SharedTrip has no target. It gets all of them in the commit
+    that makes it, so one that has none now never will have."""
+    return ~exists().where(SharedTripTarget.shared_trip_id == SharedTrip.id)
+
+def _erase_trip_targets(db: Session, chats) -> Tuple[int, int]:
+    """Erase the targets in these chats, which are being erased, and every trip
+    that was sent nowhere else. `chats` is a condition on SharedTripTarget.
+    Returns (targets, trips). Does not commit.
+
+    A trip whose last two chats are erased at the same moment stays, because
+    neither sees that the other's is gone. erase_unshared_trips finds it."""
+    here = db.query(SharedTripTarget).filter(chats)
+    ids = {i for (i,) in here.with_entities(SharedTripTarget.shared_trip_id)}
+    if not ids:
+        return 0, 0
+    targets = here.delete(synchronize_session=False)
+    return targets, db.query(SharedTrip).filter(
+        SharedTrip.id.in_(ids), _sent_nowhere()).delete(
+            synchronize_session=False)
+
+def _erase_trips_of(db: Session, uid: int) -> Tuple[int, int]:
+    """Erase the trips this account shared, from every chat they are in. The
+    messages that carried them are the caller's. Returns (targets, trips). Does
+    not commit."""
+    mine = SharedTrip.owner_id == uid
+    targets = db.query(SharedTripTarget).filter(
+        SharedTripTarget.shared_trip_id.in_(select(SharedTrip.id).where(mine))
+        ).delete(synchronize_session=False)
+    return targets, db.query(SharedTrip).filter(mine).delete(
+        synchronize_session=False)
+
+def _unshared_trips(db: Session, after: int, until: str):
+    """Of the next _TRIPS_AT_ONCE trip ids above `after`: those sent nowhere, or
+    stopped by `until` everywhere they were sent."""
+    trip, target = SharedTrip, SharedTripTarget
+    # A range of ids, said of both columns, for the reasons
+    # _groups_without_admin gives.
+    return db.query(trip.id).filter(
+        trip.id > after, trip.id <= after + _TRIPS_AT_ONCE,
+        ~exists().where(target.shared_trip_id == trip.id,
+                        target.shared_trip_id > after,
+                        target.shared_trip_id <= after + _TRIPS_AT_ONCE,
+                        or_(target.revoked_at.is_(None),
+                            target.revoked_at > until))).order_by(trip.id)
+
+def _erase_unshared_trip(db: Session, trip_id: int) -> int:
+    """Erase one that _unshared_trips found, and COMMIT. Returns 1, or 0 when it
+    has to wait for the next sweep: a target that somebody is erasing is passed
+    over and not waited for, because they may want one that is held here."""
+    target = SharedTripTarget
+    free = [i for (i,) in db.query(target.id).filter(
+        target.shared_trip_id == trip_id).with_for_update(skip_locked=True)]
+    db.query(target).filter(target.id.in_(free)).delete(
+        synchronize_session=False)
+    erased = db.query(SharedTrip).filter(
+        SharedTrip.id == trip_id, _sent_nowhere()).delete(
+            synchronize_session=False)
+    db.commit()
+    return erased
+
+def erase_unshared_trips(db: Session) -> int:
+    """The daily sweep: erase every trip that no chat is left of, and every one
+    that was stopped everywhere shared_trip.STOPPED_KEPT_DAYS ago or more. Until
+    then it is kept for a report about it. The messages stay, and their cards go
+    on saying that it is no longer shared (_trip_card). Each is committed by
+    itself. Returns how many."""
+    # Written as _now_str writes, since the column is compared as text.
+    until = (datetime.now() - timedelta(days=shared_trip.STOPPED_KEPT_DAYS)
+             ).strftime("%Y-%m-%d %H:%M:%S")
+    erased, last = 0, db.query(func.max(SharedTrip.id)).scalar() or 0
+    for after in range(0, last, _TRIPS_AT_ONCE):
+        ids = [i for (i,) in _unshared_trips(db, after, until)]
+        db.rollback()                    # so that nothing is held meanwhile
+        for trip_id in ids:
+            try:
+                erased += _erase_unshared_trip(db, trip_id)
+            except Exception as exc:  # noqa: BLE001 -- tried again tomorrow
+                db.rollback()
+                log.error("[trips] unshared one not erased: %s",
+                          type(exc).__name__)
+    return erased
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
@@ -24469,7 +24638,8 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
                        quote: Optional[str] = None,
                        quote_kind: str = "quote",
                        sent_at: Optional[str] = None,
-                       group_id: Optional[int] = None) -> None:
+                       group_id: Optional[int] = None,
+                       trip: Optional[Tuple[str, str]] = None) -> None:
     """Put a report from one of the older routes, or about a group, into the
     review queue.
 
@@ -24481,6 +24651,10 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
     One about a group (`group_id`) only ever joins another about that group.
     Its quote is what the server has stored, so the same one again is a retry
     and is not added twice.
+
+    `trip` is _trip_evidence's answer for the message, kept beside the quote as
+    evidence of its own. The server has that stored too, in either kind of chat,
+    so a report holds it once.
     """
     # Lower-case like every other Nearby/safety row: the Connect routes pass
     # addresses as the match or profile row spells them.
@@ -24513,7 +24687,8 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
                      func.length(func.coalesce(SafetyReport.note, ""))
                      < _GROUP_NOTES_MAX,
                      or_(SafetyReport.id.in_(holding),
-                         SafetyReport.evidence_count < EVIDENCE_PER_REPORT_CAP)
+                         SafetyReport.evidence_count + (1 if trip else 0)
+                         < EVIDENCE_PER_REPORT_CAP)
                      ).order_by(SafetyReport.id.in_(holding).desc(),
                                 SafetyReport.id)
     report = q.first()
@@ -24539,6 +24714,14 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
             and (report.evidence_count or 0) < EVIDENCE_PER_REPORT_CAP):
         _add_evidence(db, report, quote.encode("utf-8"), quote_kind,
                       sent_at=sent_at)
+    if trip and (report.evidence_count or 0) < EVIDENCE_PER_REPORT_CAP:
+        raw, sent = trip[0].encode("utf-8"), trip[1]
+        if db.query(SafetyEvidence.id).filter(
+                SafetyEvidence.report_id == report.id,
+                SafetyEvidence.kind == "shared_trip",
+                SafetyEvidence.sha256 == hashlib.sha256(raw).hexdigest(),
+                SafetyEvidence.sent_at == sent).first() is None:
+            _add_evidence(db, report, raw, "shared_trip", sent_at=sent)
     db.commit()
 
 

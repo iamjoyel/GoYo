@@ -31,6 +31,7 @@ from .groups import as_read
 MAX_DAYS = 30
 MAX_LEGS = 60
 MAX_BYTES = 512 * 1024      # the finished copy, as it is stored
+STOPPED_KEPT_DAYS = 30      # after sharing stopped everywhere, for a report
 TEXT_MAX = 200
 _READ_MAX = TEXT_MAX * 2     # how much of a text is looked at before it is cut
 
