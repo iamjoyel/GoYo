@@ -44,6 +44,11 @@ void main() {
             );
           }
         }
+        // From the reveal in, nothing is gathered.
+        for (var level = kClusterReveal; level <= kClusterTop; level++) {
+          expect(index.nodesAt(level), hasLength(n), reason: 'level $level');
+          expect(index.nodesAt(level).every((node) => node.isSingle), isTrue);
+        }
         // At the floor a whole country of places has gathered into bubbles.
         expect(
           index.nodesAt(kClusterFloor).length,
@@ -121,17 +126,35 @@ void main() {
         (3.2, 4),
         (4.0, 4),
         (6.99, 6),
-        (17.5, 17),
-        (18.0, 18),
-        (25.0, 18),
+        (10.0, 10),
+        (10.99, 10),
+        // From here in the places all stand alone, so it is one level.
+        (11.0, 11),
+        (17.5, 11),
+        (18.0, 11),
+        (25.0, 11),
+        // A flight to a whole zoom can land a hair short of it.
+        (10.9999999, 11),
+        (8.9999999, 9),
       ];
       for (final (zoom, level) in cases) {
         expect(PlaceClusterIndex.levelFor(zoom), level, reason: '$zoom');
       }
       expect(PlaceClusterIndex.levelFor(double.nan), 4);
       // floor() throws on an infinity, and a camera can report one.
-      expect(PlaceClusterIndex.levelFor(double.infinity), 18);
+      expect(PlaceClusterIndex.levelFor(double.infinity), 11);
       expect(PlaceClusterIndex.levelFor(double.negativeInfinity), 4);
+    });
+
+    test('once revealed, places gather again only below 10.8', () {
+      int level(double zoom) =>
+          PlaceClusterIndex.levelFor(zoom, revealed: true);
+      expect(level(11.4), 11);
+      expect(level(10.9), 11);
+      expect(level(10.8), 11);
+      expect(level(10.79), 10);
+      expect(level(9.5), 9);
+      expect(level(double.nan), 4);
     });
 
     test('nodesAt clamps a level outside the index to its nearest end', () {
@@ -293,14 +316,12 @@ void main() {
 
   group('guarantees', () {
     // The radius level z was built with, in unit coordinates.
-    double rAt(int z) =>
-        (z == kClusterTop ? kClusterStackRadius : kClusterRadius) /
-        (256 * math.pow(2, z));
+    double rAt(int z) => kClusterRadius / (256 * math.pow(2, z));
 
     for (final n in [1000, 5000, 10000]) {
-      test('$n places: no two markers at a level overlap', () {
+      test('$n places: no two markers overlap at a level that gathers', () {
         final index = PlaceClusterIndex.build(ukPoints(n));
-        for (var z = kClusterFloor; z <= kClusterTop; z++) {
+        for (var z = kClusterFloor; z < kClusterReveal; z++) {
           final nodes = index.nodesAt(z);
           final r = rAt(z);
           // In cells r wide, any two nodes within r of each other sit in
@@ -334,17 +355,19 @@ void main() {
         final index = PlaceClusterIndex.build(ukPoints(n));
         // Which node holds each place, level by level.
         final holder = [
-          for (var z = kClusterFloor; z <= kClusterTop; z++)
+          for (var z = kClusterFloor; z <= kClusterReveal; z++)
             {
               for (final node in index.nodesAt(z))
                 for (final id in node.ids) id: node,
             },
         ];
         final bad = <String>[];
-        for (var z = kClusterFloor; z <= kClusterTop; z++) {
+        for (var z = kClusterFloor; z < kClusterReveal; z++) {
           for (final node in index.nodesAt(z)) {
-            if (node.isSingle || node.isStack) continue;
+            if (node.isSingle) continue;
             final split = node.splitZoom;
+            // So a tap on any bubble can always reach its pins.
+            if (split > kClusterReveal) bad.add('${node.key} never splits');
             if (split <= z) {
               bad.add('${node.key} at $z splits at $split');
               continue;
@@ -369,57 +392,52 @@ void main() {
       });
     }
 
-    test('places at one spot are one stack at every level', () {
+    test('places at one spot, or a metre apart, are one bubble until the '
+        'reveal, then each a marker of its own', () {
       final index = PlaceClusterIndex.build([
         for (var id = 1; id <= 100; id++) ClusterPoint(id, 52.0, -1.0),
+        // 0.000009° of latitude is 1 m.
+        const ClusterPoint(101, 52.000009, -1.0),
       ]);
-      final top = index.nodesAt(kClusterTop).single;
-      expect(top.isStack, isTrue);
-      expect([...top.ids]..sort(), [for (var id = 1; id <= 100; id++) id]);
-      expect(top.splitZoom, kClusterTop + 1);
-      for (var z = kClusterFloor; z <= kClusterTop; z++) {
-        // The same marker all the way out, and a tap on it opens the list.
-        expect(index.nodesAt(z).single, same(top), reason: 'level $z');
+      final ids = [for (var id = 1; id <= 101; id++) id];
+      for (var z = kClusterFloor; z < kClusterReveal; z++) {
+        final bubble = index.nodesAt(z).single;
+        expect([...bubble.ids]..sort(), ids, reason: 'level $z');
+        expect(bubble.splitZoom, kClusterReveal);
+      }
+      for (var z = kClusterReveal; z <= kClusterTop; z++) {
+        final nodes = index.nodesAt(z);
+        expect(nodes.every((n) => n.isSingle), isTrue, reason: 'level $z');
+        expect([for (final n in nodes) n.key]..sort(), ids);
       }
     });
 
-    test('1 m apart two places stack; 30 m apart they are two pins', () {
-      // 0.000009° of latitude is 1 m, and 0.00027° is 30 m. At 52° and
-      // zoom 18 that is about 3 px and 82 px against the 54 px stack radius.
-      final near = PlaceClusterIndex.build(const [
-        ClusterPoint(1, 52.0, -1.0),
-        ClusterPoint(2, 52.000009, -1.0),
-      ]);
-      final stack = near.nodesAt(kClusterTop).single;
-      expect(stack.isStack, isTrue);
-      expect([...stack.ids]..sort(), [1, 2]);
-
-      final apart = PlaceClusterIndex.build(const [
-        ClusterPoint(1, 52.0, -1.0),
-        ClusterPoint(2, 52.00027, -1.0),
-      ]);
-      final top = apart.nodesAt(kClusterTop);
-      expect(top, hasLength(2));
-      expect(top.every((n) => n.isSingle), isTrue);
+    test('places standing alone come north to south, so the nearer pin is '
+        'drawn over the further one', () {
+      final nodes = PlaceClusterIndex.build(
+        ukPoints(1000),
+      ).nodesAt(kClusterReveal);
+      for (var i = 1; i < nodes.length; i++) {
+        expect(nodes[i].lat, lessThanOrEqualTo(nodes[i - 1].lat));
+      }
     });
 
-    test('a pin just south of another stacks with it, since a pin is taller '
-        'than it is wide', () {
-      // At 52° and zoom 18 a pixel is about 0.37 m, so 0.000165° of
-      // latitude is about 50 px: the southern pin's head, 54 px above its
-      // point, would cover the northern pin's tail. 0.000185° is about
-      // 56 px, and the two stand clear.
-      final close = PlaceClusterIndex.build(const [
-        ClusterPoint(1, 52.0, -1.0),
-        ClusterPoint(2, 52.000165, -1.0),
-      ]);
-      expect(close.nodesAt(kClusterTop).single.isStack, isTrue);
+    test('groupOf is the bubble a place came out of', () {
+      final index = PlaceClusterIndex.build(ukPoints(1000));
+      for (final node in index.nodesAt(kClusterReveal - 1)) {
+        for (final id in node.ids) {
+          expect(index.groupOf(id), same(node));
+        }
+      }
+      expect(index.groupOf(5000), isNull);
+    });
 
-      final clear = PlaceClusterIndex.build(const [
-        ClusterPoint(1, 52.0, -1.0),
-        ClusterPoint(2, 52.000185, -1.0),
-      ]);
-      expect(clear.nodesAt(kClusterTop), hasLength(2));
+    test('latOf undoes the projection', () {
+      for (final node in PlaceClusterIndex.build(
+        ukPoints(200),
+      ).nodesAt(kClusterReveal)) {
+        expect(PlaceClusterIndex.latOf(node.y), closeTo(node.lat, 1e-9));
+      }
     });
 
     test('the same places in any order give the same nodes', () {
