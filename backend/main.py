@@ -36,7 +36,7 @@ from trails.osm_path import osm_route as trails_osm_route
 from trails.summary import summarise as trails_summarise
 from trails.timing import hike_minutes as trails_hike_minutes
 from trails.timing import normalise_terrain as trails_normalise_terrain
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, Index, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload, aliased
@@ -2738,6 +2738,7 @@ _ADDITIVE_COLUMNS = [
 # no ALTER ever meets a table that does not exist yet.
 _LATE_ADDITIVE_COLUMNS = [
     ("moderation_actions", "case_id", "INTEGER", "INTEGER"),
+    ("safety_reports", "group_id", "INTEGER", "INTEGER"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -16845,6 +16846,134 @@ class PushDevice(Base):
     # tells a dead install from a phone that is simply not used every day.
     last_seen_at = Column(String)
 
+# ── Groups: tables ───────────────────────────────────────────────────────────
+# People are named by users.id and never by address, so a changed login email
+# moves nothing here. When an account is erased its memberships and likes go
+# with it; what it wrote or set stays for the others, with nobody named.
+# The rules (who may do what, how a status moves) are social/groups.py.
+
+class ConnectGroup(Base):
+    """One group chat."""
+    __tablename__ = "connect_groups"
+    id = Column(Integer, primary_key=True, index=True)
+    # What the app calls the group: secrets.token_urlsafe(16), made by the
+    # caller. The number above never leaves the server, because counting
+    # numbers up would show how many groups there are.
+    ref = Column(String, unique=True, index=True, nullable=False)
+    # The creator's own id for this attempt, so a retry after a lost answer
+    # finds the group it already made instead of making a second one.
+    client_id = Column(String)
+    name = Column(String)
+    photo_url = Column(String, nullable=True)
+    created_by_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"),
+                           index=True, nullable=True)
+    # Who chose the name and the photo now showing: a report about either is
+    # about that person, and an erased account's photo goes with it.
+    name_set_by_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"),
+                            index=True, nullable=True)
+    photo_set_by_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"),
+                             index=True, nullable=True)
+    # The version new messages are sealed with (ConnectGroupKey). It goes up
+    # when somebody leaves, so what is said next is closed to them.
+    key_version = Column(Integer, default=1, nullable=False)
+    created_at = Column(String)
+    closed_at = Column(String, nullable=True)
+    __table_args__ = (UniqueConstraint("created_by_id", "client_id",
+                                       name="_group_client_uc"),)
+
+class ConnectGroupMember(Base):
+    """Where one person stands with one group.
+
+    One row per person per group for good: an invitation, a decline and a
+    return all change this row, so the count of declines survives them.
+    """
+    __tablename__ = "connect_group_members"
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("connect_groups.id", ondelete="CASCADE"),
+                      index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                     index=True, nullable=False)
+    role = Column(String, nullable=False)        # member | admin
+    # invited | active | declined | cancelled | left | removed
+    status = Column(String, index=True, nullable=False)
+    invited_by_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"),
+                           index=True, nullable=True)
+    invited_at = Column(String, nullable=True)
+    # The last time an invitation notice went out. Kept apart from invited_at
+    # so that cancelling and inviting again sends one notice a day, not many.
+    notified_at = Column(String, nullable=True)
+    responded_at = Column(String, nullable=True)
+    declines = Column(Integer, default=0)
+    joined_at = Column(String, nullable=True)
+    # The first message this person may read. Not a foreign key: it is the
+    # newest message's id plus one when they join, which may not exist yet.
+    first_message_id = Column(Integer, nullable=True)
+    # ...and the first key version they may be given.
+    first_key_version = Column(Integer, nullable=True)
+    last_read_id = Column(Integer, nullable=True)
+    left_at = Column(String, nullable=True)
+    muted = Column(Boolean, default=False)
+    muted_until = Column(String, nullable=True)  # None = until unmuted
+    __table_args__ = (UniqueConstraint("group_id", "user_id",
+                                       name="_group_member_uc"),)
+
+class ConnectGroupKey(Base):
+    """One version of a group's key, wrapped by the server
+    (key_service.wrap_group_key). Old versions stay: the messages sealed with
+    them are still in the chat."""
+    __tablename__ = "connect_group_keys"
+    id = Column(Integer, primary_key=True, index=True)
+    # No index of its own: the unique rule below starts with it.
+    group_id = Column(Integer, ForeignKey("connect_groups.id", ondelete="CASCADE"),
+                      nullable=False)
+    version = Column(Integer, nullable=False)
+    wrapped_key = Column(String, nullable=False)
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint("group_id", "version",
+                                       name="_group_key_version_uc"),)
+
+class ConnectGroupMessage(Base):
+    """One message in a group, or one line the server wrote ("Asha joined")."""
+    __tablename__ = "connect_group_messages"
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("connect_groups.id", ondelete="CASCADE"),
+                      index=True, nullable=False)
+    # None for a system line, and for a message whose account was erased.
+    sender_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"),
+                       index=True, nullable=True)
+    kind = Column(String, nullable=False)        # text | system
+    # Ciphertext when `encrypted` is set, sealed with the group key of
+    # `key_version`. System lines are the server's own words, in the clear.
+    text = Column(String)
+    encrypted = Column(Boolean, default=False)
+    key_version = Column(Integer, nullable=True)
+    # The phone's own id for this message, so a retry never posts it twice.
+    client_id = Column(String, nullable=True)
+    # Not a foreign key, for the reason ConnectMessage.reply_to_id gives.
+    reply_to_id = Column(Integer, nullable=True)
+    created_at = Column(String)
+    edited_at = Column(String, nullable=True)
+    deleted_at = Column(String, nullable=True)
+    __table_args__ = (
+        UniqueConstraint("group_id", "sender_id", "client_id",
+                         name="_group_message_client_uc"),
+        # A page of a chat is "this group, newest id first".
+        Index("ix_connect_group_messages_group_id_id", "group_id", "id"),
+    )
+
+class ConnectGroupMessageLike(Base):
+    """One person's like on one group message."""
+    __tablename__ = "connect_group_message_likes"
+    id = Column(Integer, primary_key=True, index=True)
+    message_id = Column(Integer, ForeignKey("connect_group_messages.id",
+                                            ondelete="CASCADE"),
+                        index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                     index=True, nullable=False)
+    created_at = Column(String)
+    __table_args__ = (UniqueConstraint("message_id", "user_id",
+                                       name="_group_like_once_uc"),)
+
 # ── Push notifications: sending ──────────────────────────────────────────────
 # The five things that notify someone -- a match, a chat message, an intro, a
 # team notice, a place not approved -- each write a bell row and tell any open
@@ -17168,6 +17297,12 @@ class SafetyReport(Base):
     resolved_at = Column(String, nullable=True)
     evidence_count = Column(Integer, default=0)
     evidence_verified = Column(Boolean, default=False)
+    # The group chat it is about, if any (_LATE_ADDITIVE_COLUMNS). A plain
+    # number: a group is erased when its last member leaves, and a report about
+    # it has to outlive that. No index: _ADDITIVE_INDEXES runs before this
+    # column is added, so an existing database would go without until its next
+    # start.
+    group_id = Column(Integer, nullable=True)
     __table_args__ = (UniqueConstraint('reporter_email', 'client_report_id',
                                        name='_safety_report_client_uc'),)
 
