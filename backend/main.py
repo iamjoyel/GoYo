@@ -22094,6 +22094,8 @@ class GroupMessageReportSchema(BaseModel):
 
 class GroupReportSchema(GroupMessageReportSchema):
     about: Literal["name", "photo"]
+    # The name or photo_url on the reporter's screen. Only ever compared.
+    shown: str
 
 def _file_group_report(db: Session, caller: str, uid: int, group_id: int,
                        about_id: Optional[int], data: GroupMessageReportSchema,
@@ -22121,11 +22123,16 @@ def _file_group_report(db: Session, caller: str, uid: int, group_id: int,
             # "other". With no note, what the app called it says more.
             note=note or reason, context=GROUP_REPORT_CONTEXTS[what],
             quote=quote, quote_kind=quote_kind, sent_at=sent_at)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 -- answered below
         # Not counted, or a phone that tries again and again would in the end
         # be told "received" for a report that was never saved.
         (_report_hits.get(caller) or [0]).pop()
-        raise
+        db.rollback()
+        # Not the error itself, which quotes both addresses and the note.
+        log.error("[groups] report not saved: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Your report was not saved. Please try again.") from None
     # The queue's word for the reason, not the reporter's own: those could
     # quote the message.
     _audit("system", action, target=reported, detail=_reason_word(reason),
@@ -22158,8 +22165,12 @@ def connect_group_message_report(ref: str, message_id: int,
         action="group_message_report",
         quote=words if opened else _GROUP_UNOPENED,
         # A kind of its own, since anybody could write those words themselves.
-        quote_kind="group_message" if opened else "group_message_unopened",
-        sent_at=msg.created_at)
+        # And one for words that were changed, with when: what was there before
+        # is gone, and the report may well be about that.
+        quote_kind=("group_message_unopened" if not opened
+                    else "group_message_edited" if msg.edited_at
+                    else "group_message"),
+        sent_at=msg.edited_at or msg.created_at)
     if key_at_fault:
         _report_group_key(db, group_id, [version])
     return {"status": "received"}
@@ -22177,6 +22188,12 @@ def connect_group_report(ref: str, data: GroupReportSchema, request: Request,
     if not shown:
         raise HTTPException(status_code=404,
                             detail=f"{data.about.capitalize()} not found")
+    if data.shown != shown:
+        # Somebody has put it right since, perhaps, and a report about what the
+        # reporter saw must not be filed against them.
+        raise HTTPException(
+            status_code=409,
+            detail="This was changed just now. Please look again.")
     _file_group_report(db, caller, uid, group.id, set_by, data,
                        what=data.about, action="group_report", quote=shown,
                        quote_kind=f"group_{data.about}")
@@ -23315,6 +23332,14 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
         # somebody else, so only the same quote makes it the same report.
         q = q.filter(SafetyReport.reported_email.is_(None),
                      SafetyReport.id.in_(holding))
+    if group_id is not None:
+        # One that is full takes no more, and nothing else would hold this
+        # quote, so there another report begins. A retry finds the one that has
+        # it, full or not.
+        q = q.filter(or_(SafetyReport.id.in_(holding),
+                         SafetyReport.evidence_count < EVIDENCE_PER_REPORT_CAP)
+                     ).order_by(SafetyReport.id.in_(holding).desc(),
+                                SafetyReport.id)
     report = q.first()
     if report is None:
         report = SafetyReport(

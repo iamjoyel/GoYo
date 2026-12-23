@@ -39,7 +39,7 @@ import main  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 # Fixtures among them: pytest finds those by name in this module.
 from test_groups_api import (  # noqa: E402,F401
-    PG, _block, _break_key, _delete, _drop_photo, _friend, _headers,
+    PG, _days_ago, _block, _break_key, _delete, _drop_photo, _friend, _headers,
     _idle_maintenance, _in_group, _join, _keys, _lines, _list, _made_by,
     _match, _page, _person, _pg_factory, _rename, _restrict, _reword, _say,
     _send_invites, _sent, _set_member, _set_photo, _set_role, _talk,
@@ -91,6 +91,13 @@ def _report(person, group, message_id, reason="Harassment", **body):
 
 
 def _report_group(person, group, about="name", reason="Harassment", **body):
+    """With what the phone shows, which is what is stored unless `body` says
+    `shown`."""
+    with main.SessionLocal() as db:
+        row = db.query(main.ConnectGroup).filter_by(
+            ref=getattr(group, "ref", group)).first()
+        body.setdefault("shown", (row and (
+            row.photo_url if about == "photo" else row.name)) or "nothing")
     return _in_group(person, "POST", group, "report", about=about,
                      reason=reason, **body)
 
@@ -248,6 +255,24 @@ def test_message_report_outlives_a_change_to_the_message(db, change):
         ("group_message", WORDS, said["created_at"])]
 
 
+def test_message_report_says_that_the_words_were_changed_and_when(db):
+    """Or a threat turned into something harmless would make the reporter look
+    like a liar."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    said = _sent(_talk(ben, group, "I will find you"))
+    db.query(main.ConnectGroupMessage).filter_by(id=said["id"]).update(
+        {"created_at": _days_ago(0, 120)})
+    db.commit()
+    assert _reword(ben, group, said["id"], WORDS).status_code == 200
+    (row,) = db.query(main.ConnectGroupMessage).filter_by(id=said["id"])
+    assert row.edited_at and row.edited_at != row.created_at
+    assert _told(_report(asha, group, said["id"])) == RECEIVED
+    assert _evidence(db, _only(db, asha)) == [
+        ("group_message_edited", WORDS, row.edited_at)]
+
+
 def test_message_report_from_outside_is_not_found(db):
     asha = _person(db)
     ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
@@ -396,6 +421,31 @@ def test_group_name_is_reported_about_whoever_set_it(db):
     assert _told(_report_group(cy, group)) == RECEIVED
     assert [r.reported_email for r in _reports(db, cy)] == [
         ben.email, asha.email]
+
+
+@pytest.mark.parametrize("about", ["name", "photo"])
+def test_group_report_is_only_about_what_the_reporter_was_looking_at(
+        db, storage, about):
+    """Asha puts right what Ben did while Cy still sees it. Cy's report must not
+    be about her."""
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _made_by(db, asha, ben, cy)
+    assert _set_role(asha, group, ben, "admin").status_code == 200
+    if about == "name":
+        assert _rename(ben, group, "Bad taste").status_code == 200
+        old = "Bad taste"
+        assert _rename(asha, group, "Skye again").status_code == 200
+    else:
+        old = _set_photo(ben, group).json()["photo_url"]
+        assert _set_photo(asha, group).status_code == 200
+    assert _told(_report_group(cy, group, about, shown=old)) == (
+        409, {"detail": "This was changed just now. Please look again."})
+    assert _reports(db, cy) == []
+    assert _in_group(cy, "POST", group, "report", about=about,
+                     reason="Spam").status_code == 422
+    assert _told(_report_group(cy, group, about)) == RECEIVED
+    assert _only(db, cy).reported_email == asha.email
 
 
 def test_group_photo_is_reported_about_whoever_set_it(db, storage):
@@ -568,6 +618,41 @@ def test_reports_share_one_allowance_and_do_not_say_when_it_is_spent(db):
     assert len(_audits(db, "group_message_report")) == main._REPORT_LIMIT - 1
 
 
+def test_a_report_that_is_full_is_followed_by_another(db, monkeypatch):
+    monkeypatch.setattr(main, "EVIDENCE_PER_REPORT_CAP", 2)
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    said = [_sent(_talk(ben, group, words))["id"] for words in "abc"]
+    for message in (*said, said[0], said[2]):            # and two retries
+        assert _told(_report(asha, group, message)) == RECEIVED
+    assert [[e[1] for e in _evidence(db, r)] for r in _reports(db, asha)] == [
+        ["a", "b"], ["c"]]
+
+
+def test_a_report_that_was_not_saved_says_nothing_of_it_in_the_log(
+        db, monkeypatch, caplog):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, ben, asha)
+    said = _sent(_talk(ben, group, WORDS))
+
+    def broken(session, *args, **how):
+        session.execute(main.text("SELECT :a, :b, :c FROM nowhere"), {
+            "a": asha.email, "b": ben.email, "c": "my note"})
+
+    monkeypatch.setattr(main, "_add_evidence", broken)
+    phone = TestClient(main.app, raise_server_exceptions=False)
+    answer = phone.post(
+        f"/api/connect/groups/{group.ref}/messages/{said['id']}/report",
+        json={"reason": "Spam", "note": "my note"}, headers=_headers(asha))
+    assert _told(answer) == (500, {
+        "detail": "Your report was not saved. Please try again."})
+    assert "report not saved: OperationalError" in caplog.text
+    for secret in (asha.email, ben.email, "my note"):
+        assert secret not in caplog.text
+
+
 def test_a_report_that_was_not_saved_is_not_answered_as_received(
         db, monkeypatch):
     asha = _person(db)
@@ -590,7 +675,8 @@ def test_a_report_that_was_not_saved_is_not_answered_as_received(
         # answer is "received", so what failed must not have spent it.
         for _ in range(main._REPORT_LIMIT + 1):
             assert ask(f"messages/{said['id']}/report").status_code == 500
-        assert ask("report", about="name").status_code == 500
+        assert ask("report", about="name",
+                   shown="Skye in May").status_code == 500
     assert _reports(db, asha) == []
     assert _audits(db, "group_message_report", "group_report") == []
     assert _told(ask(f"messages/{said['id']}/report")) == RECEIVED
