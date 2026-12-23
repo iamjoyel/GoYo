@@ -17043,7 +17043,8 @@ class ConnectGroupAction(Base):
     # On a "create", the phone's own id for that attempt (ConnectGroup's), so a
     # late retry is known even when the group it made has been erased.
     client_id = Column(String, nullable=True)
-    created_at = Column(String, nullable=False)
+    # The index is for the retention sweep, which looks by age alone.
+    created_at = Column(String, index=True, nullable=False)
     # Starts with user_id, so that column needs no index of its own.
     __table_args__ = (Index("ix_connect_group_actions_user_kind_at",
                             "user_id", "kind", "created_at"),)
