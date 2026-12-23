@@ -43,7 +43,8 @@ import 'services/place_clusters.dart';
 import 'widgets/cluster_bubble.dart';
 import 'widgets/action_popover.dart';
 import 'widgets/globe_config.dart';
-import 'widgets/earth_pins.dart' show EarthPin;
+import 'widgets/earth_pins.dart' show EarthPin, kPinBox;
+import 'widgets/pin_picture.dart';
 import 'widgets/globe_controller.dart';
 import 'widgets/globe_view.dart';
 import 'widgets/slide_to_complete.dart' show showStandCloserPopup;
@@ -649,6 +650,8 @@ class _ExplorePageState extends State<ExplorePage>
       ..addListener(_onMapTween);
     _reveal = AnimationController(vsync: this, duration: GoYoMotion.settle)
       ..addStatusListener(_onRevealStatus);
+    _pinFade =
+        CurvedAnimation(parent: _reveal, curve: const Interval(0, 0.6));
   }
 
   /// The list's pull-to-refresh, so a hold on the tab can show the same
@@ -803,7 +806,9 @@ class _ExplorePageState extends State<ExplorePage>
     _globe.removeListener(_onGlobeChanged);
     _globe.dispose();
     _mapTween.dispose();
+    _pinFade.dispose();
     _reveal.dispose();
+    _pinFrames.dispose();
     _globeAssets.dispose();
     _refresh.dispose();
     ExploreFocus.instance.removeListener(_consumeExploreFocus);
@@ -1032,6 +1037,13 @@ class _ExplorePageState extends State<ExplorePage>
   /// its own point. Turned round mid-way it goes back from where it is, so a
   /// pinch that changes its mind never makes a pin jump.
   late final AnimationController _reveal;
+
+  /// The pins are there before they have reached their points.
+  late final CurvedAnimation _pinFade;
+
+  /// The map's own pin, drawn once into the pictures every spot's is made of.
+  final PinFrames _pinFrames = PinFrames((look) =>
+      _MapPin(saved: look.saved, pending: look.pending, dimmed: false));
 
   /// What the map has finished leaving is not kept.
   void _onRevealStatus(AnimationStatus status) {
@@ -1503,8 +1515,8 @@ class _ExplorePageState extends State<ExplorePage>
       _brightPins = _fadedPins = _noPins;
     } else if (view.level >= kClusterReveal) {
       final rest = pair.rest;
-      _brightPins = _pinsFor(pair.match);
-      _fadedPins = rest == null ? _noPins : _pinsFor(rest);
+      _brightPins = _pinsFor(pair.match, dimmed: false);
+      _fadedPins = rest == null ? _noPins : _pinsFor(rest, dimmed: true);
     } else {
       _groupMarkers = _groupsFor(pair);
     }
@@ -1567,7 +1579,7 @@ class _ExplorePageState extends State<ExplorePage>
   /// standing close to another. In the index's order, north to south, but
   /// the traveller's own spots awaiting review come over the rest, and saved
   /// ones over those, so neither is ever lost under a neighbour.
-  _PinLayer _pinsFor(PlaceClusterIndex index) {
+  _PinLayer _pinsFor(PlaceClusterIndex index, {required bool dimmed}) {
     final byId = _placesById;
     final markers = <Marker>[], nodes = <ClusterNode>[];
     final inView = _nodesInView(index);
@@ -1577,7 +1589,8 @@ class _ExplorePageState extends State<ExplorePage>
       for (final node in inView) {
         final place = byId[node.key];
         if (place == null || rank(place) != over) continue;
-        markers.add(_pinMarker(place, node, dimmed: false, photos: true));
+        markers.add(_pinMarker(place, node,
+            dimmed: dimmed, photos: true, fade: _pinFade));
         nodes.add(node);
       }
     }
@@ -1587,27 +1600,30 @@ class _ExplorePageState extends State<ExplorePage>
   /// The spot markers, and the change between bubbles and pins.
   ///
   /// As the map reveals its places each pin glides from its bubble's point
-  /// to its own while the bubble fades, and as it gathers them they go back
-  /// the same way. It is the pins' map points that move, so a frame of it
-  /// costs what a frame of a pan does. A spot that stood alone already has
-  /// nowhere to go: its two pins lie on each other, and the one underneath
-  /// stays as it is, so it never blinks. One a filter hides is see-through,
-  /// and two of those would show darker, so its lower pin does fade.
+  /// to its own, fading in, while the bubble shrinks away; as it gathers them
+  /// they go back the same way. It is the pins' map points that move, so a
+  /// frame of it costs what a frame of a pan does: a fade over the whole
+  /// layer had the phone draw the screen twice. A spot that stood alone
+  /// already has nowhere to go: its two pins lie on each other, and the one
+  /// underneath stays as it is, so it never blinks. One a filter hides is
+  /// see-through, and two of those would show darker, so its lower pin fades.
   Widget _spotLayers() {
     _chooseMarkers();
     final t = _reveal.value;
-    final fade = (t / 0.6).clamp(0.0, 1.0);
+    final fade = _pinFade.value;
     // Asked for less motion, only the fade is left.
-    final glide = _globe.calm ? 1.0 : GoYoMotion.settleCurve.transform(t);
+    final calm = _globe.calm;
+    final glide = calm ? 1.0 : GoYoMotion.settleCurve.transform(t);
     // What is on its way out takes no taps.
-    Widget pins(String key, _PinLayer layer, double opacity) => IgnorePointer(
+    Widget pins(String key, _PinLayer layer) => IgnorePointer(
           key: ValueKey(key),
           ignoring: !_revealed,
-          child: Opacity(
-            opacity: opacity,
-            child: MarkerLayer(markers: _glided(layer, glide)),
-          ),
+          child: MarkerLayer(markers: _glided(layer, glide)),
         );
+    Marker leaving(Marker m) => _copyOf(m,
+        child: calm || m.child is! ClusterBubble
+            ? Opacity(opacity: 1 - fade, child: m.child)
+            : Transform.scale(scale: 1 - fade, child: m.child));
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -1621,19 +1637,15 @@ class _ExplorePageState extends State<ExplorePage>
                   : [
                       for (final (i, m) in _groupMarkers.indexed)
                         i < _groupsFaded || m.child is ClusterBubble
-                            ? _copyOf(m,
-                                child: Opacity(
-                                    opacity: 1 - fade, child: m.child))
+                            ? leaving(m)
                             : m,
                     ],
             ),
           ),
         if (_revealed || t > 0) ...[
-          // The spots a filter hides, faded as one layer rather than a pin
-          // at a time.
           if (_fadedPins.markers.isNotEmpty)
-            pins('spot-pins-faded', _fadedPins, kClusterDimmedOpacity * fade),
-          pins('spot-pins', _brightPins, fade),
+            pins('spot-pins-faded', _fadedPins),
+          pins('spot-pins', _brightPins),
         ],
       ],
     );
@@ -1668,43 +1680,38 @@ class _ExplorePageState extends State<ExplorePage>
         child: child ?? m.child,
       );
 
-  /// One place's pin. Keyed by the place, so it keeps its element, and its
-  /// decoded photo, from level to level and as a filter fades it.
+  /// One place's pin. Keyed by the place, so within a layer it keeps its
+  /// element, and its decoded photo, from one choice of markers to the next.
   Marker _pinMarker(PlaceModel place, ClusterNode node,
-      {required bool dimmed, required bool photos}) {
+      {required bool dimmed, required bool photos, Animation<double>? fade}) {
     final isSaved = _savedPlaceIds.contains(place.id);
-    final imageUrl = _pinPhoto(place, photos: photos);
     return Marker(
       key: ValueKey(place.id),
       point: LatLng(node.lat, node.lon),
-      width: 46,
-      height: 54,
+      width: kPinBox.width,
+      height: kPinBox.height,
       alignment: Alignment.topCenter,
       child: GestureDetector(
         onTapUp: (d) => _onPinTap(place, node, d),
         onLongPress: () => _showPlaceSheet(place),
-        child: _MapPin(
-          saved: isSaved,
+        child: PinPicture(
+          frames: _pinFrames,
+          look: (saved: isSaved, pending: place.isPending),
+          // Saved, it shows the bookmark instead.
+          photo: isSaved ? null : _pinPhoto(place, photos: photos),
           dimmed: dimmed,
-          imageUrl: imageUrl,
-          pending: place.isPending,
+          fade: fade,
         ),
       ),
     );
   }
 
   /// The photo a pin shows for [place], if any. Pass the stored path
-  /// through untouched: the pin resolves it to the small variant itself
-  /// (see PlaceImage).
+  /// through untouched: the pin resolves it to the small variant itself.
   String? _pinPhoto(PlaceModel place, {required bool photos}) =>
       photos && place.imageUrl != null && place.imageUrl!.isNotEmpty
           ? place.imageUrl
           : null;
-
-  /// A pin's head in its marker's box: the disc's middle, and how far from
-  /// it a finger is still on the disc.
-  static const Offset _pinHead = Offset(23, 19);
-  static const double _pinHeadRadius = 19;
 
   /// A pin opens its spot. Where the finger is on more than one pin's head
   /// they are listed instead, so a spot under others can always be reached.
@@ -1718,14 +1725,14 @@ class _ExplorePageState extends State<ExplorePage>
     final at = tap.localPosition;
     if (_revealed &&
         tap.kind != PointerDeviceKind.unknown &&
-        (at - _pinHead).distance <= _pinHeadRadius) {
+        (at - kPinHead).distance <= kPinHeadRadius) {
       final byId = _placesById;
       final px = 256 * math.pow(2.0, _mapController.camera.zoom);
       for (final layer in [_brightPins, _fadedPins]) {
         for (final n in layer.nodes) {
           final head =
-              _pinHead + Offset((n.x - node.x) * px, (n.y - node.y) * px);
-          if ((at - head).distance > _pinHeadRadius) continue;
+              kPinHead + Offset((n.x - node.x) * px, (n.y - node.y) * px);
+          if ((at - head).distance > kPinHeadRadius) continue;
           final other = byId[n.key];
           if (other != null) here.add(other);
         }
@@ -2672,6 +2679,7 @@ class _ExplorePageState extends State<ExplorePage>
     // for exactly this reason -- Explore never got the same treatment.
     _globe.calm = MediaQuery.disableAnimationsOf(context);
     _statusBarHeight = MediaQuery.paddingOf(context).top;
+    _pinFrames.ensure(context);
     // Everything that decides which places cluster, and which fade. Most
     // builds change none of it, and then this costs one `==`.
     _clusters.update(
@@ -3749,13 +3757,12 @@ class _MyLocationPuck extends StatelessWidget {
 }
 
 /// Modern map pin.
-/// Unsaved spots show the place photo inside the pin head (falling back to a
-/// navy icon pin when there is no image). Once saved, the pin switches to the
-/// teal bookmark style. Dimmed when filtered out by search/category.
+/// The frame of a spot's pin: navy with a place mark, or once saved the teal
+/// bookmark. It is drawn into pictures, for the map ([PinFrames], which lays
+/// the place's photo in the head) and for the globe, where no pin has one.
 class _MapPin extends StatelessWidget {
   final bool saved;
   final bool dimmed;
-  final String? imageUrl;
 
   /// Awaiting admin review — amber pin, visible only to the submitter.
   final bool pending;
@@ -3763,7 +3770,6 @@ class _MapPin extends StatelessWidget {
   const _MapPin(
       {required this.saved,
       required this.dimmed,
-      this.imageUrl,
       this.pending = false});
 
   @override
@@ -3776,19 +3782,6 @@ class _MapPin extends StatelessWidget {
         Icons.bookmark_rounded,
         color: Colors.white,
         size: 18,
-      );
-    } else if (imageUrl != null) {
-      head = ClipOval(
-        // A 38 px pin used to download the full 1600 px photo, once per pin.
-        child: PlaceImage(
-          path: imageUrl,
-          size: ImageVariant.thumb,
-          width: 38,
-          height: 38,
-          // A busy city shows some eighty at once, and they share the image
-          // cache with the map's tiles: 320 px each would crowd those out.
-          decodeWidth: 128,
-        ),
       );
     } else {
       head = const Icon( // ignore: soft-depth -- map art, sized to the 38px pin head
@@ -3816,7 +3809,6 @@ class _MapPin extends StatelessWidget {
               ),
             ],
           ),
-          // No clip: a photo head brings its own, and an icon needs none.
           child: head,
         ),
         CustomPaint(

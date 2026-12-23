@@ -11,6 +11,7 @@ import 'package:flutter_app/services/api_cache.dart';
 import 'package:flutter_app/services/place_clusters.dart';
 import 'package:flutter_app/services/saved_spots_store.dart';
 import 'package:flutter_app/widgets/cluster_bubble.dart';
+import 'package:flutter_app/widgets/pin_picture.dart';
 import 'package:flutter_app/widgets/soft.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -109,7 +110,7 @@ void main() {
           as ClusterPair?;
 
   /// One of Explore's spot layers: 'spot-groups' up to the reveal, and past
-  /// it 'spot-pins', over 'spot-pins-faded' while a filter hides some. Both
+  /// it 'spot-pins', over 'spot-pins-faded' for those a filter hides. Both
   /// kinds are there only while one turns into the other.
   Finder layerOf(String key) => find.descendant(
     of: find.byKey(ValueKey(key)),
@@ -135,9 +136,7 @@ void main() {
     return lists.length == 1 ? lists.single : [for (final l in lists) ...l];
   }
 
-  final pins = find.byWidgetPredicate(
-    (w) => w.runtimeType.toString() == '_MapPin',
-  );
+  final pins = find.byType(PinPicture);
 
   /// The index node a marker stands for, by its key: a place id for a pin, a
   /// node's key for a bubble. A faded bubble's key is the bright one's,
@@ -897,8 +896,8 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('with a filter on, the spots it hides fade as one layer, and '
-        'a tap offers the ones that match', (tester) async {
+    testWidgets('with a filter on, the spots it hides fade without a layer '
+        'each, and a tap offers the ones that match', (tester) async {
       bool isCastle(int id) => id.isEven;
       serveCastles(isCastle);
       final match = [
@@ -916,9 +915,15 @@ void main() {
       expect(expectEachSpotOnce(tester, match, faded: rest), 7);
       expectFadedFirst(tester);
       final layer = find.byKey(const ValueKey('spot-pins-faded'));
-      final fade = find.descendant(of: layer, matching: find.byType(Opacity));
-      expect(fade, findsOneWidget, reason: 'one fade, not one a pin');
-      expect(tester.widget<Opacity>(fade).opacity, kClusterDimmedOpacity);
+      expect(
+        find.descendant(of: layer, matching: find.byType(Opacity)),
+        findsNothing,
+      );
+      for (final pin in tester.widgetList<PinPicture>(
+        find.descendant(of: layer, matching: pins),
+      )) {
+        expect(pin.dimmed, isTrue);
+      }
 
       // 5002, 5004 and 5006 are the castles of the six.
       await tester.tapAt(headOf(tester, 5004));
@@ -950,15 +955,12 @@ void main() {
               .point
               .longitude;
       double fadeOf(WidgetTester tester) => tester
-          .widget<Opacity>(
-            find
-                .descendant(
-                  of: find.byKey(const ValueKey('spot-pins')),
-                  matching: find.byType(Opacity),
-                )
-                .first,
+          .widgetList<PinPicture>(
+            find.descendant(of: layerOf('spot-pins'), matching: pins),
           )
-          .opacity;
+          .first
+          .fade!
+          .value;
 
       /// The six and the one 100 px east at 12 are 50 px apart at 11: one
       /// bubble. The spot furthest from its point is the one that travels.
@@ -1017,20 +1019,25 @@ void main() {
         controllerOf(tester).move(here, 12);
         await tester.pump();
 
-        double opacityOf(String layer) => tester
-            .widgetList<Opacity>(
-              find.ancestor(
-                of: find.descendant(
-                  of: find.descendant(
-                    of: layerOf(layer),
-                    matching: find.byKey(const ValueKey(5021)),
-                  ),
-                  matching: find.byType(DecoratedBox),
-                ),
-                matching: find.byType(Opacity),
-              ),
-            )
-            .fold(1.0, (all, o) => all * o.opacity);
+        double opacityOf(String layer) {
+          final pin = find.descendant(
+            of: find.descendant(
+              of: layerOf(layer),
+              matching: find.byKey(const ValueKey(5021)),
+            ),
+            matching: pins,
+          );
+          final around = find.ancestor(of: pin, matching: find.byType(Opacity));
+          final look = tester.widget<PinPicture>(pin);
+          expect(look.dimmed, isTrue);
+          return tester
+              .widgetList<Opacity>(around)
+              .fold(
+                kClusterDimmedOpacity * (look.fade?.value ?? 1),
+                (all, o) => all * o.opacity,
+              );
+        }
+
         var both = 0;
         for (var i = 0; i < 18; i++) {
           await tester.pump(const Duration(milliseconds: 16));
