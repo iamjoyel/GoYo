@@ -160,12 +160,22 @@ if _config_problems:
 # for a person with a SQL prompt. Past the limit a request waits its turn rather
 # than being refused by the pooler.
 _DB_CONNECTIONS = max(5, 14 // max(1, int(os.getenv("WEB_CONCURRENCY") or 1)))
-_engine_kwargs = (
-    {"connect_args": {"check_same_thread": False}}
-    if SQLALCHEMY_DATABASE_URL.startswith("sqlite")
-    else {"pool_pre_ping": True, "pool_size": 5, "max_overflow": _DB_CONNECTIONS - 5}
-)
-engine = create_engine(SQLALCHEMY_DATABASE_URL, **_engine_kwargs)
+
+def _engine_options(url: str) -> dict:
+    if url.startswith("sqlite"):
+        return {"connect_args": {"check_same_thread": False}}
+    return {"pool_pre_ping": True, "pool_size": 5,
+            "max_overflow": _DB_CONNECTIONS - 5,
+            # A connection that dies without a word, as when the pooler is
+            # replaced, is given up after about a minute. Left to the system it
+            # can take hours, and all that time its thread waits for an answer.
+            # None of this limits how long a query that is running may take.
+            "connect_args": {"connect_timeout": 10, "keepalives": 1,
+                             "keepalives_idle": 30, "keepalives_interval": 10,
+                             "keepalives_count": 3, "tcp_user_timeout": 60000}}
+
+engine = create_engine(SQLALCHEMY_DATABASE_URL,
+                       **_engine_options(SQLALCHEMY_DATABASE_URL))
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -17125,10 +17135,17 @@ def _stop_push_pool():
     the worker's exit for a 10 s timeout per phone. What is still queued is
     dropped -- the bell rows are committed, only the buzz is lost.
 
-    Group notices are finished first: they write the bell rows, and take a few
-    queries each and no FCM."""
-    for pool in _GROUP_NOTICE_POOLS:
-        pool.shutdown(wait=True)
+    Group notices come first, and are given a moment: they write the bell rows,
+    and take a few queries each and no FCM. Only a moment, because one of those
+    queries could be stuck."""
+    until = time.monotonic() + _GROUP_NOTICE_STOP_S
+    last = [pool.submit(int) for pool in _GROUP_NOTICE_POOLS]
+    for pool, end in zip(_GROUP_NOTICE_POOLS, last):
+        try:
+            end.result(max(0.0, until - time.monotonic()))
+        except Exception:  # noqa: BLE001 -- it took too long
+            log.error("[groups] stopped with notices still waiting")
+        pool.shutdown(wait=False, cancel_futures=True)
     _PUSH_POOL.shutdown(wait=False, cancel_futures=True)
 # Addresses per token query. A team notice to everyone is one IN list holding
 # every active account, and SQLite caps the parameters in one statement.
@@ -20292,6 +20309,9 @@ def _people(db: Session, uids) -> dict:
 _GROUP_NOTICE_POOLS = [ThreadPoolExecutor(max_workers=1,
                                           thread_name_prefix="group-notice")
                        for _ in range(2)]
+# How long a server that is stopping waits for them, all together
+# (_stop_push_pool). Docker kills it after ten.
+_GROUP_NOTICE_STOP_S = 5.0
 
 def _group_notice(notice):
     """For a helper (db, group_id, ...) that tells people what a route has just
@@ -23466,6 +23486,7 @@ NEARBY_REPORTS_PER_DAY = 10
 NEARBY_OPEN_REPORTS_PER_SUBJECT = 3
 REPORT_EVIDENCE_MAX = 10
 EVIDENCE_PER_REPORT_CAP = 30
+_GROUP_NOTES_MAX = 3500      # characters, past which a report takes no more notes
 _CLIENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # What the reporter sees. Deliberately coarse: the outcome is theirs to know
@@ -23564,10 +23585,14 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
         q = q.filter(SafetyReport.reported_email.is_(None),
                      SafetyReport.id.in_(holding))
     if group_id is not None:
-        # One that is full takes no more, and nothing else would hold this
-        # quote, so there another report begins. A retry finds the one that has
-        # it, full or not.
-        q = q.filter(or_(SafetyReport.id.in_(holding),
+        # Only for the same reason: a threat after some spam has to be where
+        # whoever looks for threats sees it. One that is full takes no more,
+        # and nothing else would hold this quote or note, so there another
+        # report begins. A retry finds the one that has the quote.
+        q = q.filter(SafetyReport.reason == _reason_word(reason),
+                     func.length(func.coalesce(SafetyReport.note, ""))
+                     < _GROUP_NOTES_MAX,
+                     or_(SafetyReport.id.in_(holding),
                          SafetyReport.evidence_count < EVIDENCE_PER_REPORT_CAP)
                      ).order_by(SafetyReport.id.in_(holding).desc(),
                                 SafetyReport.id)
@@ -23584,11 +23609,10 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
         db.flush()
     elif group_id is not None:
         # Nothing but this row holds what a report about a group says, so what
-        # a second one adds is kept: a threat after some spam is not spam.
-        word, held = _reason_word(reason), report.note or ""
-        said = (note or "") if word == report.reason else f"{word}: {note or ''}"
-        if said not in held and len(held) + len(said) < 4000:
-            report.note = f"{held}\n{said}".strip()
+        # a second one adds is kept.
+        held = report.note or ""
+        if note and note not in held:
+            report.note = f"{held}\n{note}".strip()
     retried = group_id is not None and holding.filter(
         SafetyEvidence.report_id == report.id).first() is not None
     if (quote and not retried

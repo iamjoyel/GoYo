@@ -11,6 +11,7 @@ file points GOYO_DATABASE_URL at its own scratch database (see test_app_security
 so the fixture looks `main` up only if a test file has already imported it.
 """
 import sys
+from concurrent.futures import Future
 
 import pytest
 
@@ -60,7 +61,9 @@ class _AtOnce:
     """Stands in for a pool of threads: the call is made before submit returns."""
 
     def submit(self, call, *args):
-        call(*args)
+        done = Future()
+        done.set_result(call(*args))
+        return done
 
     def shutdown(self, **_):
         """An app that is started and stopped within one test stops its pools."""

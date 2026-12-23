@@ -843,6 +843,42 @@ def test_nobody_waits_for_the_others_to_be_told(db, told, monkeypatch):
     assert _bells(db, c.cy) == []
 
 
+def test_stopping_waits_for_what_is_queued_but_not_for_ever(monkeypatch):
+    """A query whose connection has died must not hold up a deploy."""
+    free, done = threading.Event(), []
+    pools = [ThreadPoolExecutor(1) for _ in range(2)]
+    pushes = ThreadPoolExecutor(1)
+    monkeypatch.setattr(main, "_GROUP_NOTICE_POOLS", pools)
+    monkeypatch.setattr(main, "_PUSH_POOL", pushes)
+    monkeypatch.setattr(main, "_GROUP_NOTICE_STOP_S", 0.5)
+    try:
+        pools[0].submit(free.wait, 60)
+        pools[0].submit(done.append, "behind the stuck one")
+        pools[1].submit(time.sleep, 0.2)
+        pools[1].submit(done.append, "in time")
+        began = time.monotonic()
+        main._stop_push_pool()
+        assert time.monotonic() - began < 5
+        assert done == ["in time"]
+        for pool in (*pools, pushes):
+            with pytest.raises(RuntimeError):
+                pool.submit(int)
+    finally:
+        free.set()
+
+
+def test_a_dead_database_connection_is_noticed():
+    """Else the one thread that tells half of the groups could wait for hours."""
+    options = main._engine_options("postgresql://somebody@db.example/goyo")
+    assert options["connect_args"] == {
+        "connect_timeout": 10, "keepalives": 1, "keepalives_idle": 30,
+        "keepalives_interval": 10, "keepalives_count": 3,
+        "tcp_user_timeout": 60000}
+    assert options["pool_pre_ping"] and options["pool_size"] == 5
+    assert main._engine_options("sqlite:///x.db") == {
+        "connect_args": {"check_same_thread": False}}
+
+
 def test_each_groups_notices_keep_to_one_thread(monkeypatch):
     """What puts them in order. Groups share the threads out among them."""
     taken = []

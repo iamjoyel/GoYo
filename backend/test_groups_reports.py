@@ -540,26 +540,38 @@ def test_what_one_person_did_in_one_group_is_one_report(db):
         ("group_name", "Skye in May")]
 
 
-def test_a_second_report_that_joins_the_first_keeps_what_it_says(db):
-    """Nothing else holds it: a threat reported after some spam must not be
-    read as spam."""
+def test_a_report_for_another_reason_is_another_report(db):
+    """A threat after some spam must be where whoever looks for threats sees
+    it. More for the same reason joins the first, and what it says is kept."""
     asha = _person(db)
     ben = _friend(db, asha)
     group = _made_by(db, ben, asha)
-    one, two = (_sent(_talk(ben, group, words)) for words in ("one", "two"))
-    first = lambda: _report(asha, group, one["id"], "Spam", note="Adverts")
-    second = lambda: _report(asha, group, two["id"], "Threats",
-                             note="He says he will find me")
-    for call in (first, second, second, first):          # and retries of both
-        assert _told(call()) == RECEIVED
-    report = _only(db, asha)
-    assert report.reason == "spam"
-    assert report.note == "Adverts\nthreats: He says he will find me"
-    # The same message again, for another reason.
-    assert _told(_report(asha, group, one["id"], "Impersonation")) == RECEIVED
-    report = _only(db, asha)
-    assert report.note.endswith("\nimpersonation: Impersonation")
-    assert len(_evidence(db, report)) == 2
+    one, two = (_sent(_talk(ben, group, words))["id"] for words in ("1", "2"))
+    calls = [(one, "Spam", "Adverts"), (two, "Threats", "He says he knows me"),
+             (two, "Spam", "Adverts again"), (one, "Threats", "This one too")]
+    for message, reason, note in calls + calls:          # and retries of all
+        main._report_hits.clear()
+        assert _told(_report(asha, group, message, reason,
+                             note=note)) == RECEIVED
+    assert [(r.reason, r.note, [e[1] for e in _evidence(db, r)])
+            for r in _reports(db, asha)] == [
+        ("spam", "Adverts\nAdverts again", ["1", "2"]),
+        ("threats", "He says he knows me\nThis one too", ["2", "1"])]
+
+
+def test_a_report_whose_note_is_full_is_followed_by_another(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, ben, asha)
+    said = _sent(_talk(ben, group, WORDS))["id"]
+    notes = [str(n) * 500 for n in range(9)]
+    for note in notes:
+        main._report_hits.clear()
+        assert _told(_report(asha, group, said, note=note)) == RECEIVED
+    reports = _reports(db, asha)
+    assert len(reports) == 2
+    assert "\n".join(r.note for r in reports).split("\n") == notes
+    assert [len(_evidence(db, r)) for r in reports] == [1, 1]
 
 
 def test_a_group_and_a_one_to_one_chat_are_two_reports(db):
