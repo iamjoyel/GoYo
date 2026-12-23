@@ -4521,7 +4521,7 @@ def test_send_answer_is_right_for_every_kind_of_message(db):
             db, group, sender, **{**dict(
                 text="c2VhbGVk", encrypted=True, key_version=3, client_id=uuid.uuid4().hex,
                 reply_to_id=7), **columns}))
-        return row, main._group_message_out(row, uid, set(blocked), people,
+        return row, main._group_message_out(row, uid, 1, set(blocked), people,
                                             likes and {row.id: likes})
 
     row, theirs = shown(likes=(2, True))
@@ -4724,3 +4724,417 @@ def test_send_answers_are_the_same_on_postgres(PG, monkeypatch):
         test_send_with_a_key_that_is_not_the_current_one_writes_nothing(db)
         test_send_can_reply_only_to_a_message_they_can_see(db)
         test_send_answer_counts_the_likes_of_many_messages_at_once(db)
+
+
+# ── Messages: reading ────────────────────────────────────────────────────────
+NOTHING = {"text": None, "encrypted": False, "key_version": None}
+
+
+def _ask_page(person, group, query=""):
+    return _in_group(person, "GET", group, f"messages{query}")
+
+
+def _page(person, group, query=""):
+    """A page of the chat, as this person's phone is told it."""
+    answer = _ask_page(person, group, query)
+    assert answer.status_code == 200, answer.text
+    assert "@" not in answer.text and BORN not in answer.text
+    told = answer.json()
+    assert set(told) == {"messages", "replies", "has_more", "last_read_id"}
+    return told
+
+
+def _ids(told):
+    return [m["id"] for m in told["messages"]]
+
+
+def _mark_read(person, group, message_id):
+    return _in_group(person, "POST", group, "read", message_id=message_id)
+
+
+def _marked(last_read_id, unread):
+    return 200, {"ok": True, "last_read_id": last_read_id, "unread": unread}
+
+
+def test_page_is_the_newest_or_what_is_before_or_after_a_message(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group, other = (_reading_from_the_start(db, asha, ben) for _ in range(2))
+    assert _page(asha, group) == {
+        "messages": [], "replies": {}, "has_more": False, "last_read_id": None}
+    ids = []
+    for _ in range(7):
+        ids.append(_say(db, group, ben))
+        _say(db, other, ben)                     # never one of another group's
+
+    def page(query):
+        told = _page(asha, group, query)
+        return _ids(told), told["has_more"]
+
+    assert page("") == page("?limit=7") == page("?limit=8") == (ids, False)
+    assert page("?limit=6") == (ids[1:], True)
+    # Older ones: those nearest to the message named.
+    assert page(f"?before={ids[5]}&limit=3") == (ids[2:5], True)
+    assert page(f"?before={ids[3]}&limit=3") == (ids[:3], False)
+    assert page(f"?before={ids[3]}&limit=2") == (ids[1:3], True)
+    assert page(f"?before={ids[0]}") == ([], False)
+    # Newer ones: again the nearest, so that nothing is skipped.
+    assert page(f"?after={ids[1]}&limit=3") == (ids[2:5], True)
+    assert page(f"?after={ids[3]}&limit=3") == (ids[4:], False)
+    assert page(f"?after={ids[3]}&limit=2") == (ids[4:6], True)
+    assert page(f"?after={ids[6]}") == ([], False)
+
+
+def test_page_sizes_and_numbers_that_are_not_ones(db):
+    asha = _person(db)
+    group = _reading_from_the_start(db, asha)
+    db.add_all(main.ConnectGroupMessage(
+        group_id=group.id, sender_id=asha.id, kind="text", text="hello",
+        created_at=main._now_str()) for _ in range(101))
+    db.commit()
+    for query, count in (("", 50), ("?limit=100", 100), ("?limit=101", 100),
+                         (f"?limit={10 ** 30}", 100), ("?limit=1", 1)):
+        told = _page(asha, group, query)
+        assert (len(told["messages"]), told["has_more"]) == (count, True)
+    for query in ("limit=0", "limit=-1", "limit=NaN", "limit=ten", "limit=1.5",
+                  "before=NaN", "after=x"):
+        assert _ask_page(asha, group, f"?{query}").status_code == 422, query
+    assert _told(_ask_page(asha, group, "?before=5&after=2")) == _refused(
+        "Ask for before or after, not both")
+    # Past both ends, and past what either database can hold as a number.
+    for far in (2 ** 31 - 1, 2 ** 31, 2 ** 63, 10 ** 30):
+        assert len(_ids(_page(asha, group, f"?before={far}"))) == 50
+        assert len(_ids(_page(asha, group, f"?after=-{far}"))) == 50
+        assert _ids(_page(asha, group, f"?after={far}")) == []
+        assert _ids(_page(asha, group, f"?before=-{far}")) == []
+    assert _ids(_page(asha, group, "?before=0")) == []
+    assert len(_ids(_page(asha, group, "?after=0"))) == 50
+
+
+def test_page_never_reaches_a_message_from_before_somebody_joined(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha)
+    early = [_say(db, group, asha, "about Ben") for _ in range(3)]
+    _send_invites(asha, group, [ben])
+    _answer(ben, group, "accept")
+    line = _lines(db, group)[-1][0]
+    reply = _say(db, group, asha, "as I said", reply_to_id=early[1])
+    chain = _say(db, group, asha, "and again", reply_to_id=reply)
+    theirs = [line, reply, chain]
+    for query in ("", "?limit=100", "?after=0", f"?after={early[0]}",
+                  f"?after=-{10 ** 30}", f"?before={10 ** 30}", "?after=-1"):
+        answer = _ask_page(ben, group, query)
+        assert "about Ben" not in answer.text
+        told = answer.json()
+        assert (_ids(told), told["replies"], told["has_more"]) == (
+            theirs, {}, False), query
+        # Not even that there was something to reply to.
+        assert [m["reply_to_id"] for m in told["messages"]] == [
+            None, None, reply]
+    for query in (f"?before={line}", f"?before={early[2]}", "?before=0"):
+        told = _page(ben, group, query)
+        assert (_ids(told), told["has_more"]) == ([], False), query
+    # The same in a quote that is itself a reply.
+    told = _page(ben, group, f"?after={reply}")
+    assert _ids(told) == [chain]
+    assert told["replies"][str(reply)]["reply_to_id"] is None
+    # Asha was there, and sees all of it.
+    told = _page(asha, group, f"?after={line}")
+    assert told["messages"][0]["reply_to_id"] == early[1]
+    assert told["replies"][str(early[1])]["text"] == "about Ben"
+    # With no joining point on record there is nothing at all.
+    _set_member(db, group, ben, first_message_id=None)
+    for query in ("", "?after=0", f"?before={chain + 1}"):
+        told = _page(ben, group, query)
+        assert (_ids(told), told["replies"], told["has_more"]) == (
+            [], {}, False)
+
+
+def test_page_for_somebody_who_came_back_starts_at_their_return(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    then = _say(db, group, ben, "while he was here", client_id="then")
+    answered = _say(db, group, ben, "to that", client_id="answered",
+                    reply_to_id=then)
+    assert _leave(ben, group).status_code == 200
+    _say(db, group, asha, "while he was away")
+    _set_member(db, group, ben, responded_at=_days_ago(30))
+    _send_invites(asha, group, [ben])
+    assert _answer(ben, group, "accept").status_code == 200
+    line = _lines(db, group)[-1][0]
+    told = _page(ben, group, "?after=0")
+    assert (_ids(told), told["has_more"], told["last_read_id"]) == (
+        [line], False, line)
+    after = _say(db, group, asha, "welcome back", reply_to_id=then)
+    told = _page(ben, group)
+    assert (_ids(told), told["replies"]) == ([line, after], {})
+    assert told["messages"][1]["reply_to_id"] is None
+    # One message alone goes by the same rule: here, his own sent again.
+    row = main._group_message_sent(db, group.id, ben.id, line, "answered")
+    assert (row["id"], row["reply_to_id"]) == (answered, None)
+
+
+def test_page_and_read_are_for_members_and_nobody_else_learns_of_it(db):
+    asha = _person(db)
+    invited, outsider, left, removed = (_person(db) for _ in range(4))
+    group, closed = (_reading_from_the_start(db, asha) for _ in range(2))
+    said = _say(db, group, asha)
+    _say(db, closed, asha)
+    for person, status in ((invited, "invited"), (left, "left"),
+                           (removed, "removed")):
+        _join(db, group, person, status=status, role="admin")
+        _set_member(db, group, person, first_message_id=1)
+    assert _close(asha, closed).status_code == 200
+    asks = (lambda p, g: _ask_page(p, g),
+            lambda p, g: _ask_page(p, g, f"?before={said + 1}"),
+            lambda p, g: _mark_read(p, g, said))
+    for person, where in ((invited, group), (outsider, group), (left, group),
+                          (removed, group), (asha, closed)):
+        for ask in asks:
+            refused = ask(person, where)
+            assert _told(refused) == NO_GROUP
+            assert refused.content == ask(person, "made-up").content
+    for person in (invited, left, removed):
+        assert _standing(db, group, person)["last_read_id"] is None
+    path = f"/api/connect/groups/{group.ref}"
+    assert client.get(f"{path}/messages").status_code == 401
+    assert client.post(f"{path}/read", json={"message_id": 1}).status_code == 401
+    # Somebody restricted may not send, but may read.
+    _restrict(db, asha)
+    assert _ids(_page(asha, group)) == [said]
+    assert _told(_mark_read(asha, group, said)) == _marked(said, 0)
+
+
+def test_page_hides_somebody_the_caller_blocked_from_the_caller_alone(db):
+    asha, ben, cy = _person(db), _person(db, "Ben"), _person(db, "Cy")
+    group = _reading_from_the_start(db, asha, ben, cy)
+    first = _say(db, group, ben, "c2VhbGVk", encrypted=True, key_version=1,
+                 client_id="first")
+    _say(db, group, asha, "from Asha", reply_to_id=first)
+    second = _say(db, group, ben, "more from Ben", reply_to_id=first)
+    _say(db, group, None, "renamed", kind="system", subject_id=ben.id)
+
+    def seen(person):
+        """The whole chat, then the end of it, which quotes `first`."""
+        return [_ask_page(person, group, q).content
+                for q in ("", f"?after={first}", "?limit=2")]
+
+    before = {p.id: seen(p) for p in (asha, ben, cy)}
+    _block(db, asha, ben)
+    # He is told exactly what he was told before.
+    assert seen(ben) == before[ben.id]
+    assert seen(cy) == before[cy.id]
+    told, was = _page(asha, group), json.loads(before[asha.id][0])
+    assert _ids(told) == _ids(was)
+    for now, then in zip(told["messages"], was["messages"]):
+        assert now == ({**then, **NOTHING, "sender": None, "hidden": True}
+                       if now["id"] in (first, second) else then)
+    # Nor is he shown by being quoted.
+    answer = _ask_page(asha, group, f"?after={first}")
+    assert "c2VhbGVk" not in answer.text and "more from" not in answer.text
+    quote = answer.json()["replies"][str(first)]
+    assert (quote["text"], quote["sender"], quote["hidden"]) == (
+        None, None, True)
+    # And what she says still reaches him, with her name on it.
+    said = _say(db, group, asha, "after the block")
+    last = _page(ben, group)["messages"][-1]
+    assert (last["id"], last["text"], last["sender"]["name"]) == (
+        said, "after the block", "Asha")
+
+
+def test_page_shows_deleted_erased_system_and_liked_messages(db):
+    asha, ben, cy = _person(db), _person(db, "Ben"), _person(db, "Cy")
+    group = _reading_from_the_start(db, asha, ben, cy)
+    when = main._now_str()
+    deleted = _say(db, group, ben, "c2VhbGVk", encrypted=True, key_version=1,
+                   deleted_at=when)
+    erased = _say(db, group, None, "from nobody")
+    joined = _say(db, group, None, "joined", kind="system", subject_id=ben.id)
+    gone = _say(db, group, cy, "from Cy")
+    liked = _say(db, group, ben, "liked", client_id="bens",
+                 reply_to_id=deleted)
+    db.add_all(main.ConnectGroupMessageLike(message_id=m, user_id=p.id)
+               for m, p in ((liked, asha), (liked, ben), (gone, ben)))
+    db.commit()
+    _account(db, cy, "Deleted")
+    told = _page(asha, group)
+    assert _ids(told) == [deleted, erased, joined, gone, liked]
+    a, b, c, d, e = told["messages"]
+    him = {"public_id": ben.handle, "name": "Ben", "photo_url": ben.photo}
+    assert {k: a[k] for k in (*NOTHING, "deleted", "sender")} == {
+        **NOTHING, "deleted": True, "sender": him}
+    assert (b["text"], b["sender"], b["subject"]) == ("from nobody", None, None)
+    assert (c["kind"], c["text"], c["sender"], c["subject"]) == (
+        "system", "joined", None, him)
+    assert (d["text"], d["sender"], d["likes"], d["liked"]) == (
+        "from Cy", None, 1, False)
+    assert (e["likes"], e["liked"], e["client_id"], e["reply_to_id"]) == (
+        2, True, None, deleted)
+    assert _page(ben, group)["messages"][-1]["client_id"] == "bens"
+    # Quoted from another page, it is still a message without its words.
+    told = _page(asha, group, "?limit=1")
+    assert _ids(told) == [liked]
+    assert told["replies"] == {str(deleted): a}
+
+
+def test_page_gives_sealed_text_exactly_as_it_was_sent(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    sealed = _seal(_keys(asha, group)[1]["1"], "the ferry at nine?")
+    sent = _sent(_send(asha, group, sealed))
+    last = _page(ben, group)["messages"][-1]
+    assert (last["id"], last["text"], last["encrypted"]) == (
+        sent["id"], sealed, True)
+    assert _opened(_keys(ben, group)[1][str(last["key_version"])],
+                   last["text"]) == "the ferry at nine?"
+    # Her own page holds the very answer that sending gave her.
+    assert _page(asha, group)["messages"][-1] == sent
+
+
+def test_page_copes_with_a_card_that_has_no_handle_yet(db):
+    """Giving it one commits, in the middle of building the answer."""
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha, ben)
+    ids = [_say(db, group, ben) for _ in range(2)]
+    _set_member(db, group, asha, last_read_id=ids[0])
+    db.query(main.ConnectProfile).filter_by(user_id=ben.id).update(
+        {"public_id": None})
+    db.commit()
+    told = _page(asha, group)
+    assert told["messages"][1]["sender"]["public_id"]
+    assert told["last_read_id"] == ids[0]
+
+
+def test_page_and_read_take_no_lock_and_page_costs_the_same(db, monkeypatch):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha, ben)
+    ids = [_say(db, group, ben) for _ in range(2)]
+    for _ in range(18):
+        ids.append(_say(db, group, ben, reply_to_id=ids[0]))
+    monkeypatch.setattr(main, "_PAIR_LOCK", None)    # taking it would fail
+    monkeypatch.setattr(main, "_lock_group", None)
+    _page(asha, group)
+    few = _queries(db, lambda: _page(asha, group, "?limit=2"))
+    assert _queries(db, lambda: _page(asha, group, "?limit=19")) == few
+    assert _told(_mark_read(asha, group, ids[-1])) == _marked(ids[-1], 0)
+
+
+def test_read_moves_forward_only_and_never_past_the_end(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group, other = (_reading_from_the_start(db, asha, ben) for _ in range(2))
+    assert _told(_mark_read(asha, group, 5)) == _marked(None, 0)
+    ids = []
+    for _ in range(4):
+        ids.append(_say(db, group, ben))
+        elsewhere = _say(db, other, ben)
+
+    def read(message_id, last, unread):
+        assert _told(_mark_read(asha, group, message_id)) == _marked(
+            last, unread), message_id
+        # The chat list and the page say the same.
+        (mine,) = [g for g in _list(asha)["groups"] if g["ref"] == group.ref]
+        assert mine["unread"] == unread
+        assert _page(asha, group)["last_read_id"] == last
+
+    for nothing in (0, -1, -10 ** 30):
+        read(nothing, None, 4)
+    read(ids[1], ids[1], 2)
+    read(ids[0], ids[1], 2)                      # never back
+    read(ids[1], ids[1], 2)
+    # Not one of this group's: up to the newest one before it.
+    assert ids[2] < ids[2] + 1 < ids[3]
+    read(ids[2] + 1, ids[2], 1)
+    for beyond in (elsewhere, 2 ** 31, 2 ** 63, 10 ** 30):
+        read(beyond, ids[3], 0)
+    # So what is said next still counts as new.
+    read(-1, ids[3], 0)
+    _say(db, group, ben)
+    read(ids[3], ids[3], 1)
+    # Nobody else is told, and it is her own place alone that moved.
+    assert _standing(db, group, ben)["last_read_id"] is None
+    assert _in_group(asha, "POST", group, "read").status_code == 422
+
+
+def test_read_never_starts_before_somebody_joined(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha)
+    early = _say(db, group, asha, "about Ben")
+    _join(db, group, ben)
+    _set_member(db, group, ben, first_message_id=early + 1)
+    assert _told(_mark_read(ben, group, early)) == _marked(None, 0)
+    assert _told(_mark_read(ben, group, 10 ** 30)) == _marked(None, 0)
+    after = _say(db, group, asha, "welcome")
+    assert _told(_mark_read(ben, group, early)) == _marked(None, 1)
+    assert _told(_mark_read(ben, group, after)) == _marked(after, 0)
+    # With no joining point on record there is nothing to have read.
+    _set_member(db, group, ben, first_message_id=None, last_read_id=None)
+    assert _told(_mark_read(ben, group, after)) == _marked(None, 0)
+
+
+@pytest.mark.parametrize("status", ["removed", "erased"])
+def test_read_by_somebody_removed_meanwhile_changes_nothing(
+        db, monkeypatch, status):
+    """There is no lock, so the write itself has to ask."""
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha, ben)
+    said = _say(db, group, asha)
+    look = main._group_messages_seen
+
+    def then_removed(*args, **how):
+        found = look(*args, **how)
+        with main.SessionLocal() as other:
+            theirs = other.query(main.ConnectGroupMember).filter_by(
+                group_id=group.id, user_id=ben.id)
+            if status == "erased":
+                theirs.delete()
+            else:
+                theirs.update({"status": status})
+            other.commit()
+        return found
+
+    monkeypatch.setattr(main, "_group_messages_seen", then_removed)
+    assert _told(_mark_read(ben, group, said)) == NO_GROUP
+    if status == "removed":
+        assert _standing(db, group, ben)["last_read_id"] is None
+
+
+@pg_only
+def test_read_twice_at_once_ends_at_the_later_message(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha, ben = _person(db), _person(db, "Ben")
+        group = _reading_from_the_start(db, asha, ben)
+        ids = [_say(db, group, ben) for _ in range(3)]
+        with monkeypatch.context() as racing:
+            answers = _together(
+                racing, *[lambda n=n: _mark_read(asha, group, n)
+                          for n in ids[:2]], at="_group_messages_seen")
+        assert [a.status_code for a in answers] == [200, 200], answers
+        assert _standing(db, group, asha)["last_read_id"] == ids[1]
+
+        # The earlier one waiting for the later one's row, which is the order
+        # that would take her back if it went by what it had read.
+        def later(session):
+            session.query(main.ConnectGroupMember).filter_by(
+                group_id=group.id, user_id=asha.id).update(
+                    {"last_read_id": ids[2]})
+
+        _set_member(db, group, asha, last_read_id=None)
+        answer = _overtaken_by(PG, later,
+                               lambda: _mark_read(asha, group, ids[0]))
+        assert _told(answer) == _marked(ids[2], 0)
+
+
+@pg_only
+def test_page_and_read_are_the_same_on_postgres(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        test_page_is_the_newest_or_what_is_before_or_after_a_message(db)
+        test_page_sizes_and_numbers_that_are_not_ones(db)
+        test_page_never_reaches_a_message_from_before_somebody_joined(db)
+        test_page_hides_somebody_the_caller_blocked_from_the_caller_alone(db)
+        test_page_shows_deleted_erased_system_and_liked_messages(db)
+        test_read_moves_forward_only_and_never_past_the_end(db)
+        test_read_never_starts_before_somebody_joined(db)

@@ -16945,8 +16945,10 @@ class ConnectGroupMessage(Base):
     """
     __tablename__ = "connect_group_messages"
     id = Column(Integer, primary_key=True, index=True)
+    # No index of its own: the one on (group_id, id) below starts with it, and
+    # given both, Postgres may read a whole chat by this one and sort it.
     group_id = Column(Integer, ForeignKey("connect_groups.id", ondelete="CASCADE"),
-                      index=True, nullable=False)
+                      nullable=False)
     # None for a system line, and for a message whose account was erased.
     sender_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"),
                        index=True, nullable=True)
@@ -21424,15 +21426,20 @@ def _group_likes(db: Session, uid: int, message_ids) -> dict:
             .filter(like.message_id.in_(message_ids))
             .group_by(like.message_id)}
 
-def _group_message_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
-                       people: dict, likes: Optional[dict] = None) -> dict:
+def _group_message_out(msg: "ConnectGroupMessage", uid: int,
+                       first: Optional[int], blocked: set, people: dict,
+                       likes: Optional[dict] = None) -> dict:
     """One message in a group's chat, or one line the server added, as the
-    member `uid` is shown it. `blocked` is _blocked_ids' answer for them,
-    `people` _people's for everybody who wrote one or whom a line is about, and
-    `likes` _group_likes', so a page asks for each once. `msg` may be a row of
-    its columns."""
+    member `uid` is shown it. `first` is their first_message_id, `blocked`
+    _blocked_ids' answer for them, `people` _people's for everybody who wrote
+    one or whom a line is about, and `likes` _group_likes', so a page asks for
+    each once. `msg` may be a row of its columns."""
     shown, mine = _group_text_out(msg, blocked), msg.sender_id == uid
     count, liked = (likes or {}).get(msg.id, (0, False))
+    # A reply to something from before they joined is shown as an ordinary
+    # message, so that nobody learns there was anything to reply to.
+    quotes = (msg.reply_to_id if msg.reply_to_id is not None
+              and first is not None and msg.reply_to_id >= first else None)
     return {"id": msg.id, "kind": msg.kind, "mine": mine,
             "sender": (None if shown["hidden"]
                        else people.get(msg.sender_id)),
@@ -21441,19 +21448,21 @@ def _group_message_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
             **shown,
             # For the phone to know its own message by, and nobody else's.
             "client_id": msg.client_id if mine else None,
-            "reply_to_id": msg.reply_to_id, "created_at": msg.created_at,
+            "reply_to_id": quotes, "created_at": msg.created_at,
             "edited_at": msg.edited_at, "likes": count, "liked": liked}
 
 def _group_message_sent(db: Session, group_id: int, uid: int,
-                        client_id: str) -> Optional[dict]:
+                        first: Optional[int], client_id: str
+                        ) -> Optional[dict]:
     """The answer for the message this account already sent to the group with
-    `client_id`, as it is now, or None if there is none."""
+    `client_id`, as it is now, or None if there is none. `first` is their
+    first_message_id."""
     # Columns, not a row, for the reason connect_groups gives.
     msg = db.query(*ConnectGroupMessage.__table__.columns).filter_by(
         group_id=group_id, sender_id=uid, client_id=client_id).first()
     if msg is None:
         return None
-    return _group_message_out(msg, uid, set(), _people(db, {uid}),
+    return _group_message_out(msg, uid, first, set(), _people(db, {uid}),
                               _group_likes(db, uid, [msg.id]))
 
 @app.post("/api/connect/groups/{ref}/messages")
@@ -21467,9 +21476,10 @@ def connect_group_send(ref: str, data: GroupMessageSchema, request: Request,
     client_id = (data.client_id or "").strip()
     if not _CLIENT_REF_RE.fullmatch(client_id):
         raise HTTPException(status_code=400, detail="Invalid request key")
-    group, _ = _group_for(db, uid, ref)
+    group, mine = _group_for(db, uid, ref)
     group_id = group.id
-    sent = _group_message_sent(db, group_id, uid, client_id)
+    sent = _group_message_sent(db, group_id, uid, mine.first_message_id,
+                               client_id)
     if sent is not None:
         return sent
     # One allowance for all their groups together.
@@ -21485,6 +21495,7 @@ def connect_group_send(ref: str, data: GroupMessageSchema, request: Request,
     # newer one: the message would be numbered after their line, so theirs to
     # read, and they could never open it (connect_group_accept).
     group, mine = _group_for(db, uid, ref, lock=True)
+    first = mine.first_message_id
     if data.key_version != group.key_version:
         raise _group_key_changed()
     if (data.reply_to_id is not None and _group_message_here(
@@ -21501,16 +21512,127 @@ def connect_group_send(ref: str, data: GroupMessageSchema, request: Request,
         db.add(msg)
         db.flush()
         # Before the commit, after which the row would be read again.
-        answer = _group_message_out(msg, uid, set(), people)
+        answer = _group_message_out(msg, uid, first, set(), people)
         db.commit()
     except IntegrityError:
         # The same message got in first on another request.
         db.rollback()
-        answer = _group_message_sent(db, group_id, uid, client_id)
+        answer = _group_message_sent(db, group_id, uid, first, client_id)
         if answer is None:
             # Or the caller's account was erased in between.
             raise HTTPException(status_code=409, detail="Please try again.")
     return answer
+
+_GROUP_PAGE_MAX = 100
+# The highest number a message can have, its column being 32 bits in Postgres.
+# Compared with a larger one Postgres gives up the index, and SQLite fails.
+_GROUP_MESSAGE_ID_MAX = 2 ** 31 - 1
+
+def _group_messages_seen(db: Session, mine: "ConnectGroupMember", limit: int,
+                         before: Optional[int] = None,
+                         after: Optional[int] = None) -> list:
+    """Up to `limit` of the messages that the member `mine` may see: those next
+    above `after`, or next below `before`, or the newest. Nearest first, as
+    rows of their columns. The one place that says where somebody's reading
+    starts, so nothing from before they joined can be asked for."""
+    msg, first = ConnectGroupMessage, mine.first_message_id
+    if first is None:
+        return []                        # none at all, as in connect_groups
+    low = first if after is None else max(first, after + 1)
+    high = (_GROUP_MESSAGE_ID_MAX if before is None
+            else min(before - 1, _GROUP_MESSAGE_ID_MAX))
+    if low > high:
+        return []
+    # In the order of (group_id, id), which one index has, so that a page costs
+    # the same wherever it is. With "this group" said plainly, Postgres drops
+    # it from the order and may walk through every group's messages by id: up
+    # to 120,000 pages read against 10, measured on a million messages. Hence
+    # the second number, which no group has. connect_groups' own way, a range
+    # over both columns, makes it misjudge how many there are, read the whole
+    # chat and sort it.
+    order = ((msg.group_id.desc(), msg.id.desc()) if after is None
+             else (msg.group_id, msg.id))
+    return (db.query(*msg.__table__.columns)
+              .filter(msg.group_id.in_((0, mine.group_id)),
+                      msg.id >= low, msg.id <= high)
+              .order_by(*order).limit(limit).all())
+
+@app.get("/api/connect/groups/{ref}/messages")
+def connect_group_messages(ref: str, request: Request,
+                           before: Optional[int] = None,
+                           after: Optional[int] = None,
+                           limit: Annotated[int, Query(ge=1)] = 50,
+                           db: Session = Depends(get_db)):
+    """A page of the chat, oldest first: the newest messages, or those next
+    before the one numbered `before`, or next after `after`, for a phone that
+    was away. `has_more` is about that same direction. Open to somebody
+    restricted, who may still read.
+
+    Asking for what is after a message misses nothing: messages are numbered
+    and saved under the group's lock, so none turns up later with a number
+    below one that was already there. Reading needs no lock itself."""
+    caller, uid = _group_caller(request, db)
+    if before is not None and after is not None:
+        raise HTTPException(status_code=400,
+                            detail="Ask for before or after, not both")
+    _, mine = _group_for(db, uid, ref)
+    # Kept as plain values: _people may commit, and `mine` be read again.
+    group_id, first = mine.group_id, mine.first_message_id
+    last_read_id = mine.last_read_id
+    limit = min(limit, _GROUP_PAGE_MAX)
+    rows = _group_messages_seen(db, mine, limit + 1, before, after)
+    has_more = len(rows) > limit
+    rows = sorted(rows[:limit], key=lambda m: m.id)
+
+    here = {m.id for m in rows}
+    msg = ConnectGroupMessage
+    quoted = db.query(*msg.__table__.columns).filter(
+        msg.group_id == group_id,
+        msg.id.in_({m.reply_to_id for m in rows if m.reply_to_id is not None
+                    and m.reply_to_id >= first} - here)).all()
+    shown = rows + quoted
+    blocked = _blocked_ids(db, caller)
+    likes = _group_likes(db, uid, [m.id for m in shown])
+    people = _people(db, {m.sender_id for m in shown}
+                     | {m.subject_id for m in shown})
+
+    def out(m):
+        return _group_message_out(m, uid, first, blocked, people, likes)
+
+    return {"messages": [out(m) for m in rows],
+            "replies": {str(m.id): out(m) for m in quoted},
+            "has_more": has_more, "last_read_id": last_read_id}
+
+class GroupReadSchema(BaseModel):
+    message_id: int
+
+@app.post("/api/connect/groups/{ref}/read")
+def connect_group_read(ref: str, data: GroupReadSchema, request: Request,
+                       db: Session = Depends(get_db)):
+    """The caller has read as far as this message, or the newest one before it
+    that they can see. Never moves back. Nobody else is told."""
+    caller, uid = _group_caller(request, db)
+    _, mine = _group_for(db, uid, ref)
+    upto = _group_messages_seen(db, mine, 1, before=data.message_id + 1)
+    if upto:
+        # Safe without a lock, because the write asks everything again itself,
+        # of the row as it is by then:
+        # - Of two at once, the later message wins whichever comes last.
+        # - Somebody removed in between is not active, so nothing is written.
+        # - Somebody who has also come back starts at their new joining line,
+        #   which is numbered above anything they could have read before.
+        row = ConnectGroupMember
+        db.query(row).filter(
+            row.id == mine.id, row.status == social_groups.ACTIVE,
+            func.coalesce(row.last_read_id, 0) < upto[0].id).update(
+                {"last_read_id": upto[0].id}, synchronize_session=False)
+    db.commit()
+    # Read again, after the commit: another of their phones may be further on,
+    # and somebody removed meanwhile gets the answer of anybody outside.
+    _, mine = _group_for(db, uid, ref)
+    unread = _group_unread(db, uid, [mine.group_id], _blocked_ids(db, caller))
+    return {"ok": True, "last_read_id": mine.last_read_id,
+            "unread": unread.get(mine.group_id, 0)}
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):

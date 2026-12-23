@@ -197,6 +197,45 @@ def test_more_groups_cost_no_more_queries(S, monkeypatch):
     assert first <= before + 45                # one write each, and no re-reading
 
 
+def test_more_messages_on_a_page_cost_no_more_queries(S, monkeypatch):
+    """Each from somebody else, liked, and quoting a message on no page."""
+    me = _groups(S, 1)
+    monkeypatch.setattr(main, "_group_caller", lambda request, db: (ME, me))
+    with S() as db:
+        group = db.query(main.ConnectGroup).order_by(main.ConnectGroup.id).first()
+        quoted = [main.ConnectGroupMessage(group_id=group.id, kind="text", text="early")
+                  for _ in range(100)]
+        db.add_all(quoted)
+        db.flush()
+        for early in quoted:
+            n = next(_seq)
+            _traveller(db, f"m{n}@growth.test")
+            db.flush()
+            sender = db.query(main.User.id).filter(
+                main.User.email == f"m{n}@growth.test").scalar()
+            said = main.ConnectGroupMessage(group_id=group.id, sender_id=sender,
+                                            kind="text", text="hello",
+                                            reply_to_id=early.id)
+            db.add(said)
+            db.flush()
+            db.add(main.ConnectGroupMessageLike(message_id=said.id, user_id=sender))
+        db.commit()
+        ref = group.ref
+
+    def read(limit):
+        return lambda db: main.connect_group_messages(ref, None, limit=limit, db=db)
+
+    _queries(S, read(100))       # every card gets its handle the first time it is seen
+    few, ten = _queries(S, read(10))
+    many, hundred = _queries(S, read(100))
+
+    for page, count in ((ten, 10), (hundred, 100)):
+        assert len(page["replies"]) == count and page["has_more"] is True
+        assert len({m["sender"]["public_id"] for m in page["messages"]}) == count
+        assert all(m["likes"] == 1 for m in page["messages"])
+    assert many == few
+
+
 def test_a_chat_shows_its_newest_message_and_its_own_unread_count(S):
     _people(S, 2)
     with S() as db:
