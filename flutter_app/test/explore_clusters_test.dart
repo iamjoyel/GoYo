@@ -138,6 +138,15 @@ void main() {
 
   final pins = find.byType(PinPicture);
 
+  /// The bubble [m] draws, inside what shrinks or fades it away, or null for
+  /// a spot's pin.
+  ClusterBubble? bubbleOf(Marker m) => switch (m.child) {
+    ScaleTransition(:final ClusterBubble child) => child,
+    FadeTransition(:final ClusterBubble child) => child,
+    GestureDetector(child: PinPicture()) => null,
+    final other => fail('a marker of neither kind: $other'),
+  };
+
   /// The index node a marker stands for, by its key: a place id for a pin, a
   /// node's key for a bubble. A faded bubble's key is the bright one's,
   /// marked ('faded', …), since both indexes number their groups from -1.
@@ -198,12 +207,12 @@ void main() {
             '${isDim ? 'faded ' : ''}marker $key is no node at level $level '
             'of the same rows',
       );
-      final child = m.child;
-      if (child is ClusterBubble) {
-        expect(child.count, node!.count, reason: 'bubble $key');
-        expect(child.dimmed, isDim, reason: 'bubble $key');
+      final bubble = bubbleOf(m);
+      expect(bubble?.count ?? 1, node!.count, reason: 'marker $key');
+      if (bubble != null) {
+        expect(bubble.dimmed, isDim, reason: 'bubble $key');
       }
-      for (final id in node!.ids) {
+      for (final id in node.ids) {
         expect(drawn.add(id), isTrue, reason: 'spot $id is drawn twice');
       }
     }
@@ -529,8 +538,8 @@ void main() {
       };
       ({ClusterBubble bubble, ClusterNode node})? best;
       for (final m in markersOf(tester)) {
-        final child = m.child;
-        if (child is! ClusterBubble || !reachable.contains(child)) continue;
+        final child = bubbleOf(m);
+        if (child == null || !reachable.contains(child)) continue;
         final node = nodes[nodeKeyOf(m)]!;
         if (best == null || node.count > best.node.count) {
           best = (bubble: child, node: node);
@@ -1042,6 +1051,12 @@ void main() {
         for (var i = 0; i < 18; i++) {
           await tester.pump(const Duration(milliseconds: 16));
           if (layerOf('spot-groups').evaluate().isEmpty) break;
+          // Not built yet: the pins come over the first frames.
+          final upper = find.descendant(
+            of: layerOf('spot-pins-faded'),
+            matching: find.byKey(const ValueKey(5021)),
+          );
+          if (i < 3 && upper.evaluate().isEmpty) continue;
           final under = opacityOf('spot-groups');
           final over = opacityOf('spot-pins-faded');
           expect(
@@ -1061,6 +1076,7 @@ void main() {
         await openAt(tester, 11, active: true, calm: true);
         controllerOf(tester).move(here, 12);
         await tester.pump();
+        await pumpFor(tester, 48);
         for (var i = 0; i < 20; i++) {
           expect(xOf(tester, 5010), closeTo(own, 1e-9));
           await tester.pump(const Duration(milliseconds: 16));
@@ -1258,10 +1274,10 @@ void main() {
           )
           .singleWhere((n) => n.ids.contains(saved));
       bool showsSaved(List<Marker> markers) {
-        final child = markers.singleWhere((m) => nodeKeyOf(m) == node.key).child;
-        return child is ClusterBubble
-            ? child.saved
-            : ((child as GestureDetector).child as dynamic).saved as bool;
+        final m = markers.singleWhere((m) => nodeKeyOf(m) == node.key);
+        final pin = m.child;
+        return bubbleOf(m)?.saved ??
+            ((pin as GestureDetector).child! as PinPicture).look.saved;
       }
 
       expect(showsSaved(before), isFalse);

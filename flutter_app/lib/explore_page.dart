@@ -1040,6 +1040,7 @@ class _ExplorePageState extends State<ExplorePage>
 
   /// The pins are there before they have reached their points.
   late final CurvedAnimation _pinFade;
+  late final Animation<double> _pinLeave = ReverseAnimation(_pinFade);
 
   /// The map's own pin, drawn once into the pictures every spot's is made of.
   final PinFrames _pinFrames = PinFrames((look) =>
@@ -1470,8 +1471,6 @@ class _ExplorePageState extends State<ExplorePage>
   /// [kClusterReveal] in. Both are held only while one turns into the other.
   List<Marker> _groupMarkers = const [];
 
-  /// How many of [_groupMarkers], from the first, a filter hides.
-  int _groupsFaded = 0;
   _PinLayer _brightPins = _noPins, _fadedPins = _noPins;
   static const _PinLayer _noPins = (markers: [], nodes: [], index: null);
 
@@ -1479,7 +1478,7 @@ class _ExplorePageState extends State<ExplorePage>
   ClusterPair? _markersPair;
   List<PlaceModel>? _markersPlaces;
   ({LatLngBounds? bounds, int level})? _markersView;
-  (int, int, bool)? _markersLook;
+  (int, int, bool, bool)? _markersLook;
 
   /// Chooses the markers for [_pinView]: the nodes of its level inside the
   /// view and a quarter screen past it, or the whole level before the map
@@ -1490,8 +1489,8 @@ class _ExplorePageState extends State<ExplorePage>
   /// has, and a kept marker keeps its element and its decoded photo. A new
   /// place list chooses again even before its clusters land, so no pin
   /// keeps a place the list has replaced. The look is the saved set, which
-  /// changes in place, and the theme, which the pins and bubbles read as
-  /// they build.
+  /// changes in place, the theme, which the pins and bubbles read as they
+  /// build, and how a bubble leaves.
   void _chooseMarkers() {
     final pair = _clusters.current;
     final view = _pinView.value;
@@ -1499,6 +1498,7 @@ class _ExplorePageState extends State<ExplorePage>
       Object.hashAllUnordered(_savedPlaceIds),
       _savedPlaceIds.length,
       GoYo.dark,
+      _globe.calm,
     );
     if (identical(pair, _markersPair) &&
         identical(view, _markersView) &&
@@ -1564,13 +1564,14 @@ class _ExplorePageState extends State<ExplorePage>
         // elsewhere: no pin, rather than one that opens a spot now gone.
         final place = byId[node.key];
         if (place == null) continue;
-        markers.add(_pinMarker(place, node, dimmed: dimmed, photos: photos));
+        // Under its own pin as the map opens: see [_spotLayers].
+        markers.add(_pinMarker(place, node,
+            dimmed: dimmed, photos: photos, fade: dimmed ? _pinLeave : null));
       }
     }
 
     final rest = pair.rest;
     if (rest != null) add(rest, dimmed: true);
-    _groupsFaded = markers.length;
     add(pair.match, dimmed: false);
     return markers;
   }
@@ -1607,40 +1608,31 @@ class _ExplorePageState extends State<ExplorePage>
   /// already has nowhere to go: its two pins lie on each other, and the one
   /// underneath stays as it is, so it never blinks. One a filter hides is
   /// see-through, and two of those would show darker, so its lower pin fades.
+  ///
+  /// The pins are built a third at a time over the first frames, while they
+  /// can hardly be seen: a city's worth at once held a frame. The bubbles are
+  /// there only while they can be seen, and leave without being built again.
   Widget _spotLayers() {
     _chooseMarkers();
     final t = _reveal.value;
-    final fade = _pinFade.value;
     // Asked for less motion, only the fade is left.
-    final calm = _globe.calm;
-    final glide = calm ? 1.0 : GoYoMotion.settleCurve.transform(t);
+    final glide = _globe.calm ? 1.0 : GoYoMotion.settleCurve.transform(t);
+    final share =
+        _reveal.status == AnimationStatus.forward ? math.min(1.0, t / 0.15) : 1.0;
     // What is on its way out takes no taps.
     Widget pins(String key, _PinLayer layer) => IgnorePointer(
           key: ValueKey(key),
           ignoring: !_revealed,
-          child: MarkerLayer(markers: _glided(layer, glide)),
+          child: MarkerLayer(markers: _glided(layer, glide, share)),
         );
-    Marker leaving(Marker m) => _copyOf(m,
-        child: calm || m.child is! ClusterBubble
-            ? Opacity(opacity: 1 - fade, child: m.child)
-            : Transform.scale(scale: 1 - fade, child: m.child));
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (!_revealed || t < 1)
+        if (_pinFade.value < 1)
           IgnorePointer(
             key: const ValueKey('spot-groups'),
             ignoring: _revealed,
-            child: MarkerLayer(
-              markers: fade == 0
-                  ? _groupMarkers
-                  : [
-                      for (final (i, m) in _groupMarkers.indexed)
-                        i < _groupsFaded || m.child is ClusterBubble
-                            ? leaving(m)
-                            : m,
-                    ],
-            ),
+            child: MarkerLayer(markers: _groupMarkers),
           ),
         if (_revealed || t > 0) ...[
           if (_fadedPins.markers.isNotEmpty)
@@ -1652,16 +1644,18 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   /// [layer]'s pins on the way from their bubbles, at [t] 0, to their own
-  /// points at 1, where the list is the very one the map had.
-  static List<Marker> _glided(_PinLayer layer, double t) {
-    if (t >= 1) return layer.markers;
+  /// points at 1, where the list is the very one the map had. Only the first
+  /// [share] of them.
+  static List<Marker> _glided(_PinLayer layer, double t, double share) {
+    if (t >= 1 && share >= 1) return layer.markers;
+    final count = (layer.nodes.length * share).ceil();
     return [
-      for (final (i, node) in layer.nodes.indexed)
+      for (final (i, node) in layer.nodes.take(count).indexed)
         if (layer.index?.groupOf(node.key) case final from?
             when !from.isSingle)
-          _copyOf(
+          _moved(
             layer.markers[i],
-            point: LatLng(
+            LatLng(
               PlaceClusterIndex.latOf(from.y + (node.y - from.y) * t),
               from.lon + (node.lon - from.lon) * t,
             ),
@@ -1671,13 +1665,13 @@ class _ExplorePageState extends State<ExplorePage>
     ];
   }
 
-  static Marker _copyOf(Marker m, {LatLng? point, Widget? child}) => Marker(
+  static Marker _moved(Marker m, LatLng to) => Marker(
         key: m.key,
-        point: point ?? m.point,
+        point: to,
         width: m.width,
         height: m.height,
         alignment: m.alignment,
-        child: child ?? m.child,
+        child: m.child,
       );
 
   /// One place's pin. Keyed by the place, so within a layer it keeps its
@@ -1755,14 +1749,20 @@ class _ExplorePageState extends State<ExplorePage>
         width: kClusterMarkerBox,
         height: kClusterMarkerBox,
         alignment: Alignment.center,
-        child: ClusterBubble(
+        child: _leaving(ClusterBubble(
           count: node.count,
           saved: node.ids.any(_savedPlaceIds.contains),
           dimmed: dimmed,
           semanticLabel: '${node.count} spots, zoom in',
           onTap: (_) => _onClusterTap(node),
-        ),
+        )),
       );
+
+  /// A bubble shrinks away as its pins come out of it, or only fades where
+  /// less motion is asked for.
+  Widget _leaving(Widget bubble) => _globe.calm
+      ? FadeTransition(opacity: _pinLeave, child: bubble)
+      : ScaleTransition(scale: _pinLeave, child: bubble);
 
   /// A bubble flies the map in until it comes apart (see
   /// [clusterFlightTarget]). A tap while the map is still flying just sets
