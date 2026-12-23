@@ -199,6 +199,7 @@ def _clean_up(db):
             synchronize_session=False)
     db.query(main.MediaDeletionJob).filter(main.MediaDeletionJob.reason.in_(
         ("group_erased", "group_photo_replaced", "group_photo_unsaved"))).delete()
+    db.query(main.AuditLog).filter_by(action="group_key_unwrap_failed").delete()
     db.commit()
     main._TOKEN_VERSIONS.clear()
 
@@ -3606,6 +3607,13 @@ def test_details_photo_mute_and_close_are_the_same_on_postgres(
 NO_KEYS = (500, {"detail": "Encryption keys are unavailable"})
 
 
+def _key_report(group, version):
+    """How main._audit is told that this version's key will not open."""
+    return (("system", "group_key_unwrap_failed"), {
+        "target": None, "detail": f"group {group.id} version {version}",
+        "ip": None, "severity": "critical"})
+
+
 def _ask_key(person, group):
     return _in_group(person, "POST", group, "key")
 
@@ -3797,8 +3805,7 @@ def test_key_of_an_older_version_that_will_not_open_is_left_out(
     before = _stored(db, group)
     assert _keys(asha, group) == (2, {"2": told["2"]})
     assert _stored(db, group) == before
-    assert noted == [(("system", "group_key_unwrap_failed"), {
-        "detail": f"group {group.id} version 1", "severity": "critical"})]
+    assert noted == [_key_report(group, 1)]
 
 
 def test_key_that_will_not_open_is_refused_as_in_a_one_to_one_chat(
@@ -3835,9 +3842,93 @@ def test_key_that_will_not_open_is_refused_as_in_a_one_to_one_chat(
     assert _stored(db, group) == before
     (chat, ours) = noted
     assert chat[0] == ("system", "chat_key_unwrap_failed")
-    assert ours == (("system", "group_key_unwrap_failed"), {
-        "detail": f"group {group.id} version {broken}",
-        "severity": "critical"})
+    assert ours == _key_report(group, broken)
+
+
+def _break_key(db, group, *versions):
+    """Store something that will not open in place of these versions' keys."""
+    db.query(main.ConnectGroupKey).filter(
+        main.ConnectGroupKey.group_id == group.id,
+        main.ConnectGroupKey.version.in_(versions)).update(
+            {"wrapped_key": "junk"}, synchronize_session=False)
+    db.commit()
+
+
+def test_key_that_will_not_open_is_reported_with_no_connection_in_hand(
+        db, sessions, monkeypatch):
+    """The report opens a session of its own. A few of these at once, each
+    holding a connection while it asked for another, would use up all there are
+    and stop the server; and with the group's lock held, the group with it."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    _keys(asha, group)
+    busy, took, lock = [], [], main._lock_group
+    monkeypatch.setattr(main, "_audit", lambda *a, **k: busy.append(
+        sessions[-1].in_transaction()))
+    monkeypatch.setattr(main, "_lock_group",
+                        lambda *a: (took.append(a), lock(*a))[1])
+
+    def ask():
+        """The answer, and whether the lock was taken for it."""
+        main._AUDIT_SEEN.clear()
+        took.clear()
+        return _ask_key(asha, group), bool(took)
+
+    # The current key, read without the lock.
+    _break_key(db, group, 1)
+    answer, locked = ask()
+    assert (_told(answer), locked, busy) == (NO_KEYS, False, [False])
+    # Saved by somebody else between the first look and the lock.
+    read, looks = main._group_keys, []
+
+    def not_yet(*args):
+        looks.append(args)
+        return {} if len(looks) == 1 else read(*args)
+
+    with monkeypatch.context() as late:
+        late.setattr(main, "_group_keys", not_yet)
+        answer, locked = ask()
+    assert (_told(answer), locked, busy) == (NO_KEYS, True, [False] * 2)
+    # An older one, as the current one is being made.
+    _remove(asha, group, ben)
+    answer, locked = ask()
+    assert (answer.status_code, set(answer.json()["keys"])) == (200, {"2"})
+    assert (locked, busy) == (True, [False] * 3)
+
+
+def test_key_that_will_not_open_is_reported_once_a_minute(db):
+    """Every phone in the group asks for the keys, and each report is an email
+    out of the few that critical ones share."""
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group, other = _made_by(db, asha, ben, cy), _made_by(db, asha, ben)
+
+    def reported(which):
+        db.rollback()
+        return sorted(row.detail for row in db.query(main.AuditLog).filter_by(
+            action="group_key_unwrap_failed").filter(
+                main.AuditLog.detail.like(f"group {which.id} version %")))
+
+    _keys(asha, group)
+    _remove(asha, group, ben)
+    _keys(asha, group)
+    _remove(asha, group, cy)
+    _keys(asha, other)
+    current = _keys(asha, group)[1]["3"]
+    _break_key(db, group, 1, 2)
+    _break_key(db, other, 1)
+    for _ in range(10):
+        assert _keys(asha, group) == (3, {"3": current})
+    both = [f"group {group.id} version {v}" for v in (1, 2)]
+    assert reported(group) == both
+    for _ in range(10):
+        assert _told(_ask_key(asha, other)) == NO_KEYS
+    assert reported(other) == [f"group {other.id} version 1"]
+    # One more version going bad is news.
+    _break_key(db, group, 3)
+    assert _told(_ask_key(asha, group)) == NO_KEYS
+    assert reported(group) == both + [f"group {group.id} version 3"]
 
 
 def test_key_is_there_again_once_the_servers_secret_is_put_right(

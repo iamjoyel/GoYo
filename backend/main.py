@@ -21243,6 +21243,25 @@ def _group_key(db: Session, group: "ConnectGroup",
     key or it will not open. Whether anybody may see it is not judged here."""
     return _group_keys(db, group, version, version).get(version)
 
+def _report_group_key(db: Session, group_id: int, versions) -> None:
+    """Tell the owner that these stored keys of a group will not open. The rows
+    are left alone, as in a one-to-one chat (_open_own_chat_key): a new key in
+    the place of one would make every message sealed with it unreadable for
+    good.
+
+    ENDS the transaction first, and with it any lock: the report opens a
+    session of its own, and requests that each held a connection while asking
+    for another could use up all there are. So call it last, with nothing left
+    to commit, and read no row afterwards.
+
+    Once a minute for each version, since every phone in the group asks."""
+    db.rollback()
+    for version in versions:
+        _audit_limited(f"group:{group_id}:{version}", "system",
+                       "group_key_unwrap_failed",
+                       detail=f"group {group_id} version {version}",
+                       severity="critical")
+
 @app.post("/api/connect/groups/{ref}/key")
 def connect_group_key(ref: str, request: Request,
                       db: Session = Depends(get_db)):
@@ -21262,7 +21281,8 @@ def connect_group_key(ref: str, request: Request,
     # first, which can only happen where the lock is a no-op.
     for lock in (False, True, True):
         group, mine = _group_for(db, uid, ref, lock=lock)
-        version, first = group.key_version, mine.first_key_version
+        group_id, version = group.id, group.key_version
+        first = mine.first_key_version
         # With no joining version on record, the current one and no more. One
         # that is above `version` means they joined after the group was read:
         # nothing is found, and the lock settles it.
@@ -21285,14 +21305,9 @@ def connect_group_key(ref: str, request: Request,
     else:
         raise HTTPException(status_code=500,
                             detail="Encryption keys are unavailable")
-    broken = [str(v) for v, raw in keys.items() if raw is None]
+    broken = [v for v, raw in keys.items() if raw is None]
     if broken:
-        # Report it and leave the row alone, as in a one-to-one chat
-        # (_open_own_chat_key). A new key in its place would make every message
-        # sealed with the old one unreadable for good.
-        _audit("system", "group_key_unwrap_failed",
-               detail=f"group {group.id} version {', '.join(broken)}",
-               severity="critical")
+        _report_group_key(db, group_id, broken)
         if keys[version] is None:
             raise HTTPException(status_code=500,
                                 detail="Encryption keys are unavailable")
