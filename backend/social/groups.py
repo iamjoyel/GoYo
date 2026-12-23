@@ -17,6 +17,7 @@ Pure module: standard library only (see social/__init__.py).
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from datetime import datetime, timedelta
 from typing import Iterable, Optional
@@ -160,6 +161,14 @@ _UNSEEN = frozenset({"Cc", "Cf", "Cs"})
 # them. They are kept only where there is something on both sides to join.
 _JOINERS = frozenset("\u200c\u200d")
 
+# The flags of England, Scotland and Wales: a black flag, then its region in
+# invisible letters. Only these spellings, because the same letters could hide
+# text anywhere else.
+_FLAGS = re.compile(
+    "(\U0001f3f4\U000e0067\U000e0062(?:\U000e0065\U000e006e\U000e0067"
+    "|\U000e0073\U000e0063\U000e0074|\U000e0077\U000e006c\U000e0073)"
+    "\U000e007f)")
+
 # Letters and symbols that draw nothing (Hangul fillers, the empty Braille
 # cell). Allowed in a name, but they cannot be all of it.
 _BLANK = frozenset("\u3164\u115f\u1160\uffa0\u2800")
@@ -195,9 +204,12 @@ def clean_name(raw) -> Optional[str]:
     instead of vanishing, or "Skye<newline>May" would turn into "SkyeMay"."""
     if not isinstance(raw, str):
         return None
-    seen = "".join(ch for ch in raw
-                   if ch.isspace() or ch in _JOINERS
-                   or unicodedata.category(ch) not in _UNSEEN)
+    # split() with a group puts every flag at an odd place in the list.
+    seen = "".join(part if n % 2 else "".join(
+                       ch for ch in part
+                       if ch.isspace() or ch in _JOINERS
+                       or unicodedata.category(ch) not in _UNSEEN)
+                   for n, part in enumerate(_FLAGS.split(raw)))
     # After the line above, so a joiner is judged by the neighbours it will
     # really have.
     seen = "".join(ch for i, ch in enumerate(seen)

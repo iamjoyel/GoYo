@@ -7,7 +7,7 @@ back from the module, so a rule cannot change without a test saying so.
 
 import ast
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -308,3 +308,40 @@ def test_the_package_imports_only_the_standard_library():
                 continue
             for name in names:
                 assert name.split(".")[0] in sys.stdlib_module_names, path.name
+
+
+# The flags of Scotland, England and Wales are a black flag followed by
+# invisible letters. Those letters are invisible everywhere else too, so only
+# these three spellings may keep them.
+_SCOTLAND = "\U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f"
+_ENGLAND = "\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f"
+_WALES = "\U0001f3f4\U000e0067\U000e0062\U000e0077\U000e006c\U000e0073\U000e007f"
+
+
+@pytest.mark.parametrize("flag", [_SCOTLAND, _ENGLAND, _WALES])
+def test_a_home_nation_flag_is_kept(flag):
+    assert groups.clean_name(f"{flag} Skye") == f"{flag} Skye"
+    assert groups.clean_name(flag) == flag
+
+
+def test_invisible_letters_anywhere_else_are_dropped():
+    hidden = "\U000e0068\U000e0069"
+    assert groups.clean_name(f"Skye{hidden}") == "Skye"
+    assert groups.clean_name(f"{_SCOTLAND}{hidden}") == _SCOTLAND
+    assert groups.clean_name(f"\U0001f3f4{hidden}\U000e007f") == "\U0001f3f4"
+
+
+def test_an_offset_is_converted_not_dropped():
+    """An hour short of the week, written in UTC-12: with the offset dropped
+    it reads as at least half a day older, and the wait would be over."""
+    now = datetime(2026, 12, 23, 12, 0, 0)
+    answered = (now - timedelta(days=6, hours=23)).astimezone(
+        timezone(timedelta(hours=-12)))
+    assert now - answered.replace(tzinfo=None) > timedelta(days=7)
+    assert groups.may_invite("declined", 1, answered.isoformat(),
+                             now.isoformat()) == "too_soon"
+
+
+def test_a_time_outside_the_calendar_is_unreadable_not_a_crash():
+    assert groups.may_invite("declined", 1, "0001-01-01T00:00:00+14:00",
+                             "2026-12-23T12:00:00") == "too_soon"
