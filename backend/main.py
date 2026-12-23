@@ -22788,15 +22788,18 @@ def _trip_copy(data: TripShareSchema) -> Tuple[Any, str, Optional[str]]:
             status_code=400,
             detail=("Give the trip a title of up to "
                     f"{_TRIP_TITLE_MAX} characters."))
+    if _says_banned_words(title):
+        raise HTTPException(status_code=400,
+                            detail="Trip title contains inappropriate language")
     # The app fills this in by itself, so one that cannot be shown is left out
     # and not refused: a trip need not say where it goes.
     destination = _fit_to_show(data.destination or "", _TRIP_TITLE_MAX)
-    if _says_banned_words(f"{title}\n{destination or ''}"):
-        raise HTTPException(status_code=400,
-                            detail="Trip title contains inappropriate language")
+    if destination and _says_banned_words(destination):
+        destination = None
     try:
         copy = shared_trip.build_copy(data.plan, data.payload,
-                                      include_stay=data.include_stay)
+                                      include_stay=data.include_stay,
+                                      unfit=_says_banned_words)
         hidden = data.include_stay is not True
         if hidden and shared_trip.reveals_stay(title, data.plan, data.payload):
             raise HTTPException(
@@ -22808,14 +22811,6 @@ def _trip_copy(data: TripShareSchema) -> Tuple[Any, str, Optional[str]]:
             destination = None
     except shared_trip.TripError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    # All at once, one to a line, so that no two names make a word together.
-    names = [((copy.payload or {}).get("area") or {}).get("name")]
-    for day in copy.plan["days"]:
-        names += [day.get("theme"), *(leg.get("name") for leg in day["legs"])]
-    if _says_banned_words("\n".join(filter(None, names))):
-        raise HTTPException(
-            status_code=400,
-            detail="A name in this trip contains inappropriate language")
     return copy, title, destination
 
 @app.post("/api/connect/trips")

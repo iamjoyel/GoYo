@@ -176,7 +176,7 @@ Every new route takes the account from the token (`_caller`, then the account's 
 
 ### Task 22 — Share a trip
 - **Files:** same two
-- **Change:** `POST /api/connect/trips` `{client_id, title, destination, plan, payload, include_stay, targets:[{match_id|group_ref, text, encrypted, key_version}]}`, 1–10 targets. All targets are checked first; then one copy, and one message with one target row per chat, in one commit. Title and place names get the word check.
+- **Change:** `POST /api/connect/trips` `{client_id, title, destination, plan, payload, include_stay, targets:[{match_id|group_ref, text, encrypted, key_version}]}`, 1–10 targets. All targets are checked first; then one copy, and one message with one target row per chat, in one commit. The title gets the word check; a place name, theme or destination that fails it is left out, because real places fail it too ("Dickens Museum").
 - **Verify:** BE `-k share`: someone else's chat, a blocked pair and a group they left are refused with nothing sent; repeated `client_id` sends once
 - **Done when:** a refusal leaves zero rows
 

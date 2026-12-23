@@ -66,12 +66,16 @@ class SharedTrip:
     text: str
 
 
-def build_copy(plan, payload, *, include_stay) -> SharedTrip:
+def build_copy(plan, payload, *, include_stay, unfit=None) -> SharedTrip:
     """The part of a trip that may be shared, or TripError.
 
     `payload` is the request the plan was built from, None or empty when the
     phone has none. The stay is hidden unless `include_stay` is exactly True:
-    a "false" that arrived as text must not show it."""
+    a "false" that arrived as text must not show it.
+
+    `unfit` says of a name whether it must not be shown, and one that must not
+    is left out. The trip is not refused for it: the phone fills the names in,
+    and a real place can have one that a word check takes for something else."""
     days = _days(plan)
     if payload is None:
         payload = {}
@@ -98,6 +102,14 @@ def build_copy(plan, payload, *, include_stay) -> SharedTrip:
     summary = plan.get("summary")
     mode = (_mode(summary.get("travel_mode") if isinstance(summary, dict) else None)
             or _mode(payload.get("travel_mode")))
+    if unfit:
+        named = [(day, "theme") for day in out_days]
+        named += [(leg, "name") for day in out_days for leg in day["legs"]]
+        for holder, key in named:
+            if key in holder and unfit(holder[key]):
+                del holder[key]
+        if request and unfit(request["area"]["name"]):
+            request = None      # an area cannot do without its name
     hops = [leg for day in out_days for leg in day["legs"] if "mode" in leg]
     if mode == "walking" and any(hop["mode"] == "transit" for hop in hops):
         # The planner takes transit on a walking trip only for somebody who

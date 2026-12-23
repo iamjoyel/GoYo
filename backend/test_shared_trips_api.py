@@ -550,21 +550,42 @@ def test_share_title_is_cleaned_and_required(db, told):
 @pytest.mark.parametrize("fields", [
     {"title": "A SECRETWORD sh1t trip"},
     {"title": "A SECRETWORD sh\u200bit trip"},
-    {"title": "A SECRETWORD sh\u3164it trip"},
-    {"destination": "SECRETWORD Shit Creek"},
-    {"plan": _plan("SECRETWORD Shit Creek")},
-    {"plan": _plan("SECRETWORD sh\u3164it creek")},
-    {"plan": _plan("SECRETWORD", theme="shit day")},
-    {"payload": _payload(area={
-        "name": "SECRETWORD Shit Creek", "osm_type": "relation", "osm_id": 1,
-        "bbox": [55.8, 56.0, -3.4, -3.0]})}])
-def test_share_refuses_rude_words_without_repeating_them(db, told, fields):
+    {"title": "A SECRETWORD sh\u3164it trip"}])
+def test_share_refuses_a_rude_title_without_repeating_it(db, told, fields):
     asha = _person(db)
     target = {"match_id": _pair(db, asha)[1], "text": "A trip"}
     answer = _nothing(db, told, lambda: _share(asha, target, **fields))
     assert answer.status_code == 400
     assert "inappropriate language" in answer.json()["detail"]
     assert "SECRETWORD" not in answer.text and "sh" not in answer.text.lower()
+
+
+def test_share_leaves_out_a_place_name_that_reads_as_rude(db, told):
+    """There is a Dickens Museum, and the phone fills these in by itself. So
+    the name goes and the trip does not."""
+    asha = _person(db)
+    target = {"match_id": _pair(db, asha)[1], "text": "A trip"}
+    plan = _plan("Dickens Museum", "sh\u3164it creek", "Calton Hill",
+                 theme="shit day", ids=(7,))
+    area = {"osm_type": "relation", "osm_id": 1, "bbox": [55.8, 56.0, -3.4, -3.0]}
+    trip = _shared(_share(asha, target, plan=plan, destination="Shit Creek",
+                          payload=_payload(area={"name": "Shit Creek", **area}))
+                   )["trip"]
+    assert trip["destination"] is None
+    row = db.query(main.SharedTrip).filter_by(ref=trip["ref"]).one()
+    kept = json.loads(row.copy_json)
+    assert kept["payload"] is None and "theme" not in kept["plan"]["days"][0]
+    # The first can still be named from its own row when the trip is opened.
+    spots = [leg for leg in kept["plan"]["days"][0]["legs"]
+             if leg["kind"] == "spot"]
+    assert [(leg.get("place_id"), leg.get("name")) for leg in spots] == [
+        (7, None), (None, None), (None, "Calton Hill")]
+    for word in ("Dickens", "creek", "Creek", "shit"):
+        assert word not in row.copy_json
+    trip = _shared(_share(asha, target, payload=_payload(
+        area={"name": "Edinburgh", **area})))["trip"]
+    row = db.query(main.SharedTrip).filter_by(ref=trip["ref"]).one()
+    assert json.loads(row.copy_json)["payload"]["area"]["name"] == "Edinburgh"
 
 
 def test_share_does_not_make_one_word_of_two_names(db, told):
