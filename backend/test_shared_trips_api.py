@@ -1515,6 +1515,61 @@ def test_card_stays_on_a_group_message_that_changes(anywhere, told):
     assert told.live and all("trip" not in e["message"] for _, e in told.live)
 
 
+def _numbered_alike(db):
+    """Give the one-to-one message and the group's that carry a trip one and
+    the same number, as two tables that count apart can."""
+    same = 1_000_000 + random.randrange(1_000_000)
+    for table in (main.ConnectMessage, main.ConnectGroupMessage):
+        assert db.query(table).filter(table.shared_trip_id.isnot(None)).update(
+            {"id": same}, synchronize_session=False) == 1
+    db.query(main.SharedTripTarget).update({"message_id": same})
+    db.commit()
+    return same
+
+
+def test_card_of_one_share_in_two_chats_whose_messages_are_numbered_alike(
+        anywhere, told):
+    """Here the trip is the same too, so only the chat tells them apart."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref = _shared(_share(asha, _to_chat(asha, chat),
+                         _to_group(asha, group)))["trip"]["ref"]
+    _numbered_alike(db)
+    target = main.SharedTripTarget
+    in_chat, in_group = (db.query(target.id).filter(c.isnot(None)).scalar()
+                         for c in (target.match_id, target.group_id))
+    assert _open(db) == {in_chat, in_group}
+    mine = db.query(target).filter_by(id=in_chat)
+    mine.update({"revoked_at": NOW})
+    db.commit()
+    assert _open(db) == {in_group}
+    assert _cards(ben, chat)["shared"] is False
+    assert _cards(ben, group)["shared"] is True
+    assert _opened(ben, ref)["shared"] is True
+    mine.update({"revoked_at": None})
+    db.query(main.ConnectMessage).filter_by(match_id=chat).update(
+        {"deleted_at": NOW})
+    db.commit()
+    assert _open(db) == {in_group}
+    assert _cards(ben, group)["shared"] is True
+
+
+def test_card_needs_its_message_to_carry_that_very_trip(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    for where in (chat, group):
+        _shared(_share(asha, _target_in(asha, where)))
+    assert len(_open(db)) == 2
+    first, second = [i for (i,) in db.query(main.SharedTrip.id).order_by(
+        main.SharedTrip.id)]
+    for table, other in ((main.ConnectMessage, second),
+                         (main.ConnectGroupMessage, first)):
+        db.query(table).filter(table.shared_trip_id.isnot(None)).update(
+            {"shared_trip_id": other}, synchronize_session=False)
+    db.commit()
+    assert _open(db) == set()
+
+
 def test_cards_cost_one_query_however_many_and_none_without(anywhere, told):
     db = anywhere
     asha, ben, chat, group = _both(db)
@@ -1545,3 +1600,776 @@ def test_cards_cost_one_query_however_many_and_none_without(anywhere, told):
         finally:
             event.remove(db.get_bind(), "before_cursor_execute", note)
     assert seen and not any("copy_json" in statement for statement in seen)
+
+
+# ── Opening a trip ───────────────────────────────────────────────────────────
+
+def _get(person, ref):
+    return client.get(f"/api/connect/trips/{ref}", headers=_headers(person))
+
+
+def _opened(person, ref):
+    """The whole trip, as this person's phone is given it."""
+    answer = _get(person, ref)
+    assert answer.status_code == 200, answer.text
+    for secret in ("@", "1990-04-17", "Surname", "owner", "vegan"):
+        assert secret not in answer.text, secret
+    return answer.json()
+
+
+def _not_found(person, ref):
+    """Refused, and to the byte as a trip that never was is."""
+    refused, made_up = _get(person, ref), _get(person, uuid.uuid4().hex)
+    assert (refused.status_code, refused.content) == (
+        404, b'{"detail":"Trip not found"}')
+    assert (made_up.status_code, made_up.content) == (404, refused.content)
+    drop = ("date", "x-request-id", "x-response-time")
+    assert [h for h in refused.headers.items() if h[0] not in drop] == [
+        h for h in made_up.headers.items() if h[0] not in drop]
+
+
+def _sent_there(person, *chats, **fields):
+    """(the trip's ref, {"chat" or "group": the message that carries it})"""
+    answer = _shared(_share(person, *(_target_in(person, c) for c in chats),
+                            **fields))
+    return answer["trip"]["ref"], {
+        "chat" if isinstance(c, int) else "group": s["message"]["id"]
+        for c, s in zip(chats, answer["sent"])}
+
+
+def _stop(person, ref, kind, message_id):
+    return client.delete(
+        f"/api/connect/trips/{ref}/targets/{kind}/{message_id}",
+        headers=_headers(person))
+
+
+def _stopped(person, ref, sent, kind):
+    answer = _stop(person, ref, kind, sent[kind])
+    assert (answer.status_code, answer.json()) == (200, {"ok": True}), answer.text
+
+
+def test_open_gives_the_whole_trip_to_whoever_was_sent_it(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    cy = _friend(db, asha, "Cyprian")
+    assert _send_invites(asha, group, [cy]).status_code == 200
+    assert _answer(cy, group, "accept").status_code == 200
+    spot = _place(db)
+    _picture(db, spot, place_name="Calton Hill")
+    plan, payload = _plan("Calton Hill", ids=(spot,)), _payload(
+        area={"name": "City of Edinburgh", "osm_type": "relation",
+              "osm_id": 1920901, "bbox": [55.8, 56.0, -3.4, -3.0]})
+    ref, _ = _sent_there(asha, group, plan=plan, payload=payload)
+    kept = shared_trip.build_copy(plan, payload, include_stay=False)
+    whole = _opened(cy, ref)
+    # All of it, and nothing else: not who sent it, nor where else it went.
+    place = whole.pop("places")
+    assert whole == {
+        "ref": ref, "title": "Spring in Edinburgh", "destination": "Edinburgh",
+        "start_date": "2027-05-01", "end_date": "2027-05-01", "days": 1,
+        "cover_url": "/uploads/spot.jpg", "shared": True, "mine": False,
+        "plan": kept.plan, "payload": kept.payload}
+    assert whole["payload"]["area"]["osm_id"] == 1920901
+    assert [p["id"] for p in place] == [spot]
+    assert _opened(asha, ref) == {**whole, "mine": True, "places": place}
+    assert "no-store" in _get(cy, ref).headers["cache-control"]
+
+
+def test_open_in_a_one_to_one_chat_is_for_the_two_of_them(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    dee = _friend(db, asha, "Deepika")
+    _match(db, ben, dee)
+    ref, _ = _sent_there(asha, chat)
+    assert _opened(ben, ref)["mine"] is False
+    # A friend of both who knows the ref, and somebody who knows nobody.
+    for outsider in (dee, _person(db, "Zeb")):
+        _not_found(outsider, ref)
+    for odd in ("%20", "%00", "a%00b", ref.swapcase(), "x" * 3000, "..%2f" + ref,
+                "%ED%A0%80", "%F0%9F%8F%94"):
+        assert _get(ben, odd).status_code in (400, 404), odd
+
+
+@pytest.mark.parametrize("why", [
+    "removed", "left", "declined", "invited", "closed", "never in it",
+    "joined after", "no starting point", "blocked the sender"])
+def test_open_from_a_group_ends_with_reading_it(anywhere, told, why):
+    db = anywhere
+    asha, ben, _, group = _both(db)
+    ref, sent = _sent_there(asha, group)
+    whole = _opened(ben, ref)
+    reader = ben
+    if why == "removed":
+        assert _remove(asha, group, ben).status_code == 200
+    elif why == "left":
+        assert _leave(ben, group).status_code == 200
+    elif why == "closed":
+        assert _close(asha, group).status_code == 200
+    elif why == "declined":
+        _set_member(db, group, ben, status="declined")
+    elif why == "invited":
+        reader = _friend(db, asha, "Cyprian")
+        assert _send_invites(asha, group, [reader]).status_code == 200
+    elif why == "never in it":
+        reader = _friend(db, asha, "Cyprian")
+    elif why == "joined after":
+        reader = _friend(db, asha, "Cyprian")
+        assert _send_invites(asha, group, [reader]).status_code == 200
+        assert _answer(reader, group, "accept").status_code == 200
+    elif why == "no starting point":
+        _set_member(db, group, ben, first_message_id=None)
+    else:
+        _block(db, ben, asha)
+    _not_found(reader, ref)
+    assert _opened(asha, ref) == {**whole, "mine": True}
+    if why == "invited":
+        # They read from their own joining line, which came after it.
+        assert _answer(reader, group, "accept").status_code == 200
+        _not_found(reader, ref)
+    if why == "joined after":
+        # From the very message that carries it, they would.
+        for first, status in ((sent["group"] + 1, 404), (sent["group"], 200)):
+            _set_member(db, group, reader, first_message_id=first)
+            assert _get(reader, ref).status_code == status
+
+
+def test_open_by_somebody_the_sender_blocked_goes_on_in_a_group(anywhere, told):
+    """...or they would learn of it. A one-to-one chat closes for both."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    in_chat, in_group = (_sent_there(asha, c)[0] for c in (chat, group))
+    in_both, _ = _sent_there(asha, chat, group)
+    _block(db, asha, ben)
+    _not_found(ben, in_chat)
+    assert _opened(ben, in_group)["shared"] and _opened(ben, in_both)["shared"]
+    db.query(main.ConnectBlock).filter_by(blocker_email=asha.email).delete()
+    _block(db, ben, asha)
+    for ref in (in_chat, in_group, in_both):
+        _not_found(ben, ref)
+        assert _opened(asha, ref)["mine"] is True
+    db.query(main.ConnectBlock).filter_by(blocker_email=ben.email).delete()
+    db.commit()
+    for ref in (in_chat, in_group, in_both):
+        assert _opened(ben, ref)["shared"] is True
+
+
+def test_open_stops_at_a_block_however_the_address_is_spelled(db, told):
+    asha, ben, chat, _ = _both(db)
+    spelled = asha.email.replace("@groups", "@Groups")
+    db.query(main.User).filter_by(id=asha.id).update({"email": spelled})
+    for side in ("user_a", "user_b"):
+        db.query(main.ConnectMatch).filter_by(**{side: asha.email}).update(
+            {side: spelled})
+    db.query(main.ConnectMessage).delete()
+    db.commit()
+    main._TOKEN_VERSIONS.clear()
+    asha = SimpleNamespace(**{**vars(asha), "email": spelled})
+    to_her, _ = _sent_there(ben, chat)
+    to_him, _ = _sent_there(asha, chat)
+    # Stored in lower case, whoever blocks.
+    stored = SimpleNamespace(email=spelled.lower())
+    for blocker, blocked in ((ben, stored), (stored, ben)):
+        assert _opened(asha, to_her)["shared"] is True
+        assert _opened(ben, to_him)["shared"] is True
+        _block(db, blocker, blocked)
+        _not_found(asha, to_her)
+        _not_found(ben, to_him)
+        db.query(main.ConnectBlock).filter_by(
+            blocker_email=blocker.email).delete()
+        db.commit()
+    db.query(main.ConnectMatch).filter_by(id=chat).delete()
+    db.commit()
+
+
+@pytest.mark.parametrize("change", ["Deleted", "Suspended", "under age"])
+@pytest.mark.parametrize("where", ["chat", "group"])
+def test_open_needs_the_owner_and_comes_back_with_them(anywhere, told, where,
+                                                       change):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, _ = _sent_there(asha, chat if where == "chat" else group)
+    whole = _opened(ben, ref)
+    db.query(main.User).filter_by(id=asha.id).update(
+        {"dob": "2015-01-01"} if change == "under age" else {"status": change})
+    db.commit()
+    main._TOKEN_VERSIONS.clear()
+    _not_found(ben, ref)
+    # Their own session is ended by the routes that do these. One that was not
+    # must open nothing either.
+    assert _get(asha, ref).status_code == (403 if change == "under age" else 404)
+    db.query(main.User).filter_by(id=asha.id).update(
+        {"status": "Active", "dob": "1990-04-17"})
+    db.commit()
+    main._TOKEN_VERSIONS.clear()
+    assert _opened(ben, ref) == whole
+    # Erased for good, with the trip.
+    db.query(main.SharedTripTarget).delete()
+    db.query(main.SharedTrip).delete()
+    db.commit()
+    _not_found(ben, ref)
+    _not_found(asha, ref)
+
+
+@pytest.mark.parametrize("where", ["chat", "group"])
+def test_open_is_not_for_an_account_that_is_not_active(anywhere, told, where):
+    """A request that was on its way when the account was deleted."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, _ = _sent_there(asha, chat if where == "chat" else group)
+    for status in ("Deleted", "Suspended"):
+        _account(db, ben, status)
+        _not_found(ben, ref)
+    _account(db, ben, "Active")
+    assert _opened(ben, ref)["shared"] is True
+
+
+def test_open_is_for_adults_with_a_card(db, told):
+    """As the rest of Connect answers them, about any trip or none."""
+    asha, ben, chat, _ = _both(db)
+    ref, _ = _sent_there(asha, chat)
+    assert client.get(f"/api/connect/trips/{ref}").status_code == 401
+    db.query(main.User).filter_by(id=ben.id).update({"dob": "2015-01-01"})
+    db.commit()
+    for trip in (ref, uuid.uuid4().hex):
+        answer = _get(ben, trip)
+        assert (answer.status_code, answer.json()) == (
+            403, {"detail": main.CONNECT_ADULTS_ONLY})
+    cardless = _person(db, card=False)
+    assert _get(cardless, ref).content == _get(cardless, "x").content
+    assert _get(cardless, ref).status_code == 404
+
+
+def test_open_to_somebody_restricted_as_messages_are(db, told):
+    asha, ben, chat, group = _both(db)
+    ref, _ = _sent_there(asha, chat, group)
+    whole = _opened(ben, ref)
+    _restrict(db, ben)
+    _restrict(db, asha)
+    assert _opened(ben, ref) == whole
+    assert _opened(asha, ref)["mine"] is True
+
+
+@pytest.mark.parametrize("where", ["chat", "group"])
+def test_open_ends_with_the_message_that_carries_it(anywhere, told, where):
+    """...deleted by a release that sets nothing else, or expired."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, sent = _sent_there(asha, chat if where == "chat" else group)
+    table = main.ConnectMessage if where == "chat" else main.ConnectGroupMessage
+    row = db.query(table).filter_by(id=sent[where])
+    for shared_trip_id in (None, 2 ** 31 - 1):
+        was = db.query(table.shared_trip_id).filter_by(id=sent[where]).scalar()
+        row.update({"shared_trip_id": shared_trip_id})
+        db.commit()
+        _not_found(ben, ref)
+        row.update({"shared_trip_id": was})
+        db.commit()
+    assert _opened(ben, ref)["shared"] is True
+    row.update({"deleted_at": NOW})
+    db.commit()
+    _not_found(ben, ref)
+    row.delete()
+    db.commit()
+    _not_found(ben, ref)
+    assert _opened(asha, ref)["shared"] is True
+
+
+# ── Opening a trip: its spots ────────────────────────────────────────────────
+
+def test_open_describes_its_spots_as_the_app_reads_a_place(anywhere, told):
+    db = anywhere
+    asha, ben, chat, _ = _both(db)
+    first, second = _place(db), _place(db)
+    kinds = [main.Category(name=f"{n} {uuid.uuid4().hex}", icon_name="hill",
+                           points=20, large_area=True) for n in "BA"]
+    _picture(db, second, place_name="Arthur's Seat", description="A hill",
+             rating=4.5, num_ratings=12, seed_rating=4.0, seed_count=9,
+             is_paid=True, opening_time="09:00", closing_time="17:00",
+             trailheads_enabled=None)
+    db.get(main.Place, second).categories = kinds
+    db.commit()
+    ref, _ = _sent_there(asha, chat, plan=_plan(
+        "Old name", "Fairy Glen", "Old name", ids=(second, first, second)))
+    try:
+        spot, other = _opened(ben, ref)["places"]     # in the order they come
+        db.expire_all()
+        row = db.get(main.Place, second)
+        assert spot == {
+            "id": second, "place_name": "Arthur's Seat",
+            "latitude": row.latitude, "longitude": row.longitude,
+            "image_url": "/uploads/spot.jpg", "description": "A hill",
+            "rating": 4.5, "num_ratings": 12, "status": "approved",
+            "is_paid": True, "opening_time": "09:00", "closing_time": "17:00",
+            "is_24_hours": False, "trailheads_enabled": False,
+            "categories": [{
+                "id": c.id, "name": c.name, "icon_name": "hill",
+                "default_spending_minutes": 60, "points": 20,
+                "large_area": True} for c in sorted(kinds, key=lambda c: c.id)]}
+        assert (other["id"], other["categories"]) == (first, [])
+        # As they are now, while the copy keeps the name it was shared with.
+        assert [leg.get("name") for leg in _spots(_opened(ben, ref))] == [
+            "Old name", "Fairy Glen", "Old name"]
+    finally:
+        db.rollback()
+        db.get(main.Place, second).categories = []
+        db.commit()
+        db.query(main.Category).filter(
+            main.Category.id.in_([c.id for c in kinds])).delete()
+        db.commit()
+
+
+def _spots(trip):
+    return [leg for day in trip["plan"]["days"] for leg in day["legs"]
+            if leg["kind"] == "spot"]
+
+
+def test_open_tells_nothing_new_of_a_spot_they_may_not_see(anywhere, told):
+    """It keeps what the copy holds. Pending is for whoever added it."""
+    db = anywhere
+    asha, ben, chat, _ = _both(db)
+    spot = _place(db)
+    _picture(db, spot, place_name="Live name")
+    ref, _ = _sent_there(asha, chat, plan=_plan("Kept name", ids=(spot,)))
+    for status, author, seen in (
+            ("approved", "x@groups.test", (True, True)),
+            ("pending", asha.email.upper(), (True, False)),
+            ("pending", ben.email, (False, True)),
+            ("pending", "", (False, False)), ("pending", None, (False, False)),
+            ("rejected", ben.email, (False, False)), (None, None, (False, False))):
+        _picture(db, spot, status=status, created_by=author)
+        for person, sees in zip((asha, ben), seen):
+            trip = _opened(person, ref)
+            assert [p["place_name"] for p in trip["places"]] == ["Live name"] * sees
+            assert (trip["cover_url"] is not None) is (status == "approved")
+            leg, = _spots(trip)
+            assert (leg["name"], leg["place_id"], leg["lat"]) == (
+                "Kept name", spot, 57.5)
+            if not sees:
+                assert "Live name" not in str(trip) and "spot.jpg" not in str(trip)
+    db.query(main.Place).filter_by(id=spot).delete()
+    db.commit()
+    trip = _opened(ben, ref)
+    assert (trip["places"], trip["cover_url"]) == ([], None)
+    assert _spots(trip)[0]["name"] == "Kept name"
+
+
+def test_open_gives_a_spot_left_nameless_the_name_of_its_place(anywhere, told):
+    """Its name read as rude, so the copy has none (build_copy)."""
+    db = anywhere
+    asha, ben, chat, _ = _both(db)
+    rude, hidden = _place(db), _place(db)
+    _picture(db, rude, place_name="Dickens Museum")
+    _picture(db, hidden, place_name="Dickens House")
+    ref, _ = _sent_there(asha, chat, plan=_plan(
+        "Dickens Museum", "Dickens House", "Dickens Way", ids=(rude, hidden)))
+    names = lambda: [leg.get("name") for leg in _spots(_opened(ben, ref))]
+    assert names() == ["Dickens Museum", "Dickens House", None]
+    _picture(db, hidden, status="rejected")
+    assert names() == ["Dickens Museum", None, None]
+    _picture(db, rude, place_name="")
+    assert names() == [None, None, None]
+
+
+def test_open_never_says_where_they_stay(anywhere, told):
+    """Neither by a name looked up now nor by a number to look it up with: a
+    spot without a name among others that have one would say why."""
+    db = anywhere
+    asha, ben, chat, _ = _both(db)
+    names = ("Balmoral Clock Tower", "Calton Hill", "", "The Bálmoral Bar")
+    ids = [_place(db) for _ in names]
+    for place_id, name in zip(ids, names):
+        _picture(db, place_id, url=f"/uploads/{place_id}.jpg",
+                 place_name=name or "Balmoral Spa")
+    # Not where chance put it, whose figures could read as the stay's.
+    _picture(db, ids[1], url=f"/uploads/{ids[1]}.jpg", latitude=12.5,
+             longitude=77.25, place_name="Calton Hill")
+    # And one that is the stay itself, by where it is.
+    stay = _place(db)
+    _picture(db, stay, place_name="Rooms with a view")
+    plan = _plan(*names, ids=ids)
+    plan["days"][0]["legs"].insert(3, {
+        "kind": "spot", "name": "Rooms with a view", "place_id": stay,
+        "lat": 55.9528, "lon": -3.1896})
+    ref, _ = _sent_there(asha, chat, plan=plan)
+    for person in (asha, ben):
+        trip = _opened(person, ref)
+        said = json.dumps(trip, ensure_ascii=False)
+        for secret in ("almoral", "Princes", "55.95", "3.189", "1.37", "09:07",
+                       "Rooms"):
+            assert secret not in said, secret
+        assert [p["id"] for p in trip["places"]] == [ids[1]]
+        assert [(leg.get("name"), leg.get("place_id")) for leg in _spots(trip)
+                if leg.get("name")] == [("Calton Hill", ids[1])]
+        assert not any("place_id" in leg for leg in _spots(trip)
+                       if "name" not in leg)
+        # Nor is the picture of one of them on the card.
+        assert trip["cover_url"] == f"/uploads/{ids[1]}.jpg"
+        assert _cards(person, chat)["cover_url"] == trip["cover_url"]
+    # Included, all of them are there.
+    ref, _ = _sent_there(asha, chat, plan=plan, include_stay=True)
+    assert len(_opened(ben, ref)["places"]) == 5
+
+
+def test_open_costs_the_same_for_a_hundred_spots(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+
+    def cost(count):
+        ids = [_place(db) for _ in range(count)]
+        days = [_plan(*[f"Spot {i}" for i in ids[n:n + 50]], ids=ids[n:n + 50])
+                ["days"][0] for n in range(0, max(count, 1), 50)]
+        for n, day in enumerate(days):
+            day["date"] = f"2027-05-{n + 1:02}"
+        ref, _ = _sent_there(asha, chat, group, plan={"days": days})
+        _get(ben, ref)
+        assert len(_opened(ben, ref)["places"]) == count
+        return _queries(db, lambda: _get(ben, ref))
+
+    assert cost(100) == cost(1)
+
+
+def test_open_asks_the_same_whoever_is_refused(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, sent = _sent_there(asha, chat, group)
+    dee = _person(db, "Dee")
+    _get(ben, ref), _get(dee, ref)
+
+    def cost(person, trip):
+        assert _get(person, trip).status_code == 404
+        return _queries(db, lambda: _get(person, trip))
+
+    usual = cost(dee, uuid.uuid4().hex)
+    assert cost(dee, ref) == usual
+    for kind in sent:
+        _stopped(asha, ref, sent, kind)
+    assert cost(ben, ref) == usual
+    _block(db, ben, asha)
+    assert cost(ben, ref) == usual
+
+
+def test_open_reads_no_copy_for_whoever_may_not(db, told, monkeypatch):
+    asha, ben, chat, _ = _both(db)
+    ref, _ = _sent_there(asha, chat)
+    dee, loads, read = _person(db, "Dee"), json.loads, []
+
+    def note(text, **how):
+        read.append(str(text))
+        return loads(text, **how)
+
+    monkeypatch.setattr(main.pyjson, "loads", note)
+    assert _get(dee, ref).status_code == 404
+    assert not any('"legs"' in text for text in read)
+    assert _get(ben, ref).status_code == 200
+    assert any('"legs"' in text for text in read)
+
+
+def test_open_has_an_allowance(db, told, monkeypatch):
+    asha, ben, chat, _ = _both(db)
+    ref, _ = _sent_there(asha, chat)
+    monkeypatch.setattr(main, "_TRIP_OPENS_PER_HOUR", 3)
+    for trip in (ref, "made-up", ref):       # a guess counts like any other
+        assert _get(ben, trip).status_code in (200, 404)
+    for trip in (ref, "made-up"):
+        answer = _get(ben, trip)
+        assert answer.status_code == 429 and "retry-after" in answer.headers
+    assert _get(asha, ref).status_code == 200
+
+
+# ── Stopping ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("where", ["chat", "group"])
+def test_stop_ends_it_in_that_chat_alone(anywhere, told, where):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    cy = _friend(db, asha, "Cyprian")
+    cys = db.query(main.func.max(main.ConnectMatch.id)).scalar()
+    ref, sent = _sent_there(asha, chat, group)
+    both, _ = _sent_there(asha, cys)
+    here, there = (chat, group) if where == "chat" else (group, chat)
+    other = "group" if where == "chat" else "chat"
+    _stopped(asha, ref, sent, where)
+    assert _cards(ben, there)["shared"] is True
+    assert [c["shared"] for c in (_cards(p, here) for p in (asha, ben))] == [
+        False, False]
+    # Ben still has it in the other one, and Cy never did.
+    assert _opened(ben, ref)["shared"] is True
+    _not_found(cy, ref)
+    _stopped(asha, ref, sent, other)
+    _not_found(ben, ref)
+    assert _opened(asha, ref)["mine"] is True
+    assert _opened(cy, both)["shared"] is True          # another trip
+
+
+def test_stop_leaves_the_other_trips_in_that_chat(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    first, second = (_sent_there(asha, chat, group) for _ in range(2))
+    for kind in ("chat", "group"):
+        _stopped(asha, *first, kind)
+    _not_found(ben, first[0])
+    assert _opened(ben, second[0])["shared"] is True
+    assert len(_open(db)) == 2
+    assert _delete(asha, chat, second[1]["chat"]).status_code == 200
+    assert len(_open(db)) == 1
+
+
+def test_stop_between_two_people_leaves_the_other_ones(anywhere, told):
+    db = anywhere
+    asha, ben, chat, _ = _both(db)
+    cy, cys = _pair(db, asha, "Cyprian")
+    answer = _shared(_share(asha, _to_chat(asha, chat), _to_chat(asha, cys)))
+    ref = answer["trip"]["ref"]
+    first = answer["sent"][0]["message"]["id"]
+    assert _stop(asha, ref, "chat", first).status_code == 200
+    _not_found(ben, ref)
+    assert _opened(cy, ref)["shared"] is True
+
+
+def test_stop_again_answers_the_same_and_changes_nothing(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, sent = _sent_there(asha, chat, group)
+    target = main.SharedTripTarget
+    for kind in ("chat", "group"):
+        first = _stop(asha, ref, kind, sent[kind])
+        db.rollback()
+        when = {t.id: t.revoked_at for t in db.query(target)}
+        db.query(target).filter(target.revoked_at.isnot(None)).update(
+            {"revoked_at": NOW}, synchronize_session=False)
+        db.commit()
+        told.clear()
+        again = _stop(asha, ref, kind, sent[kind])
+        assert (again.status_code, again.content) == (200, first.content)
+        assert told.live == []
+        db.rollback()
+        assert {t.revoked_at for t in db.query(target)} <= {NOW, None}
+        assert any(when.values())
+
+
+def test_stop_is_for_the_owner_alone(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, sent = _sent_there(asha, chat, group)
+    theirs, others = _sent_there(ben, chat, group)
+    gone = b'{"detail":"Trip not found"}'
+    for person, trip, kind, number in (
+            (ben, ref, "chat", sent["chat"]), (ben, ref, "group", sent["group"]),
+            (_person(db, "Dee"), ref, "chat", sent["chat"]),
+            (asha, uuid.uuid4().hex, "chat", sent["chat"]),
+            (asha, ref, "chat", others["chat"]),
+            (asha, ref, "group", others["group"]),
+            (asha, theirs, "chat", others["chat"]),
+            (asha, ref, "chat", 2 ** 31 - 1), (asha, ref, "chat", 0),
+            (asha, ref, "chat", -1), (asha, ref, "group", 2 ** 31),
+            (asha, ref, "group", 10 ** 30), (asha, ref, "both", sent["chat"]),
+            (asha, "%00", "chat", sent["chat"])):
+        told.clear()
+        answer = _stop(person, trip, kind, number)
+        if trip == "%00" and answer.status_code == 400:
+            continue                         # refused before any route sees it
+        assert (answer.status_code, answer.content) == (404, gone), (
+            trip, kind, number)
+        assert told.live == []
+    assert client.delete(
+        f"/api/connect/trips/{ref}/targets/chat/{sent['chat']}").status_code == 401
+    db.rollback()
+    assert {t.revoked_at for t in db.query(main.SharedTripTarget)} == {None}
+
+
+def test_stop_takes_the_kind_of_chat_at_its_word(anywhere, told):
+    """The two kinds of message are numbered apart, so both can be number 7."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, _ = _sent_there(asha, chat, group)
+    same = _numbered_alike(db)
+    assert _stop(asha, ref, "group", same).status_code == 200
+    assert _cards(ben, group)["shared"] is False
+    assert _cards(ben, chat)["shared"] is True
+
+
+@pytest.mark.parametrize("why", [
+    "left", "removed", "closed", "blocked", "blocked them", "restricted",
+    "under age", "no card"])
+def test_stop_works_though_they_can_no_longer_write_there(anywhere, told, why):
+    db = anywhere
+    zeb = _person(db, "Zebedee")
+    asha = _friend(db, zeb, "Ashalata")
+    chat = db.query(main.func.max(main.ConnectMatch.id)).scalar()
+    group = _made_by(db, zeb, asha)
+    ref, sent = _sent_there(asha, chat, group)
+    if why == "left":
+        assert _leave(asha, group).status_code == 200
+    elif why == "removed":
+        assert _remove(zeb, group, asha).status_code == 200
+    elif why == "closed":
+        assert _close(zeb, group).status_code == 200
+    elif why == "blocked":
+        _block(db, zeb, asha)
+    elif why == "blocked them":
+        _block(db, asha, zeb)
+    elif why == "restricted":
+        _restrict(db, asha)
+    elif why == "under age":
+        db.query(main.User).filter_by(id=asha.id).update({"dob": "2015-01-01"})
+    else:
+        db.query(main.ConnectProfile).filter_by(user_id=asha.id).delete()
+    db.commit()
+    for kind in ("chat", "group"):
+        _stopped(asha, ref, sent, kind)
+    db.rollback()
+    assert all(t.revoked_at for t in db.query(main.SharedTripTarget))
+    _not_found(zeb, ref)
+
+
+def test_stop_tells_open_phones_in_a_group(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    cy = _friend(db, asha, "Cyprian")
+    assert _send_invites(asha, group, [cy]).status_code == 200
+    assert _answer(cy, group, "accept").status_code == 200
+    ref, sent = _sent_there(asha, chat, group)
+    _block(db, cy, asha)
+    told.clear()
+    _stopped(asha, ref, sent, "group")
+    assert {e["type"] for _, e in told.live} == {"group_message_changed"}
+    heard = {who: e["message"] for who, e in told.live}
+    assert sorted(heard) == _of(asha, ben, cy)
+    assert heard[ben.email]["trip"] == {**NOT_SHARED, "mine": False}
+    assert heard[asha.email]["trip"] == {**NOT_SHARED, "mine": True}
+    assert "trip" not in heard[cy.email] and heard[cy.email]["hidden"] is True
+    assert told.pushes == []
+    # The words of the message stay, as in any chat it is read in.
+    assert heard[ben.email]["text"] == _chat(ben, group)[-1]["text"] is not None
+
+
+# ── Stopping: the message is deleted ─────────────────────────────────────────
+
+def _delete(person, chat, message_id):
+    path = (f"chat/{chat}/messages/{message_id}?email={person.email}"
+            if isinstance(chat, int) else f"groups/{chat.ref}/messages/{message_id}")
+    return client.delete(f"/api/connect/{path}", headers=_headers(person))
+
+
+@pytest.mark.parametrize("where", ["chat", "group", "group by an admin"])
+def test_stop_comes_with_deleting_the_message(anywhere, told, where):
+    db = anywhere
+    zeb = _person(db, "Zebedee")
+    asha = _friend(db, zeb, "Ashalata")
+    chat = db.query(main.func.max(main.ConnectMatch.id)).scalar()
+    group = _made_by(db, zeb, asha)
+    ref, sent = _sent_there(asha, chat, group)
+    kind = "chat" if where == "chat" else "group"
+    column = getattr(main.SharedTripTarget,
+                     "match_id" if kind == "chat" else "group_id")
+    commits = []
+
+    def note(connection):
+        commits.append(connection.exec_driver_sql(
+            "SELECT count(*) FROM shared_trip_targets "
+            "WHERE revoked_at IS NOT NULL").scalar())
+
+    event.listen(db.get_bind(), "commit", note)
+    told.clear()
+    try:
+        answer = _delete(zeb if "admin" in where else asha,
+                         chat if kind == "chat" else group, sent[kind])
+    finally:
+        event.remove(db.get_bind(), "commit", note)
+    assert answer.json() == ({"status": "ok"} if kind == "chat" else {"ok": True})
+    assert commits[0] == 1                   # with the message, not after it
+    db.rollback()
+    assert {bool(t.revoked_at) for t in db.query(main.SharedTripTarget).filter(
+        column.isnot(None))} == {True}
+    assert _opened(zeb, ref)["shared"] is True           # by the other chat
+    other = "group" if kind == "chat" else "chat"
+    _stopped(asha, ref, sent, other)
+    _not_found(zeb, ref)
+    told.clear()
+    _stopped(asha, ref, sent, kind)                      # it is, already
+    assert told.live == []
+
+
+def test_stop_costs_an_ordinary_message_nothing_when_deleted(anywhere, told):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, sent = _sent_there(asha, chat, group)
+    seen = []
+
+    def note(conn, cursor, statement, *rest):
+        seen.append(statement)
+
+    for where in (chat, group):
+        said = _sent(_say(asha, _target_in(asha, where)))["id"]
+        event.listen(db.get_bind(), "before_cursor_execute", note)
+        try:
+            assert _delete(asha, where, said).status_code == 200
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", note)
+    assert seen and not any("shared_trip_targets" in s for s in seen)
+    db.rollback()
+    assert {t.revoked_at for t in db.query(main.SharedTripTarget)} == {None}
+
+
+# ── Opening and stopping at once ─────────────────────────────────────────────
+
+def _after_the_look(db, monkeypatch, change):
+    """Have `change` happen, committed, once a request to open a trip has seen
+    that it may be read and before the trip itself is."""
+    look = main._trip_can_be_read
+
+    def look_then_change(*args):
+        found = look(*args)
+        change()
+        return found
+
+    monkeypatch.setattr(main, "_trip_can_be_read", look_then_change)
+
+
+@pg_only
+def test_open_while_it_is_stopped_is_whole_or_not_found(PG, told, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha, ben, chat, group = _both(db)
+        try:
+            answers = []
+            for _ in range(8):
+                ref, sent = _sent_there(asha, chat)
+                whole = _get(ben, ref).content
+                with ThreadPoolExecutor(4) as pool:
+                    opens = [pool.submit(_get, ben, ref) for _ in range(3)]
+                    stop = pool.submit(_stop, asha, ref, "chat", sent["chat"])
+                    assert stop.result(60).status_code == 200
+                    answers += [(o.result(60), whole) for o in opens]
+                _not_found(ben, ref)
+            for answer, whole in answers:
+                assert (answer.status_code, answer.content) in (
+                    (200, whole), (404, b'{"detail":"Trip not found"}'))
+
+            # Not saved yet: nobody waits for it, and it is as it was.
+            ref, sent = _sent_there(asha, chat)
+            whole = _get(ben, ref).content
+            with PG() as stopping:
+                assert main._stop_trip(stopping, main.SharedTripTarget.match_id,
+                                       chat, sent["chat"])
+                assert _get(ben, ref).content == whole
+                stopping.commit()
+            _not_found(ben, ref)
+
+            # In between the two looks: it was still shared when they asked.
+            ref, sent = _sent_there(asha, chat)
+            whole = _get(ben, ref).content
+            with monkeypatch.context() as between:
+                _after_the_look(db, between, lambda: _stop(
+                    asha, ref, "chat", sent["chat"]))
+                assert _get(ben, ref).content == whole
+            _not_found(ben, ref)
+
+            # Whoever shared it goes in between: then there is nothing to give.
+            ref, _ = _sent_there(asha, chat)
+            with monkeypatch.context() as between:
+                _after_the_look(db, between, lambda: _account(
+                    db, asha, "Deleted"))
+                assert _get(ben, ref).status_code == 404
+        finally:
+            _clean(db)

@@ -337,6 +337,10 @@ def _leg(kind: str, leg: dict, stay: Optional[_Stay]) -> dict:
             del found["duration_minutes"]
         elif kind != "travel" and minutes:
             found["duration_minutes"] = max(1, round(minutes / _ROUND_MINUTES)) * _ROUND_MINUTES
+        # Its id would tell anybody the name that was left out, and a name that
+        # is missing altogether cannot be judged.
+        if found["name"] is None:
+            del found["place_id"]
     if kind == "travel":
         found["distance_km"] = _number(leg.get("distance_km"), 0, 50_000)
         found["mode"] = _mode(leg.get("mode"))

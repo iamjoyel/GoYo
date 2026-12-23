@@ -477,7 +477,25 @@ def test_a_journey_to_somewhere_named_like_the_stay():
     trip = build_copy(plan, payload, include_stay=False)
     assert "Leith" not in trip.text
     assert _legs(trip)[3]["distance_km"] == 1.12
-    assert _legs(trip)[4]["place_id"] == 203
+    assert _legs(trip)[4]["lat"] == MUSEUM["lat"]
+
+
+def test_a_place_id_goes_with_a_name_that_names_the_stay():
+    """Anybody can look a place up by its id, and read there the very name that
+    was left out. Without a name there is none to judge, so the id goes too."""
+    for name in ("Balmoral Clock Tower", "", None):
+        plan = _v2_plan()
+        plan["days"][0]["legs"][4]["name"] = name
+        trip = build_copy(plan, _v2_request(), include_stay=False)
+        assert set(_legs(trip)[4]) == {"kind", "lat", "lon", "duration_minutes"}
+        assert trip.place_ids == (202,)
+        shown = build_copy(plan, _v2_request(), include_stay=True)
+        assert shown.place_ids == (202, 203)
+    # One that was left out for reading as rude says nothing of the stay.
+    trip = build_copy(_v2_plan(), _v2_request(), include_stay=False,
+                      unfit=lambda name: name == MUSEUM["name"])
+    assert "name" not in _legs(trip)[4]
+    assert trip.place_ids == (202, 203)
 
 
 def test_a_journey_to_the_stay_with_no_position():

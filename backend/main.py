@@ -40,7 +40,7 @@ from trails.timing import normalise_terrain as trails_normalise_terrain
 from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, Index, UniqueConstraint, CheckConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast, tuple_, union
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload, aliased
+from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload, joinedload, aliased
 from typing import Annotated, Any, List, Literal, Optional, Tuple, Union
 import asyncio
 import base64
@@ -17127,8 +17127,8 @@ class SharedTripTarget(Base):
     __table_args__ = (
         CheckConstraint("(match_id IS NULL) <> (group_id IS NULL)",
                         name="_shared_trip_target_one"),
-        # Once per chat. The chat comes first, because its cards, and the rows
-        # to go when it is erased, are looked up by it.
+        # Once per chat. The chat comes first, because the rows to go when it is
+        # erased are looked up by it.
         UniqueConstraint("match_id", "shared_trip_id",
                          name="_shared_trip_match_uc"),
         UniqueConstraint("group_id", "shared_trip_id",
@@ -19585,14 +19585,19 @@ def _match_or_403(db: Session, match_id: int, email: str) -> "ConnectMatch":
     # Every chat read and write funnels through here, so blocking one pair
     # closes the whole conversation for both sides in one place.
     other = match.user_b if match.user_a == email else match.user_a
+    if {other, other.lower()} & _closed_to(db, email):
+        raise HTTPException(status_code=403,
+                            detail="This conversation is unavailable")
+    return match
+
+def _closed_to(db: Session, email: str) -> set:
+    """The addresses, as they are or in lower case, of everybody whose chat
+    with `email` is closed by a block, whoever made it."""
     blocked = _blocked_emails(db, email)
     if email != email.lower():
         # A block is stored in lower case, and an old account may not be.
         blocked |= _blocked_emails(db, email.lower())
-    if other in blocked or other.lower() in blocked:
-        raise HTTPException(status_code=403,
-                            detail="This conversation is unavailable")
-    return match
+    return blocked
 
 @app.get("/api/connect/matches/{email}")
 def connect_matches(email: str, db: Session = Depends(get_db)):
@@ -19922,6 +19927,8 @@ def connect_delete_message(match_id: int, message_id: int, email: str,
     msg.text = ""
     msg.encrypted = False
     msg.deleted_at = _now_str()
+    if msg.shared_trip_id is not None:
+        _stop_trip(db, SharedTripTarget.match_id, match_id, message_id)
     db.query(MessageLike).filter(
         MessageLike.message_id == message_id).delete(synchronize_session=False)
     db.commit()
@@ -22518,6 +22525,8 @@ def connect_group_message_delete(ref: str, message_id: int, request: Request,
     msg.text, msg.encrypted, msg.key_version = None, False, None
     msg.edited_at, msg.deleted_at = None, _now_str()
     group_id, ref = group.id, group.ref
+    if msg.shared_trip_id is not None:
+        _stop_trip(db, SharedTripTarget.group_id, group_id, message_id)
     db.query(ConnectGroupMessageLike).filter(
         ConnectGroupMessageLike.message_id == msg.id).delete(
             synchronize_session=False)
@@ -23057,6 +23066,153 @@ def connect_trip_share(data: TripShareSchema, request: Request,
             # The type only: a database error quotes the addresses it was sent.
             log.error("[trips] not told: %s", type(exc).__name__)
     return answer
+
+# ── Shared trips: opening and stopping ───────────────────────────────────────
+
+# For one account, in an hour. An answer can be 512 KB and more, but is mostly a
+# few: enough to look at a trip again and again while planning, and 60 MB or so
+# at worst. A ref that finds nothing counts as well.
+_TRIP_OPENS_PER_HOUR = 120
+
+def _trip_not_found() -> HTTPException:
+    """The one refusal, whether there is no such trip, it was stopped or they
+    were never sent it: nobody learns which."""
+    return HTTPException(status_code=404, detail="Trip not found")
+
+def _trip_can_be_read(db: Session, uid: int, caller: str, email: str,
+                      ref: str) -> bool:
+    """Whether this account can read a message now that carries the trip `ref`,
+    in a one-to-one chat or in a group: the rules of _match_or_403, _group_for
+    and _group_messages_seen, asked of all its chats at once so that every
+    answer takes the same queries. `caller` and `email` are its address, in
+    lower case and as the account spells it."""
+    trip, target = SharedTrip, SharedTripTarget
+    match, group, mine = ConnectMatch, ConnectGroup, ConnectGroupMember
+    chats = (
+        _open_trips(db, trip.owner_id, match.user_a, match.user_b)
+        .outerjoin(match, and_(match.id == target.match_id,
+                               or_(match.user_a == email,
+                                   match.user_b == email)))
+        .outerjoin(group, and_(group.id == target.group_id,
+                               group.closed_at.is_(None)))
+        # With no first_message_id they can see none, as in connect_groups.
+        .outerjoin(mine, and_(mine.group_id == group.id, mine.user_id == uid,
+                              mine.status == social_groups.ACTIVE,
+                              mine.first_message_id <= target.message_id))
+        .filter(trip.ref == ref, or_(match.id.isnot(None),
+                                     mine.id.isnot(None))).all())
+    # Whoever shared a trip sent every message that carries it.
+    closed, blocked = _closed_to(db, email), _blocked_ids(db, caller)
+    active = db.query(User.id).filter(User.id == uid, _takes_part()).first()
+
+    def readable(owner_id, user_a, user_b) -> bool:
+        if user_a is None:                   # in a group
+            return owner_id not in blocked
+        other = user_b if user_a == email else user_a
+        return not {other, other.lower()} & closed
+
+    return active is not None and any(readable(*chat) for chat in chats)
+
+@app.get("/api/connect/trips/{ref}")
+def connect_trip_open(ref: str, request: Request,
+                      db: Session = Depends(get_db)):
+    """The whole of a shared trip, for whoever shared it and for everybody who
+    can read a message now that carries it (_open_trips).
+
+    `plan` and `payload` are the copy, as the app reads and saves a trip of its
+    own. `places` is what is known today of the spots in it, each as
+    /api/app/places describes it to the caller. One that they may not see, or
+    that is gone, is missing there and keeps in the plan what the copy says.
+    It does not say who shared the trip, or where else it went."""
+    caller, uid = _group_caller(request, db)
+    _ration("trip_open", request, _TRIP_OPENS_PER_HOUR, _TRIP_OPENS_PER_HOUR,
+            3600.0)
+    email = _caller_account(request, db).email
+    ref = sanitize_text(ref).strip()         # as _group_for cleans one
+    shared = SharedTrip
+    whose = ([] if _trip_can_be_read(db, uid, caller, email, ref)
+             else [shared.owner_id == uid])
+    trip = (db.query(shared.owner_id, shared.ref, shared.title,
+                     shared.destination, shared.start_date, shared.end_date,
+                     shared.days, shared.cover_place_id, shared.copy_json)
+              .join(User, User.id == shared.owner_id)
+              .filter(shared.ref == ref, _takes_part(), *whose).first())
+    if trip is None:
+        raise _trip_not_found()
+
+    copy = pyjson.loads(trip.copy_json)
+    spots = [leg for day in copy["plan"]["days"] for leg in day["legs"]
+             if leg["kind"] == "spot" and "place_id" in leg]
+    ids = dict.fromkeys(leg["place_id"] for leg in spots)
+    # One query: the categories with the places. _place_visible judges each row
+    # itself, so there is no second form of that rule here.
+    places = {p.id: p for p in
+              db.query(Place).options(joinedload(Place.categories))
+                .filter(Place.id.in_(ids)) if _place_visible(p, caller)}
+    for leg in spots:
+        place = places.get(leg["place_id"])
+        # Left out of the copy because it read as rude, which real names do.
+        # Never for what it says of a hidden stay: such a spot has no place_id
+        # in the copy either (shared_trip._leg).
+        if place is not None and place.place_name and "name" not in leg:
+            leg["name"] = place.place_name
+    cover = places.get(trip.cover_place_id)
+    return JSONResponse({
+        **_trip_card(trip),
+        # Of an approved spot only, as on the card (_trip_cards).
+        "cover_url": (cover.image_url or None
+                      if cover is not None and cover.status == "approved"
+                      else None),
+        "mine": trip.owner_id == uid,
+        "plan": copy["plan"], "payload": copy["payload"],
+        "places": [PlaceSchema.from_orm(places[i]).dict(
+            exclude={"seed_rating", "seed_count"}) for i in ids if i in places],
+    }, headers={"Cache-Control": "private, no-store"})
+
+def _stop_trip(db: Session, chat, chat_id: int, message_id: int) -> bool:
+    """Stop sharing the trip that this message carries, there and nowhere else;
+    whether it was still shared there. `chat` says which kind of chat, as for
+    _trip_cards. Does not commit."""
+    target = SharedTripTarget
+    return bool(db.query(target).filter(
+        chat == chat_id, target.message_id == message_id,
+        target.revoked_at.is_(None)).update(
+            {"revoked_at": _now_str()}, synchronize_session=False))
+
+@app.delete("/api/connect/trips/{ref}/targets/{kind}/{message_id}")
+def connect_trip_stop(ref: str, kind: str, message_id: int, request: Request,
+                      db: Session = Depends(get_db)):
+    """Take a trip you shared back from one chat: `kind` is "chat" for a
+    one-to-one chat or "group", whose messages are numbered apart, and
+    `message_id` the message there that carries it. Asked again, it answers the
+    same.
+
+    The session is all it asks for, and neither a card nor a place in that
+    chat: somebody who left it, was blocked or restricted, or may not use
+    Connect any more, can still take their own trip back."""
+    _caller(request)
+    uid = _caller_account(request, db).id
+    target = SharedTripTarget
+    chat = {"chat": target.match_id, "group": target.group_id}.get(kind)
+    found = None
+    # Past what the column holds, SQLite fails instead of finding nothing.
+    if chat is not None and 0 < message_id < 2 ** 31:
+        found = (db.query(chat, ConnectGroup.ref).select_from(target)
+                   .join(SharedTrip, SharedTrip.id == target.shared_trip_id)
+                   .outerjoin(ConnectGroup, ConnectGroup.id == target.group_id)
+                   .filter(SharedTrip.ref == sanitize_text(ref).strip(),
+                           SharedTrip.owner_id == uid, chat.isnot(None),
+                           target.message_id == message_id).first())
+    if found is None:
+        raise _trip_not_found()
+    chat_id, group_ref = found
+    stopped = _stop_trip(db, chat, chat_id, message_id)
+    db.commit()
+    if stopped and kind == "group":
+        _group_notify_message(chat_id, group_ref, message_id, changed=True)
+    # A one-to-one chat has no event yet for a message that changed: its phones
+    # see this when they next read it. The event for that belongs here.
+    return {"ok": True}
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
