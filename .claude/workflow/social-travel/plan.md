@@ -9,10 +9,12 @@ Recorded 2026-12-23 in this worktree, before any change.
 
 | Component | Result |
 |---|---|
-| backend | `py_compile` ok; the CI list: **2,927 passed, 53 skipped**, 0 failed. All 53 skips are the tests that need Postgres. |
+| backend | `py_compile` ok; the CI list: **2,927 passed, 53 skipped**, 0 failed. All 53 skips are the tests that need Postgres. With Task 0's local Postgres: **2,980 passed, 0 skipped**, 0 failed. |
 | flutter_app | `flutter analyze --no-fatal-infos`: no issues; `flutter test`: **2,386 passed** |
 | admin_dashboard | lint clean; **474 passed**; production build ok |
 | website | not run yet; it is recorded at the start of Task 46, the only task that touches it |
+
+One trap: `test_admin_feedback.py` failed 5 of its tests once, when it was run first in a hand-picked group of files beside another run. It passes alone, in smaller groups and in CI's order, so the full list is always run in CI's order.
 
 Running it: this computer has 7.8 GB of memory and about 1 GB free, so heavy suites do not run side by side. The backend list runs in two halves. `flutter test` runs as one process with `--concurrency=3`; two processes in one checkout break each other's `build/` folder. `flutter pub get` rewrites four generated plugin files, which are never committed.
 
