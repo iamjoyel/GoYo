@@ -5197,3 +5197,587 @@ def test_page_and_read_are_the_same_on_postgres(PG, monkeypatch):
         test_page_shows_deleted_erased_system_and_liked_messages(db)
         test_read_moves_forward_only_and_never_past_the_end(db)
         test_read_never_starts_before_somebody_joined(db)
+
+
+# ── Messages: edit, delete, like ─────────────────────────────────────────────
+GONE = (404, {"detail": "Message not found"})
+NOT_YOURS = (403, {"detail": "You can only change your own messages"})
+TOO_LATE = (403, {"detail": "Messages can only be changed within 10 minutes"})
+TOO_OLD = (400, {"detail": "Message is too old"})
+RESTRICTED = (403, {"detail": main._RESTRICTED_COPY})
+DONE = (200, {"ok": True})
+
+
+def _edit(person, group, message_id, sealed, version=1, **body):
+    """The answer to this person changing a message to text already sealed."""
+    return _in_group(person, "PATCH", group, f"messages/{message_id}", **{
+        **dict(text=sealed, encrypted=True, key_version=version), **body})
+
+
+def _reword(person, group, message_id, words="no, at ten"):
+    """...and to words, sealed with the newest key they are given."""
+    version, keys = _keys(person, group)
+    return _edit(person, group, message_id, _seal(keys[str(version)], words),
+                 version)
+
+
+def _delete(person, group, message_id):
+    return _in_group(person, "DELETE", group, f"messages/{message_id}")
+
+
+def _like(person, group, message_id, liked=True):
+    return _in_group(person, "POST", group, f"messages/{message_id}/like",
+                     liked=liked)
+
+
+def _liked(liked, likes):
+    return 200, {"liked": liked, "likes": likes}
+
+
+def _set_message(db, message_id, **columns):
+    db.rollback()
+    db.query(main.ConnectGroupMessage).filter_by(id=message_id).update(columns)
+    db.commit()
+
+
+def _message(db, message_id):
+    """Every column of one message."""
+    db.rollback()
+    table = main.ConnectGroupMessage.__table__
+    return dict(db.execute(table.select().where(
+        table.c.id == message_id)).mappings().one())
+
+
+def _likers(db, message_id):
+    db.rollback()
+    return sorted(uid for (uid,) in db.query(
+        main.ConnectGroupMessageLike.user_id).filter_by(message_id=message_id))
+
+
+def test_edit_delete_and_like_are_for_members_and_nobody_else_learns_of_it(db):
+    asha = _person(db)
+    invited, outsider, left, removed = (_person(db) for _ in range(4))
+    group, closed = _made_by(db, asha), _made_by(db, asha)
+    ours = _sent(_talk(asha, group))["id"]
+    shut = _sent(_talk(asha, closed))["id"]
+    for person, status in ((invited, "invited"), (left, "left"),
+                           (removed, "removed")):
+        _join(db, group, person, status=status, role="admin")
+        _set_member(db, group, person, first_message_id=1)
+    assert _close(asha, closed).status_code == 200
+    before = _rows(db), _everything(db)
+    asks = (lambda p, g, m: _edit(p, g, m, "junk"), _delete, _like,
+            lambda p, g, m: _like(p, g, m, False))
+    for person, where, said in (
+            *((p, group, ours) for p in (invited, outsider, left, removed)),
+            (asha, closed, shut)):
+        for ask in asks:
+            for message_id in (said, 10 ** 9):
+                refused = ask(person, where, message_id)
+                assert _told(refused) == NO_GROUP
+                assert refused.content == ask(person, "made-up", said).content
+    path = f"/api/connect/groups/{group.ref}/messages/{ours}"
+    assert client.patch(path, json={}).status_code == 401
+    assert client.delete(path).status_code == 401
+    assert client.post(f"{path}/like", json={"liked": True}).status_code == 401
+    assert (_rows(db), _everything(db)) == before
+
+
+def test_edit_delete_and_like_find_only_a_message_they_can_see(db):
+    """Ben is an admin and all of these are his own, so that nothing but not
+    seeing them can stop him."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group, other = _made_by(db, asha, ben), _made_by(db, asha, ben)
+    assert _set_role(asha, group, ben, "admin").status_code == 200
+    early, gone, here = (_sent(_talk(ben, group))["id"] for _ in range(3))
+    elsewhere = _sent(_talk(ben, other))["id"]
+    line = _lines(db, group)[-1][0]
+    _set_message(db, line, sender_id=ben.id)
+    _set_message(db, gone, deleted_at=main._now_str())
+    _set_member(db, group, ben, first_message_id=early + 1)
+    before = _rows(db), _everything(db)
+    unseen = (elsewhere, early, gone, line, here + 999, 0, -1, 2 ** 31,
+              2 ** 63, 10 ** 30)
+    for message_id in unseen:
+        for answer in (_reword(ben, group, message_id),
+                       _delete(ben, group, message_id),
+                       _like(ben, group, message_id),
+                       _like(ben, group, message_id, False)):
+            assert _told(answer) == GONE, message_id
+    # With no joining point on record they can see none.
+    _set_member(db, group, ben, first_message_id=None)
+    for ask in (_reword, _delete, _like):
+        assert _told(ask(ben, group, here)) == GONE
+    _set_member(db, group, ben, first_message_id=early + 1)
+    assert (_rows(db), _everything(db)) == before
+    _sent(_reword(ben, group, here))
+    assert _told(_like(ben, group, here)) == _liked(True, 1)
+    assert _told(_delete(ben, group, here)) == DONE
+
+
+def test_edit_changes_the_words_for_everybody(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    first = _sent(_talk(asha, group))
+    sent = _sent(_talk(asha, group, reply_to_id=first["id"]))
+    assert _told(_like(ben, group, sent["id"])) == _liked(True, 1)
+    key = _keys(asha, group)[1]["1"]
+    sealed = _seal(key, "no, at ten")
+    told = _sent(_edit(asha, group, sent["id"], f" {sealed}\n"))
+    assert told["edited_at"]
+    assert told == {**sent, "text": sealed, "edited_at": told["edited_at"],
+                    "likes": 1}
+    row = _message(db, sent["id"])
+    assert (row["text"], row["encrypted"], row["key_version"],
+            row["edited_at"], row["created_at"], row["client_id"]) == (
+        sealed, True, 1, told["edited_at"], sent["created_at"],
+        sent["client_id"])
+    assert _page(asha, group)["messages"][-1] == told
+    theirs = _keys(ben, group)[1]
+    shown, last = _page(ben, group)["messages"][-1], _listed(ben)
+    assert shown["edited_at"] == told["edited_at"]
+    for seen in (shown, last["last_message"]):
+        assert seen["id"] == sent["id"]
+        assert _opened(theirs[str(seen["key_version"])],
+                       seen["text"]) == "no, at ten"
+    assert last["unread"] == 2                   # no new message
+    assert _message(db, first["id"])["text"] == first["text"]
+
+
+def test_edit_and_delete_of_somebody_elses_message_are_refused(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _made_by(db, asha, ben, cy)
+    his, erased = (_sent(_talk(ben, group))["id"] for _ in range(2))
+    _set_message(db, erased, sender_id=None)
+    before = _everything(db)
+    for message_id in (his, erased):
+        assert _told(_reword(cy, group, message_id)) == NOT_YOURS
+        assert _told(_delete(cy, group, message_id)) == NOT_YOURS
+        # An admin may take words away, and never put any in a mouth.
+        assert _told(_reword(asha, group, message_id)) == NOT_YOURS
+    assert _everything(db) == before
+
+
+def test_edit_and_delete_of_ones_own_message_stop_after_ten_minutes(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    said = _sent(_talk(ben, group))["id"]
+    # One second past, and dates that cannot be read, which must never mean
+    # for ever.
+    for sent_at, refusal in (
+            (_days_ago(0, 601), TOO_LATE), (_days_ago(400), TOO_LATE),
+            *((odd, TOO_OLD) for odd in (
+                None, "", "yesterday", "NaN", "2026-02-30 10:00:00",
+                main._now_str().replace(" ", "T")))):
+        _set_message(db, said, created_at=sent_at)
+        before = _everything(db)
+        assert _told(_reword(ben, group, said)) == refusal, sent_at
+        assert _told(_delete(ben, group, said)) == refusal, sent_at
+        assert _everything(db) == before
+        main._RATE_STORES.clear()
+    _set_message(db, said, created_at=_days_ago(0, 590))
+    _sent(_reword(ben, group, said))
+    # Changing it does not start the ten minutes again.
+    _set_message(db, said, created_at=_days_ago(0, 601))
+    assert _told(_reword(ben, group, said)) == TOO_LATE
+    _set_message(db, said, created_at=_days_ago(0, 590))
+    assert _told(_delete(ben, group, said)) == DONE
+
+
+def test_edit_goes_through_the_checks_of_sending(db, monkeypatch):
+    """Or what is refused on the way in could be sent clean and then edited."""
+    asha = _person(db)
+    group = _made_by(db, asha)
+    said, key = _sent(_talk(asha, group))["id"], _keys(asha, group)[1]["1"]
+    before = _everything(db)
+    took, lock = [], main._lock_group
+    monkeypatch.setattr(main, "_lock_group",
+                        lambda *a: (took.append(a), lock(*a))[1])
+    for words, refusal in (("well, shit", RUDE), ("s\u200ch\u200ci\u200ct", RUDE),
+                           (" \n ", EMPTY), ("a" * 2001, TOO_LONG)):
+        assert _told(_edit(asha, group, said, _seal(key, words))) == refusal
+    assert _told(_edit(asha, group, said, "")) == EMPTY
+    assert _told(_edit(asha, group, said, "junk")) == UNREADABLE
+    assert _told(_edit(asha, group, said, "hello", encrypted=False)) == _refused(
+        "Message must be encrypted")
+    assert _told(_in_group(asha, "PATCH", group, f"messages/{said}",
+                           text="hello")) == _refused("Message must be encrypted")
+    assert _everything(db) == before and took == []
+
+
+def test_edit_shares_the_allowance_of_sending(db):
+    """Each one reaches everybody, as a message does."""
+    asha = _person(db)
+    group = _made_by(db, asha)
+    said, key = _sent(_talk(asha, group))["id"], _keys(asha, group)[1]["1"]
+    for _ in range(14):
+        _sent(_send(asha, group, _seal(key, "hello")))
+        _sent(_edit(asha, group, said, _seal(key, "hello")))
+    _sent(_edit(asha, group, said, _seal(key, "the last")))
+    before = _everything(db)
+    assert _told(_edit(asha, group, said, _seal(key, "hello"))) == TOO_MANY
+    assert _told(_send(asha, group, _seal(key, "hello"))) == TOO_MANY
+    assert _everything(db) == before
+    assert _told(_delete(asha, group, said)) == DONE     # never held up by it
+
+
+def test_edit_after_a_removal_is_closed_to_whoever_was_removed(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    said, old = _sent(_talk(asha, group))["id"], _keys(ben, group)[1]["1"]
+    assert _remove(asha, group, ben).status_code == 200
+    before = _everything(db)
+    # Version 2 is the current one, and nobody was given its key yet.
+    for version in (1, 2, 3, None):
+        assert _told(_edit(asha, group, said, _seal(old, "no, at ten"),
+                           version)) == KEY_CHANGED
+    assert _everything(db) == before
+    told = _sent(_reword(asha, group, said))
+    assert told["key_version"] == _message(db, said)["key_version"] == 2
+    assert _opened(old, told["text"]) is None
+    assert _opened(_keys(asha, group)[1]["2"], told["text"]) == "no, at ten"
+
+
+@pytest.mark.parametrize("change, answer", [
+    ("removed", NO_GROUP), ("closed", NO_GROUP),
+    ("somebody else removed", KEY_CHANGED), ("deleted", GONE),
+    ("too late", TOO_LATE)])
+def test_edit_is_judged_again_when_it_is_saved(db, monkeypatch, change, answer):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _made_by(db, asha, ben, cy)
+    said = _sent(_talk(ben, group))
+    sealed = _seal(_keys(ben, group)[1]["1"], "no, at ten")
+
+    def change_it():
+        if change == "deleted":
+            assert _told(_delete(asha, group, said["id"])) == DONE
+        elif change == "too late":
+            with main.SessionLocal() as other:
+                _set_message(other, said["id"], created_at=_days_ago(1))
+        elif change == "closed":
+            assert _close(asha, group).status_code == 200
+        else:
+            assert _remove(asha, group, ben if change == "removed"
+                           else cy).status_code == 200
+
+    _just_before_the_lock(monkeypatch, change_it)
+    assert _told(_edit(ben, group, said["id"], sealed)) == answer
+    row = _message(db, said["id"])
+    assert row["edited_at"] is None
+    assert row["text"] == (None if change == "deleted" else said["text"])
+
+
+def test_delete_by_an_admin_takes_anybodys_at_any_time(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _made_by(db, asha, ben, cy)
+    assert _set_role(asha, group, ben, "admin").status_code == 200
+    own, hers, blocked, erased, deleted, undated, last = (
+        _sent(_talk(p, group))["id"] for p in (ben, asha, cy, cy, cy, cy, cy))
+    for message_id in (own, hers, blocked, erased, deleted, last):
+        _set_message(db, message_id, created_at=_days_ago(400))
+    _set_message(db, erased, sender_id=None)
+    _set_message(db, undated, created_at=None)
+    _block(db, ben, cy)
+    assert _page(ben, group)["messages"][-1]["hidden"] is True
+    for message_id in (own, hers, blocked, erased, undated):
+        assert _told(_delete(ben, group, message_id)) == DONE
+    _account(db, cy, "Deleted")
+    assert _told(_delete(ben, group, deleted)) == DONE
+    # An admin no longer, he may not.
+    assert _set_role(asha, group, ben, "member").status_code == 200
+    assert _told(_delete(ben, group, last)) == NOT_YOURS
+    assert [m.id for m in _said(db, group) if not m.deleted_at] == [last]
+
+
+def test_delete_leaves_neither_the_words_nor_the_likes(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    kept = _sent(_talk(asha, group, "still here"))
+    key, ours = _keys(asha, group)[1]["1"], uuid.uuid4().hex
+    words = f"meet at {uuid.uuid4().hex}"
+    first, second = _seal(key, words), _seal(key, f"{words} or later")
+    said = _sent(_send(asha, group, first, client_id=ours,
+                       reply_to_id=kept["id"]))["id"]
+    _sent(_edit(asha, group, said, second))
+    answer = _sent(_talk(ben, group, "fine", reply_to_id=said))["id"]
+    for person in (asha, ben):
+        assert _like(person, group, said).status_code == 200
+        assert _like(person, group, kept["id"]).status_code == 200
+    assert _listed(ben)["unread"] == 2
+
+    def held():
+        db.rollback()
+        return "".join(repr(db.execute(table.select()).all())
+                       for table in main.Base.metadata.sorted_tables)
+
+    assert second in held()                      # looked in the right place
+    was = _message(db, said)
+    assert _told(_delete(asha, group, said)) == DONE
+    now = _message(db, said)
+    assert now["deleted_at"]
+    assert now == {**was, "text": None, "encrypted": False, "key_version": None,
+                   "edited_at": None, "deleted_at": now["deleted_at"]}
+    for secret in (words, first, second):
+        assert secret not in held()
+    assert _likers(db, said) == []
+    assert _likers(db, kept["id"]) == sorted((asha.id, ben.id))
+    for person in (asha, ben):
+        told = _page(person, group, f"?after={said}")
+        quote = told["replies"][str(said)]
+        assert told["messages"][0]["reply_to_id"] == said
+        for shown in (quote, _page(person, group)["messages"][-2]):
+            assert {k: shown[k] for k in (
+                "id", *NOTHING, "deleted", "edited_at", "likes", "liked",
+                "reply_to_id")} == {
+                "id": said, **NOTHING, "deleted": True, "edited_at": None,
+                "likes": 0, "liked": False, "reply_to_id": None}
+    assert _listed(ben)["unread"] == 1
+    # The last thing said, taken back, is still the last thing in the list.
+    assert _told(_delete(ben, group, answer)) == DONE
+    last = _listed(asha)
+    assert (last["last_message"]["id"], last["last_message"]["deleted"],
+            last["last_message"]["text"], last["unread"]) == (
+        answer, True, None, 0)
+    # Once it is gone it is gone, for whoever asks.
+    before = _everything(db)
+    for person in (asha, ben):
+        assert _told(_delete(person, group, said)) == GONE
+    # Sent again by a phone that never heard it had arrived, it stays deleted.
+    late = _sent(_send(asha, group, first, client_id=ours))
+    assert (late["id"], late["deleted"], late["text"]) == (said, True, None)
+    assert _everything(db) == before
+
+
+def test_edit_and_like_are_closed_to_somebody_restricted_but_not_undoing(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    said, other = (_sent(_talk(ben, group))["id"] for _ in range(2))
+    assert _told(_like(ben, group, said)) == _liked(True, 1)
+    _restrict(db, ben)
+    before = _everything(db)
+    assert _told(_reword(ben, group, said)) == RESTRICTED
+    assert _told(_like(ben, group, other)) == RESTRICTED
+    assert _everything(db) == before and _likers(db, other) == []
+    # Taking something back reaches nobody.
+    assert _told(_like(ben, group, said, False)) == _liked(False, 0)
+    assert _told(_delete(ben, group, said)) == DONE
+
+
+def test_like_and_unlike_say_what_is_wanted_so_a_retry_changes_nothing(db):
+    asha = _person(db)
+    ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+    group = _made_by(db, asha, ben, cy)
+    said = _sent(_talk(ben, group))["id"]
+    assert _told(_like(asha, group, said, False)) == _liked(False, 0)
+    for _ in range(2):
+        assert _told(_like(asha, group, said)) == _liked(True, 1)
+        assert _likers(db, said) == [asha.id]
+    # One's own as well, as in a one-to-one chat.
+    assert _told(_like(ben, group, said)) == _liked(True, 2)
+    shown = _page(cy, group)["messages"][-1]
+    assert (shown["likes"], shown["liked"]) == (2, False)
+    assert _told(_like(cy, group, said, False)) == _liked(False, 2)
+    for _ in range(2):
+        assert _told(_like(asha, group, said, False)) == _liked(False, 1)
+        assert _likers(db, said) == [ben.id]
+    db.rollback()
+    assert db.query(main.ConnectGroupMessageLike.created_at).filter_by(
+        message_id=said).scalar()
+    for odd in ({}, {"liked": None}, {"liked": "perhaps"}):
+        assert client.post(
+            f"/api/connect/groups/{group.ref}/messages/{said}/like", json=odd,
+            headers=_headers(asha)).status_code == 422
+
+
+def test_like_and_a_block_reveal_nothing_to_the_blocked(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    his, hers = (_sent(_talk(p, group))["id"] for p in (ben, asha))
+    assert _told(_like(asha, group, his)) == _liked(True, 1)
+    _block(db, asha, ben)
+    # Asha is shown nothing of his message, so there is nothing to like...
+    for wanted in (True, False):
+        assert _told(_like(asha, group, his, wanted)) == GONE
+    assert _likers(db, his) == [asha.id]
+    # ...and he is told exactly what he would be without the block.
+    assert _told(_like(ben, group, hers)) == _liked(True, 1)
+    assert _told(_like(ben, group, his)) == _liked(True, 2)
+    # His like counts for her too.
+    assert _page(asha, group)["messages"][-1]["likes"] == 1
+    assert _told(_like(asha, group, hers)) == _liked(True, 2)
+
+
+def test_like_has_an_allowance_of_its_own(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, asha, ben)
+    said = _sent(_talk(asha, group))["id"]
+    for n in range(60):
+        assert _like(asha, group, said, n % 2 == 0).status_code == 200
+    for wanted in (True, False):
+        assert _told(_like(asha, group, said, wanted)) == TOO_MANY
+    assert _told(_like(ben, group, said)) == _liked(True, 1)
+    _sent(_talk(asha, group))
+
+
+def test_like_that_loses_a_race_with_its_own_retry_is_one_like(db, monkeypatch):
+    """SQLite has no row lock, so there the unique rule settles it."""
+    asha = _person(db)
+    group = _made_by(db, asha)
+    said, now, won = _sent(_talk(asha, group))["id"], main._now_str, []
+
+    def overtaken():
+        monkeypatch.setattr(main, "_now_str", now)
+        won.append(_told(_like(asha, group, said)))
+        return now()
+
+    monkeypatch.setattr(main, "_now_str", overtaken)
+    lost = _told(_like(asha, group, said))
+    assert [lost] == won == [_liked(True, 1)]
+    assert _likers(db, said) == [asha.id]
+
+
+def test_edit_delete_and_like_never_wait_for_the_lock_everybody_shares(
+        db, monkeypatch):
+    asha = _person(db)
+    group = _made_by(db, asha)
+    said = _sent(_talk(asha, group))["id"]
+    monkeypatch.setattr(main, "_PAIR_LOCK", None)    # taking it would fail
+    _sent(_reword(asha, group, said))
+    assert _told(_like(asha, group, said)) == _liked(True, 1)
+    assert _told(_delete(asha, group, said)) == DONE
+
+
+@pg_only
+def test_edit_racing_a_delete_never_brings_the_words_back(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        group = _made_by(db, asha, ben)
+        key = _keys(ben, group)[1]["1"]
+
+        def start():
+            said = _sent(_talk(ben, group))["id"]
+            return said, lambda: _edit(ben, group, said,
+                                       _seal(key, "no, at ten"))
+
+        def changed(message_id, **columns):
+            """A change for _overtaken_by, under the group's lock."""
+            def change(session):
+                main._lock_group(session, group.id)
+                session.query(main.ConnectGroupMessage).filter_by(
+                    id=message_id).update(columns)
+            return change
+
+        def is_blank(message_id):
+            row = _message(db, message_id)
+            assert row["deleted_at"]
+            assert (row["text"], row["edited_at"]) == (None, None)
+
+        # The delete is there first.
+        said, edit = start()
+        assert _told(_overtaken_by(PG, changed(
+            said, deleted_at=main._now_str(), text=None), edit)) == GONE
+        is_blank(said)
+        # The edit is.
+        said, _ = start()
+        assert _told(_overtaken_by(PG, changed(
+            said, edited_at=main._now_str(), text="bmV3"),
+            lambda: _delete(ben, group, said))) == DONE
+        is_blank(said)
+        # Both at once.
+        for _ in range(3):
+            said, edit = start()
+            with monkeypatch.context() as racing:
+                edited, deleted = _together(
+                    racing, edit, lambda: _delete(asha, group, said),
+                    at="_group_for")
+            assert _told(deleted) == DONE
+            assert edited.status_code == 200 or _told(edited) == GONE
+            is_blank(said)
+
+
+@pg_only
+def test_like_racing_a_delete_leaves_no_like_behind(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        group = _made_by(db, asha, ben)
+
+        # The delete is there first.
+        said = _sent(_talk(ben, group))["id"]
+
+        def delete(session):
+            main._lock_group(session, group.id)
+            session.query(main.ConnectGroupMessage).filter_by(id=said).update(
+                {"deleted_at": main._now_str(), "text": None})
+
+        assert _told(_overtaken_by(
+            PG, delete, lambda: _like(asha, group, said))) == GONE
+        assert _likers(db, said) == []
+
+        # The like is.
+        said = _sent(_talk(ben, group))["id"]
+
+        def like(session):
+            main._lock_group(session, group.id)
+            session.add(main.ConnectGroupMessageLike(message_id=said,
+                                                     user_id=asha.id))
+
+        assert _told(_overtaken_by(
+            PG, like, lambda: _delete(ben, group, said))) == DONE
+        assert _likers(db, said) == []
+
+        # Both at once.
+        for _ in range(3):
+            said = _sent(_talk(ben, group))["id"]
+            with monkeypatch.context() as racing:
+                liked, deleted = _together(
+                    racing, lambda: _like(asha, group, said),
+                    lambda: _delete(ben, group, said), at="_blocked_ids")
+            assert _told(deleted) == DONE
+            assert liked.status_code == 200 or _told(liked) == GONE
+            assert _likers(db, said) == []
+
+
+@pg_only
+def test_like_twice_at_once_is_one_like(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        group = _made_by(db, asha)
+        said = _sent(_talk(asha, group))["id"]
+        answers = _together(monkeypatch, *[
+            lambda: _like(asha, group, said)] * 2, at="_blocked_ids")
+        assert [_told(a) for a in answers] == [_liked(True, 1)] * 2
+        assert _likers(db, said) == [asha.id]
+
+
+@pg_only
+def test_edit_delete_and_like_are_the_same_on_postgres(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        for same in (
+                test_edit_delete_and_like_are_for_members_and_nobody_else_learns_of_it,
+                test_edit_delete_and_like_find_only_a_message_they_can_see,
+                test_edit_changes_the_words_for_everybody,
+                test_edit_and_delete_of_ones_own_message_stop_after_ten_minutes,
+                test_edit_after_a_removal_is_closed_to_whoever_was_removed,
+                test_delete_by_an_admin_takes_anybodys_at_any_time,
+                test_delete_leaves_neither_the_words_nor_the_likes,
+                test_like_and_unlike_say_what_is_wanted_so_a_retry_changes_nothing,
+                test_like_and_a_block_reveal_nothing_to_the_blocked):
+            same(db)
+            main._RATE_STORES.clear()

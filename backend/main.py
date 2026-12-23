@@ -21338,14 +21338,22 @@ _GROUP_WORDS_MAX = 2000
 _GROUP_SEALED_MAX = 12000
 _GROUP_TOO_LONG_COPY = f"Message too long ({_GROUP_WORDS_MAX} chars max)"
 
-class GroupMessageSchema(BaseModel):
+class GroupWordsSchema(BaseModel):
     # What the route insists on is optional here for the reason
     # GroupCreateSchema gives.
     text: str = ""                       # sealed, as connect_crypto.dart does
     encrypted: bool = False
     key_version: Optional[int] = None
+
+class GroupMessageSchema(GroupWordsSchema):
     reply_to_id: Optional[int] = None
     client_id: Optional[str] = None      # the phone's own id for this message
+
+def _ration_group_message(request: Request) -> None:
+    """One allowance for sending and for changing what was sent, in all their
+    groups together: either reaches everybody."""
+    _ration("group_message", request, social_groups.MESSAGES_PER_MINUTE,
+            social_groups.MESSAGES_PER_MINUTE, 60.0)
 
 def _group_key_changed() -> HTTPException:
     """Sealed with a key that is not the group's current one. A code and not a
@@ -21367,7 +21375,7 @@ def _opens_on_a_phone(sealed: str) -> bool:
             and base64.b64encode(blob).decode() == sealed)
 
 def _group_text(db: Session, group: "ConnectGroup",
-                data: GroupMessageSchema) -> str:
+                data: GroupWordsSchema) -> str:
     """The sealed text of `data`, fit to store, or the refusal to send.
 
     The server opens it to judge the words, for the reason connect_chat_send
@@ -21416,7 +21424,8 @@ def _group_message_here(db: Session, group: "ConnectGroup",
                         message_id: int) -> Optional["ConnectGroupMessage"]:
     """The message with this number, if the member `mine` can see it and it is
     one that somebody wrote; else None, whatever the reason. Not for a page:
-    this is for acting on one."""
+    this is for acting on one. Read afresh, as _group_for reads its rows, for
+    whoever looked at it before waiting for the lock."""
     msg, first = ConnectGroupMessage, mine.first_message_id
     # With no first_message_id they can see none, as in connect_groups. The
     # upper end is where SQLite fails instead of finding nothing.
@@ -21424,7 +21433,7 @@ def _group_message_here(db: Session, group: "ConnectGroup",
         return None
     return db.query(msg).filter(
         msg.id == message_id, msg.group_id == group.id, msg.kind != "system",
-        msg.deleted_at.is_(None)).first()
+        msg.deleted_at.is_(None)).populate_existing().first()
 
 def _group_likes(db: Session, uid: int, message_ids) -> dict:
     """{message id: (how many like it, whether the caller does)}. A message
@@ -21502,9 +21511,7 @@ def connect_group_send(ref: str, data: GroupMessageSchema, request: Request,
                                client_id)
     if sent is not None:
         return sent
-    # One allowance for all their groups together.
-    _ration("group_message", request, social_groups.MESSAGES_PER_MINUTE,
-            social_groups.MESSAGES_PER_MINUTE, 60.0)
+    _ration_group_message(request)
     text = _group_text(db, group, data)
     people = _people(db, {uid})          # here, because it may commit
 
@@ -21653,6 +21660,135 @@ def connect_group_read(ref: str, data: GroupReadSchema, request: Request,
     unread = _group_unread(db, uid, [mine.group_id], _blocked_ids(db, caller))
     return {"ok": True, "last_read_id": mine.last_read_id,
             "unread": unread.get(mine.group_id, 0)}
+
+def _group_message_or_404(db: Session, group: "ConnectGroup",
+                          mine: "ConnectGroupMember",
+                          message_id: int) -> "ConnectGroupMessage":
+    """_group_message_here, or one refusal whatever the reason, so that trying
+    numbers tells nobody what is said where they cannot see it."""
+    msg = _group_message_here(db, group, mine, message_id)
+    if msg is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    return msg
+
+def _refuse_unless_own_recent(msg: "ConnectGroupMessage", uid: int) -> None:
+    """The rule of _own_recent_message, in its words: only what they wrote
+    themselves, and only within EDIT_WINDOW of sending it."""
+    if msg.sender_id != uid:
+        raise HTTPException(status_code=403,
+                            detail="You can only change your own messages")
+    try:
+        sent = datetime.strptime(msg.created_at, "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        # A time that cannot be read must not become no limit at all.
+        raise HTTPException(status_code=400, detail="Message is too old")
+    if datetime.now() - sent > EDIT_WINDOW:
+        mins = int(EDIT_WINDOW.total_seconds() // 60)
+        raise HTTPException(
+            status_code=403,
+            detail=f"Messages can only be changed within {mins} minutes")
+
+@app.patch("/api/connect/groups/{ref}/messages/{message_id}")
+def connect_group_message_edit(ref: str, message_id: int,
+                               data: GroupWordsSchema, request: Request,
+                               db: Session = Depends(get_db)):
+    """Change the words of a message you just sent. It says new words to
+    everybody, so all that holds for sending holds here: the restriction, the
+    allowance, the checks, and the key that is current now."""
+    caller, uid = _group_caller(request, db)
+    _refuse_if_restricted(db, caller)
+
+    def judged(lock: bool):
+        group, mine = _group_for(db, uid, ref, lock=lock)
+        msg = _group_message_or_404(db, group, mine, message_id)
+        _refuse_unless_own_recent(msg, uid)
+        if msg.kind != "text":
+            raise HTTPException(status_code=400,
+                                detail="This message can't be edited")
+        return group, mine, msg
+
+    group, _, _ = judged(lock=False)
+    _ration_group_message(request)
+    text = _group_text(db, group, data)
+    people = _people(db, {uid})          # here, because it may commit
+
+    # All of it again under the lock, for the reasons connect_group_send
+    # gives, and because an admin may have deleted the message meanwhile: the
+    # words must not come back.
+    group, mine, msg = judged(lock=True)
+    if data.key_version != group.key_version:
+        raise _group_key_changed()
+    msg.text, msg.key_version = text, data.key_version
+    msg.edited_at = _now_str()
+    # Before the commit, after which the row would be read again.
+    answer = _group_message_out(msg, uid, mine.first_message_id, set(), people,
+                                _group_likes(db, uid, [msg.id]))
+    db.commit()
+    return answer
+
+@app.delete("/api/connect/groups/{ref}/messages/{message_id}")
+def connect_group_message_delete(ref: str, message_id: int, request: Request,
+                                 db: Session = Depends(get_db)):
+    """Take back a message you just sent or, as an admin, anybody's at any
+    time, whoever wrote it and whether or not you blocked them. Open to
+    somebody restricted, because it reaches nobody."""
+    _, uid = _group_caller(request, db)
+    group, mine = _group_for(db, uid, ref, lock=True)
+    msg = _group_message_or_404(db, group, mine, message_id)
+    if not social_groups.can(mine.role, "delete_any"):
+        _refuse_unless_own_recent(msg, uid)
+    # The words and the likes go. The row stays, with who wrote it and when, so
+    # that everybody sees something was taken back and an answer to it still
+    # points at a message. It keeps client_id too: a phone that never heard the
+    # message had arrived sends it again, and must find it here, deleted, and
+    # not post it a second time.
+    msg.text, msg.encrypted, msg.key_version = None, False, None
+    msg.edited_at, msg.deleted_at = None, _now_str()
+    db.query(ConnectGroupMessageLike).filter(
+        ConnectGroupMessageLike.message_id == msg.id).delete(
+            synchronize_session=False)
+    db.commit()
+    return {"ok": True}
+
+class GroupLikeSchema(BaseModel):
+    liked: bool
+
+@app.post("/api/connect/groups/{ref}/messages/{message_id}/like")
+def connect_group_message_like(ref: str, message_id: int,
+                               data: GroupLikeSchema, request: Request,
+                               db: Session = Depends(get_db)):
+    """Like a message, one's own included, or take the like back. The phone
+    says which it wants, where a one-to-one chat (connect_toggle_like) turns
+    the like round: asked again after a lost answer, that would undo it."""
+    caller, uid = _group_caller(request, db)
+    if data.liked:
+        _refuse_if_restricted(db, caller)
+    _ration("group_like", request, 60, 60, 60.0)
+    blocked = _blocked_ids(db, caller)
+    # Under the lock, so that no like is saved on a message that is being
+    # deleted: it would stay behind for good.
+    group, mine = _group_for(db, uid, ref, lock=True)
+    msg = _group_message_or_404(db, group, mine, message_id)
+    if msg.sender_id in blocked:
+        # They are shown nothing of it, so there is nothing to like.
+        raise HTTPException(status_code=404, detail="Message not found")
+    own = db.query(ConnectGroupMessageLike).filter_by(message_id=message_id,
+                                                      user_id=uid)
+    if not data.liked:
+        own.delete(synchronize_session=False)
+    elif own.first() is None:
+        db.add(ConnectGroupMessageLike(message_id=message_id, user_id=uid,
+                                       created_at=_now_str()))
+    try:
+        db.commit()
+    except IntegrityError:
+        # The same like got in first on another request, so it is there.
+        db.rollback()
+    # What is stored now. It counts the likes of people the caller blocked, or
+    # the number would differ from what everybody else sees.
+    likes, liked = _group_likes(db, uid, [message_id]).get(message_id,
+                                                           (0, False))
+    return {"liked": liked, "likes": likes}
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
