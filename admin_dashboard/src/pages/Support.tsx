@@ -7,10 +7,14 @@ import {
 import { Link } from 'react-router-dom';
 import { api, errorMessage, SUPPORT_STATUSES } from '../api';
 import type {
-  CaseMessageBody, FeedbackAssignee, SupportConversationDetail, SupportIdentity,
-  SupportQuery, SupportStatus, SupportThreadDetail, SupportThreadSummary,
+  CaseFileMeta, CaseMessageBody, FeedbackAssignee, SupportConversationDetail,
+  SupportIdentity, SupportQuery, SupportStatus, SupportThreadDetail,
+  SupportThreadSummary,
 } from '../api';
+import { AuthedImage } from '../components/AuthedImage';
+import { Lightbox } from '../components/Lightbox';
 import { LoadError } from '../components/LoadError';
+import { MessageFiles } from '../components/MessageFiles';
 import { usePerms } from '../components/perms-context';
 import { useToast } from '../components/toast-context';
 import { effectiveRole } from '../lib/permissions';
@@ -242,6 +246,15 @@ export default function Support() {
   // traveller must not ride out on a message to the next.
   const [files, setFiles] = useState<Attachment[]>([]);
   const [attaching, setAttaching] = useState(false);
+  /*
+   * The attachment opened full size, from either transcript.
+   *
+   * A 140px tile is enough to see that a picture is there and not enough to
+   * judge what is in it, which is the whole reason an admin opens the
+   * conversation. Held as the file rather than a boolean so the viewer names
+   * the ref it is showing, and null when nothing is open.
+   */
+  const [viewing, setViewing] = useState<CaseFileMeta | null>(null);
   // Messages or notes. Reset when a conversation opens, so landing on the
   // Notes half of one conversation cannot put an admin on the Notes half of
   // the next without their asking.
@@ -1312,6 +1325,17 @@ export default function Support() {
                       }}
                     >
                       {m.text}
+                      {/* `sensitive` false, and not a guess: this response
+                          carries no such flag (SupportConversationCase is a
+                          Pick that leaves it out), and the only thing here
+                          that could stand in for it is `category_label` --
+                          a label an admin can rename on Moderation setup,
+                          where the server's own test is the raw reason key.
+                          Reading the warning off a renameable word would put
+                          it on the wrong files the day somebody renames one.
+                          The case panel above still names the category. */}
+                      <MessageFiles files={m.files} sensitive={false}
+                                    spaced={Boolean(m.text)} onView={setViewing} />
                       <div style={{ fontSize: 10, opacity: 0.7, marginTop: 4 }}>
                         {[m.sender === 'support' ? m.sender_name : null, timeAgo(m.created_at)]
                           .filter(Boolean).join(' · ')}
@@ -1487,9 +1511,14 @@ export default function Support() {
                   <div className="empty-state" style={{ padding: 16 }}>
                     No messages in this conversation.
                   </div>
-                ) : openDetail.messages.map((m, i) => (
+                ) : openDetail.messages.map(m => (
+                  /* Keyed by the message's own id, not its position. A tile
+                     holds the bytes it fetched for as long as it stays
+                     mounted, so a key that is really "the nth message" would
+                     hand a remounted row somebody else's picture the moment
+                     the server's window slid. */
                   <div
-                    key={i}
+                    key={m.id}
                     style={{
                       display: 'flex',
                       justifyContent: m.sender === 'support' ? 'flex-end' : 'flex-start',
@@ -1514,6 +1543,10 @@ export default function Support() {
                       }}
                     >
                       {m.text}
+                      {/* No case, so nothing to be sensitive about: a
+                          general thread is not filed under a report reason. */}
+                      <MessageFiles files={m.files} sensitive={false}
+                                    spaced={Boolean(m.text)} onView={setViewing} />
                       <div style={{ fontSize: 10, opacity: 0.7, marginTop: 4 }}>
                         {timeAgo(m.created_at)}
                       </div>
@@ -1562,6 +1595,22 @@ export default function Support() {
           )}
         </div>
       </div>
+
+      {/* `eager`, which the tiles must never be: this opens only from a tile
+          the admin has already activated, so the `evidence_viewed` line is
+          written and the server's per-hour dedup means re-reading the bytes
+          adds nothing to it. The alternative is lifting the blob out of
+          AuthedImage, and then two components own one object URL's life. */}
+      <Lightbox
+        isOpen={viewing !== null}
+        onClose={() => setViewing(null)}
+        title="Attachment"
+        caption={viewing?.ref}
+      >
+        {viewing !== null && (
+          <AuthedImage ref_={viewing.ref} alt={`Attachment ${viewing.ref}`} eager />
+        )}
+      </Lightbox>
     </div>
   );
 }
