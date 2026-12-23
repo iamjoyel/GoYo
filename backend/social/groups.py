@@ -155,10 +155,33 @@ def next_admin(members: Iterable[tuple[int, Optional[str]]]) -> Optional[int]:
 # and lone surrogates, which the database cannot store.
 _UNSEEN = frozenset({"Cc", "Cf", "Cs"})
 
+# The two invisible characters that carry meaning: Malayalam and Persian
+# spellings need them inside words, and a family emoji is people joined by
+# them. They are kept only where there is something on both sides to join.
+_JOINERS = frozenset("\u200c\u200d")
+
+# Letters and symbols that draw nothing (Hangul fillers, the empty Braille
+# cell). Allowed in a name, but they cannot be all of it.
+_BLANK = frozenset("\u3164\u115f\u1160\uffa0\u2800")
+
+
+def _joins(text: str, i: int) -> bool:
+    """Whether the joiner at i has a character to join on each side: not the
+    end of the text, not a space, not another joiner."""
+    return 0 < i < len(text) - 1 and not any(
+        ch.isspace() or ch in _JOINERS for ch in (text[i - 1], text[i + 1]))
+
+
+def _visible(ch: str) -> bool:
+    """Whether this character shows anything by itself. A mark (Mn: accents,
+    emoji variation selectors) needs a character to sit on."""
+    return not (ch.isspace() or ch in _JOINERS or ch in _BLANK
+                or unicodedata.category(ch) == "Mn")
+
 
 def clean_name(raw) -> Optional[str]:
     """A group name fit to show and store, or None when there is not one: not
-    text, nothing left after cleaning, or longer than NAME_MAX. Too long is
+    text, nothing visible after cleaning, or longer than NAME_MAX. Too long is
     refused rather than cut, so nobody's group gets a name they did not type.
 
     Line breaks and tabs are control characters too, but they become a space
@@ -166,6 +189,13 @@ def clean_name(raw) -> Optional[str]:
     if not isinstance(raw, str):
         return None
     seen = "".join(ch for ch in raw
-                   if ch.isspace() or unicodedata.category(ch) not in _UNSEEN)
+                   if ch.isspace() or ch in _JOINERS
+                   or unicodedata.category(ch) not in _UNSEEN)
+    # After the line above, so a joiner is judged by the neighbours it will
+    # really have.
+    seen = "".join(ch for i, ch in enumerate(seen)
+                   if ch not in _JOINERS or _joins(seen, i))
     name = " ".join(seen.split())
-    return name if 0 < len(name) <= NAME_MAX else None
+    if len(name) > NAME_MAX or not any(map(_visible, name)):
+        return None
+    return name

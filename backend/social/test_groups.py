@@ -224,7 +224,7 @@ def test_nobody_left_means_no_admin():
     ("  Skye   in\tMay \n", "Skye in May"),
     ("Skye\r\nMay", "Skye May"),
     ("Sk\x00ye\x07", "Skye"),
-    ("Sk\u200by\u200de\ufeff", "Skye"),
+    ("Sk\u200bye\u2060\ufeff", "Skye"),
     ("\u202eSkye\u202c \u2066May\u2069", "Skye May"),
     ("Skye \u200b May", "Skye May"),
     ("Sk\ud800ye", "Skye"),
@@ -240,6 +240,47 @@ def test_names_are_cleaned(raw, cleaned):
 ])
 def test_no_usable_name_is_none(raw):
     assert clean_name(raw) is None
+
+
+@pytest.mark.parametrize("name", [
+    "\U0001f468\u200d\U0001f469\u200d\U0001f467 trip",  # one family emoji
+    "\u2764\ufe0f\u200d\U0001f525",  # heart on fire: a selector, then a joiner
+    "\u0d28\u0d28\u0d4d\u200d\u0d2e",  # Malayalam, a joiner after the virama
+    "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",  # Persian, "I want"
+])
+def test_a_joiner_inside_a_word_or_emoji_is_kept(name):
+    assert clean_name(name) == name
+
+
+@pytest.mark.parametrize("j", ["\u200c", "\u200d"])
+@pytest.mark.parametrize("raw, cleaned", [
+    ("{j}Skye{j}", "Skye"),
+    ("Sk{j}{j}ye", "Skye"),
+    ("Skye{j} {j}May", "Skye May"),
+    ("Skye {j} May", "Skye May"),
+    # Judged by what is left beside it once the other characters are gone.
+    ("Skye{j}\u200b", "Skye"),
+    ("Sk{j}\u200b{j}ye", "Skye"),
+    ("Sk\u202e{j}ye", "Sk{j}ye"),
+])
+def test_a_joiner_with_nothing_to_join_is_dropped(j, raw, cleaned):
+    once = clean_name(raw.replace("{j}", j))
+    assert once == cleaned.replace("{j}", j)
+    assert clean_name(once) == once
+
+
+@pytest.mark.parametrize("raw", [
+    "\u200d", "\u200c\u200d", "\u200d \u200c",
+    "\u3164", "\u3164 \u3164", "\u115f\u1160", "\uffa0", "\u2800\u2800",
+    "\u3164\u200d\u3164",
+    "\ufe0f",
+])
+def test_a_name_nobody_could_see_is_none(raw):
+    assert clean_name(raw) is None
+
+
+def test_blank_letters_beside_visible_ones_are_left_alone():
+    assert clean_name("Skye\u3164May") == "Skye\u3164May"
 
 
 def test_the_length_is_measured_after_cleaning():
