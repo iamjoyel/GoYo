@@ -38,6 +38,7 @@ for _r2 in ("GOYO_R2_ENDPOINT", "GOYO_R2_ACCESS_KEY_ID",
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
+from sqlalchemy import event  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 # Fixtures among them: pytest finds those by name in this module.
 from test_groups_api import (  # noqa: E402,F401
@@ -776,11 +777,11 @@ NOT_ABOUT_IT = (422, {"detail": "That report isn't about this group."})
 ACTIONS = ("reset-name", "reset-photo", "close")
 
 
-def _moderate(group, action, report, reason=WHY):
+def _moderate(group, action, report, reason=WHY, **body):
     return _ask_admin(
         "POST", f"groups/{getattr(group, 'id', group)}/{action}",
         # Written out, as in _in_group: half a pair would not be sent else.
-        content=json.dumps({"report_id": report, "reason": reason}))
+        content=json.dumps({"report_id": report, "reason": reason, **body}))
 
 
 def _case(db, *, photo=True):
@@ -942,7 +943,9 @@ def test_moderator_needs_a_report_about_that_very_group(db, storage, action):
 @pytest.mark.parametrize("action", ACTIONS)
 def test_moderator_has_to_say_why(db, storage, action):
     c = _case(db)
-    for reason in ("", "too short", " " * 40, "\x00" * 40, "x" * 1001, None):
+    for reason in ("", "too short", " " * 40, "\x00" * 40, "x" * 1001, None,
+                   "\u200b" * 40, "\u3164" * 40, "\u200f" * 40, "\ud83d" * 40,
+                   "short" + "\u200b" * 40):
         assert _nothing_happened(db, c, lambda: _moderate(
             c.group, action, c.report, reason))[0] == 422
     assert _nothing_happened(db, c, lambda: _ask_admin(
@@ -957,7 +960,77 @@ def test_a_reason_that_could_not_be_stored_is_still_audited(db, storage):
     answer = _moderate(c.group, "close", c.report, WHY + "\ud83d")
     assert answer.status_code == 200, answer.text
     assert [a[3] for a in _audits(db, *MODERATED)] == [
-        f"report:{c.report} {WHY}?"]
+        f"report:{c.report} {WHY}"]
+
+
+@pytest.mark.parametrize("fails", [main.AuditLog, main.ConnectGroupMessage])
+@pytest.mark.parametrize("action", ACTIONS)
+def test_nothing_is_done_that_the_audit_log_or_the_chat_does_not_say(
+        db, storage, told, action, fails):
+    """The audit row is the only record of who did it, and pressing the button
+    again would find nothing left to do."""
+    c = _case(db)
+    told.clear()
+
+    def refuse(mapper, connection, target):
+        raise RuntimeError("the database is full")
+
+    before = _row(db, c.group), _lines(db, c.group)
+    event.listen(fails, "before_insert", refuse)
+    try:
+        with pytest.raises(RuntimeError):
+            _moderate(c.group, action, c.report)
+    finally:
+        event.remove(fails, "before_insert", refuse)
+    assert (_row(db, c.group), _lines(db, c.group)) == before
+    assert _audits(db, *MODERATED) == [] and told.live == []
+    assert _jobs_for(db, c.photo) == []
+    assert _files_of(c.photo) <= set(storage.files)
+    assert _moderate(c.group, action, c.report).json()["changed"] is True
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_phones_and_storage_hear_of_it_once_it_is_saved(
+        db, storage, monkeypatch, action):
+    """A phone looks at the group again at once. And the storage can be slow,
+    while everybody waits for the lock."""
+    c, seen = _case(db), []
+    event_of, job_of = main._group_event, main._run_media_job_now
+
+    def heard(*args, **kwargs):
+        row = _row(db, c.group)
+        seen.append((row["name"], row["photo_url"], row["closed_at"] is None))
+        return event_of(*args, **kwargs)
+
+    def deleted(job_id):
+        assert not main._PAIR_LOCK.locked()
+        return job_of(job_id)
+
+    monkeypatch.setattr(main, "_group_event", heard)
+    monkeypatch.setattr(main, "_run_media_job_now", deleted)
+    assert _moderate(c.group, action, c.report).status_code == 200
+    assert seen == [{"reset-name": ("Group", c.photo, True),
+                     "reset-photo": ("Bad taste", None, True),
+                     "close": ("Bad taste", c.photo, False)}[action]]
+
+
+def test_what_was_put_right_meanwhile_is_left_alone(db, storage):
+    """The panel says what the moderator was looking at."""
+    c = _case(db)
+    assert _rename(c.asha, c.group, "Skye trip").status_code == 200
+    better = _set_photo(c.asha, c.group).json()["photo_url"]
+    changed = (409, {"detail": "This was changed just now. Please look again."})
+    assert _nothing_happened(db, c, lambda: _moderate(
+        c.group, "reset-name", c.report, shown="Bad taste")) == changed
+    assert _nothing_happened(db, c, lambda: _moderate(
+        c.group, "reset-photo", c.report, shown=c.photo)) == changed
+    assert _files_of(better) <= set(storage.files)
+    for action, shown in (("reset-name", "Skye trip"), ("reset-photo", better)):
+        assert _moderate(c.group, action, c.report,
+                         shown=shown).json()["changed"] is True
+        # Another moderator was first: that is no reason to refuse.
+        again = _moderate(c.group, action, c.report, shown=shown)
+        assert (again.status_code, again.json()["changed"]) == (200, False)
 
 
 def test_moderator_finds_a_group_that_is_closed_already(db, storage):

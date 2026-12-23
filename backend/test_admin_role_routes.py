@@ -267,6 +267,27 @@ def test_acting_on_a_group_is_not_for(email, _reported_group):
         assert _audits(action) == []
 
 
+def test_the_words_of_a_group_are_for_whoever_may_view_evidence(
+        _reported_group):
+    """Its name or photo can be the very thing reported, and that is read with a
+    reason and an audit row, by those who may."""
+    group, report = _reported_group
+    db = main.SessionLocal()
+    try:
+        db.get(main.ConnectGroup, group).photo_url = "/uploads/rude.jpg"
+        db.commit()
+    finally:
+        db.close()
+    for email, name, photo in ((MOD, "Bad taste", "/uploads/rude.jpg"),
+                               (SUPER, "Bad taste", "/uploads/rude.jpg"),
+                               (RO, None, None)):
+        r = client.get(f"/api/admin/safety/reports/{report}", headers=_h(email))
+        assert r.status_code == 200, r.text
+        assert r.json()["group"] == {
+            "name": name, "photo_url": photo, "people": 0, "closed": False,
+            "erased": False}
+
+
 @pytest.mark.parametrize("email", [MOD, SUPER])
 def test_a_moderator_may_act_on_a_group(email, _reported_group):
     group, report = _reported_group

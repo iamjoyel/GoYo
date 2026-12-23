@@ -25186,14 +25186,17 @@ def _report_item(r: "SafetyReport") -> dict:
             "evidence_verified": bool(r.evidence_verified)}
 
 
-def _moderated_group_out(db: Session, group: Optional["ConnectGroup"]) -> dict:
+def _moderated_group_out(db: Session, group: Optional["ConnectGroup"],
+                         words: bool = True) -> dict:
     """A group as a moderator is shown it: as it is now, and nothing of who is
     in it. With None, for one that is erased, nothing is known of it any more,
-    which is not the same as nobody being in it."""
+    which is not the same as nobody being in it. Without `words` its name and
+    photo are left out: they can be the very thing that was reported."""
     if group is None:
         return {"name": None, "photo_url": None, "people": None,
                 "closed": None, "erased": True}
-    return {"name": group.name, "photo_url": group.photo_url,
+    return {"name": group.name if words else None,
+            "photo_url": group.photo_url if words else None,
             "people": _group_sizes(db, [group.id]).get(group.id, 0),
             "closed": group.closed_at is not None, "erased": False}
 
@@ -25313,9 +25316,11 @@ def admin_safety_reports(status: str = "", source: str = "", reason: str = "",
 
 
 @app.get("/api/admin/safety/reports/{report_id}")
-def admin_safety_report(report_id: int, db: Session = Depends(get_db)):
+def admin_safety_report(report_id: int, request: Request,
+                        db: Session = Depends(get_db)):
     """One case: the allegation, evidence metadata (never its words -- those
-    need a reason and an audit row, below) and the subject's history."""
+    need a reason and an audit row, below), the subject's history and the group
+    as it is now. Its name and photo are for those who may view evidence."""
     r = db.query(SafetyReport).get(report_id)
     if r is None:
         raise HTTPException(status_code=404, detail="Not found")
@@ -25332,7 +25337,9 @@ def admin_safety_report(report_id: int, db: Session = Depends(get_db)):
             "subject": _subject_summary(db, r),
             "group": None if r.group_id is None else _moderated_group_out(
                 db, db.query(ConnectGroup).filter(
-                    ConnectGroup.id == r.group_id).first())}
+                    ConnectGroup.id == r.group_id).first(),
+                words=admin_roles.has(admin_role_of(request),
+                                      "evidence.view"))}
 
 
 def _schedule_evidence(db: Session, report: "SafetyReport") -> None:
@@ -25648,14 +25655,18 @@ GROUP_RESET_NAME = "Group"
 class GroupModerationSchema(BaseModel):
     report_id: int = Field(ge=1, le=2**31 - 1)      # what the column can hold
     reason: str
+    # The name or photo_url on the moderator's screen, when it is that which
+    # goes. Only ever compared.
+    shown: Optional[str] = None
 
 
 @_one_at_a_time
-def _moderate_group(db: Session, group_id: int, report_id: int,
-                    action: str) -> Tuple[dict, Optional[int]]:
-    """Do `action` (a route's last word) to the group and COMMIT. Returns the
-    answer to send, and what to give _run_media_job_now. Nothing is written
-    when there is nothing left to change."""
+def _moderate_group(db: Session, group_id: int, report_id: int, action: str,
+                    shown: Optional[str],
+                    record: "AuditLog") -> Tuple[dict, Optional[int]]:
+    """Do `action` (a route's last word) to the group and COMMIT, with `record`
+    of it. Returns the answer to send, and what to give _run_media_job_now.
+    Nothing is written when there is nothing left to change."""
     about = db.query(SafetyReport.group_id).filter(
         SafetyReport.id == report_id).scalar()
     if about is None or about != group_id:
@@ -25669,12 +25680,20 @@ def _moderate_group(db: Session, group_id: int, report_id: int,
         raise HTTPException(status_code=409,
                             detail="This group is already closed.")
     job, everybody, ref, changed = None, set(), group.ref, True
-    if action == "reset-name" and group.name != GROUP_RESET_NAME:
+    now = {"reset-name": group.name != GROUP_RESET_NAME and group.name,
+           "reset-photo": group.photo_url}.get(action)
+    if now and shown is not None and shown != now:
+        # Put right by one of its admins, perhaps, and a photo would be deleted
+        # that nobody has looked at.
+        raise HTTPException(
+            status_code=409,
+            detail="This was changed just now. Please look again.")
+    if action == "reset-name" and now:
         # Nobody chose it, so a report about it would be about nobody.
         group.name, group.name_set_by_id = GROUP_RESET_NAME, None
         db.add(ConnectGroupMessage(group_id=group_id, kind="system",
                                    text="goyo_renamed", created_at=_now_str()))
-    elif action == "reset-photo" and group.photo_url:
+    elif action == "reset-photo" and now:
         job = _change_group_photo(db, group, None, None, "goyo_photo_removed")
     elif action == "close" and group.closed_at is None:
         everybody = _close_group(db, group)
@@ -25685,6 +25704,10 @@ def _moderate_group(db: Session, group_id: int, report_id: int,
     # Both before the commit, after which every row would be read again.
     answer = {"changed": changed, "group": _moderated_group_out(db, group)}
     job_id = job.id if job else None
+    if changed:
+        # Not with _audit, which passes over a failure: nothing else says who
+        # did it, and a second try would find nothing left to do.
+        db.add(record)
     db.commit()
     if changed:
         _group_event(group_id, ref, also=everybody, clear=everybody)
@@ -25696,18 +25719,18 @@ def _act_on_group(db: Session, actor: str, group_id: int,
                   audited: str) -> dict:
     """One of the three routes below, which differ in what they do and what the
     audit log calls it."""
-    # Half of a surrogate pair, which a request can hold, could not be stored:
-    # the audit row would be lost, and nothing would say so.
-    reason = (sanitize_text(data.reason).encode("utf-8", "replace")
-              .decode().strip())
-    if not 10 <= len(reason) <= 1000:
+    # Judged by what of it can be seen, and stored.
+    reason = _fit_to_show(data.reason, 1000)
+    if reason is None or len(reason) < 10:
         raise HTTPException(
             status_code=422,
             detail="Write a reason of 10 to 1000 characters.")
-    answer, job_id = _moderate_group(db, group_id, data.report_id, action)
-    if answer["changed"]:
-        _audit(actor, audited, target=f"group:{group_id}",
-               detail=f"report:{data.report_id} {reason}", severity="warning")
+    answer, job_id = _moderate_group(
+        db, group_id, data.report_id, action, data.shown,
+        AuditLog(created_at=datetime.now().isoformat(), actor=actor,
+                 action=audited, target=f"group:{group_id}",
+                 detail=f"report:{data.report_id} {reason}",
+                 severity="warning"))
     # Out here as in connect_group_leave.
     _run_media_job_now(job_id)
     return answer
