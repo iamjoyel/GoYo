@@ -17004,6 +17004,9 @@ class ConnectGroupAction(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
                      nullable=False)
     kind = Column(String, nullable=False)        # create | invite
+    # On a "create", the phone's own id for that attempt (ConnectGroup's), so a
+    # late retry is known even when the group it made has been erased.
+    client_id = Column(String, nullable=True)
     created_at = Column(String, nullable=False)
     # Starts with user_id, so that column needs no index of its own.
     __table_args__ = (Index("ix_connect_group_actions_user_kind_at",
@@ -20309,10 +20312,12 @@ def _refuse_over_group_allowance(db: Session, uid: int, kind: str,
     if times and used + times > limit:
         raise HTTPException(status_code=429, detail=refusal)
 
-def _count_group_actions(db: Session, uid: int, kind: str, times: int) -> None:
+def _count_group_actions(db: Session, uid: int, kind: str, times: int,
+                         client_id: Optional[str] = None) -> None:
     """Record `times` actions towards the daily allowance; does not commit."""
     db.bulk_insert_mappings(ConnectGroupAction, [
-        {"user_id": uid, "kind": kind, "created_at": _now_str()}] * times)
+        {"user_id": uid, "kind": kind, "created_at": _now_str(),
+         "client_id": client_id}] * times)
 
 def _invitable(db: Session, caller: str, uid: int, public_ids) -> dict:
     """{profile handle: account id} for those of `public_ids` this caller may
@@ -20392,8 +20397,12 @@ def _group_made_with(db: Session, uid: int, client_id: str) -> Optional[dict]:
     ref = db.query(ConnectGroup.ref).filter(
         ConnectGroup.created_by_id == uid,
         ConnectGroup.client_id == client_id).scalar()
-    if ref is None:
+    if ref is None and db.query(ConnectGroupAction.id).filter(
+            ConnectGroupAction.user_id == uid,
+            ConnectGroupAction.kind == "create",
+            ConnectGroupAction.client_id == client_id).first() is None:
         return None
+    # With no ref the group has been erased since, which is the same 404.
     group, mine = _group_for(db, uid, ref)
     # At least the caller, even if they are leaving at this very moment.
     return _group_out(group, mine, _group_sizes(db, [group.id]).get(group.id, 1))
@@ -20456,7 +20465,7 @@ def connect_group_create(data: GroupCreateSchema, request: Request,
             dict(group_id=group.id, user_id=person, role=social_groups.MEMBER,
                  status=social_groups.INVITED, invited_by_id=uid,
                  invited_at=now) for person in invitees])
-        _count_group_actions(db, uid, "create", 1)
+        _count_group_actions(db, uid, "create", 1, client_id)
         _count_group_actions(db, uid, "invite", len(invitees))
         # Before the commit, after which every row would be read again.
         answer = _group_out(group, mine, 1)
@@ -21123,6 +21132,7 @@ def connect_group_photo(ref: str, request: Request,
     refused when the check is unsure too, since there is nowhere to hold it."""
     caller, uid = _group_caller(request, db)
     _refuse_if_restricted(db, caller)
+    _refuse_if_photos_restricted(db, caller)
     _group_for(db, uid, ref, need="admin")
     # Checking and storing a photo is slow, so no lock is held meanwhile, and
     # no transaction either. Whether they are still an admin is asked again
@@ -21463,7 +21473,7 @@ import safety_evidence  # noqa: E402
 _ca = nearby_ca.load_ca()
 
 # photos_restricted (case-support, 2026-12-06): no new or replaced spot
-# photos. Evidence and support attachments stay allowed, so the person can
+# photos, nor group photos. Evidence and support attachments stay allowed, so the person can
 # still answer the case that led to it.
 ACTION_KINDS = ("warning", "nearby_restricted", "connect_restricted",
                 "suspended", "photos_restricted")
@@ -21590,8 +21600,8 @@ def _refuse_unless_may_lift(request: Request, action) -> None:
 
 
 def _refuse_if_photos_restricted(db: Session, email: str) -> None:
-    """403 when `email` may not add or replace spot photos: a live
-    photos_restricted or suspended action."""
+    """403 when `email` may not add or replace spot photos or a group's photo:
+    a live photos_restricted or suspended action."""
     if (_live_action(db, email, "photos_restricted")
             or _live_action(db, email, "suspended")):
         raise HTTPException(status_code=403, detail=_PHOTOS_RESTRICTED_COPY)

@@ -182,9 +182,10 @@ def test_counting_one_persons_day_has_an_index(engine):
         ix["column_names"] for ix in inspect(engine).get_indexes("connect_group_actions")]
 
 
-def test_a_counted_action_says_only_who_what_and_when():
+def test_a_counted_action_never_says_which_group_or_whom():
+    """Only who, what and when, and the phone's own id for a group it made."""
     assert {c.name for c in main.ConnectGroupAction.__table__.columns} == {
-        "id", "user_id", "kind", "created_at"}
+        "id", "user_id", "kind", "created_at", "client_id"}
 
 
 def test_no_group_column_is_named_like_an_address():

@@ -920,6 +920,24 @@ def _erase_groups_of(db, person):
     db.commit()
 
 
+def test_create_again_after_the_group_was_erased_makes_no_other(db):
+    """The answer was lost, they left as its last member, and the phone tried
+    once more: that is not a wish for a second group."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    again = {"client_id": uuid.uuid4().hex}
+    ref = _create(asha, [ben], **again).json()["ref"]
+    left = client.post(f"/api/connect/groups/{ref}/leave", headers=_headers(asha))
+    assert left.status_code == 200
+    before = _rows(db)
+    refused = _create(asha, [ben], **again)
+    assert (refused.status_code, refused.json()) == (
+        404, {"detail": "Group not found"})
+    assert _rows(db) == before
+    # Somebody else's attempt with the same id is their own.
+    assert _create(ben, **again).status_code == 200
+
+
 def test_create_stops_at_ten_groups_a_day_even_if_they_are_gone(db):
     asha = _person(db)
     _spent(db, asha, "create", 9)
@@ -3328,6 +3346,24 @@ def test_photo_that_could_not_be_saved_leaves_nothing_behind(
     assert _everything(db) == before
     assert _jobs_for(db, old) == []
     assert set(storage.files) == _files_of(old)
+
+
+def test_photo_from_somebody_barred_from_adding_photos_is_refused(db, storage):
+    """They are told they cannot add photos, so not here either. Taking one off
+    stays open."""
+    asha = _person(db)
+    group = _group(db, asha)
+    assert _set_photo(asha, group).status_code == 200
+    db.add(main.ModerationAction(subject_email=asha.email,
+                                 kind="photos_restricted",
+                                 created_at=main._now_str()))
+    db.commit()
+    before = _everything(db)
+    refused = _set_photo(asha, group)
+    assert _told(refused) == (403, {"detail": main._PHOTOS_RESTRICTED_COPY})
+    assert _everything(db) == before
+    assert client.delete(f"/api/connect/groups/{group.ref}/photo",
+                         headers=_headers(asha)).status_code == 200
 
 
 def test_photo_is_checked_like_a_profile_photo(db, storage):
