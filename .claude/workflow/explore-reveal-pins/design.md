@@ -93,3 +93,15 @@ Following /dev-workflow, in a new worktree `.worktrees/reveal-pins` on `feat/exp
 ## Shipping
 
 I'll stop after the checks and show you screenshots. Pushing, opening a PR, merging and building the next release each wait for your yes. This is an app-only change, so travellers get it with the next build (58 or later).
+
+## Changed while building (2026-12-23)
+
+Measured on the OnePlus, the transition in section 3 was too slow, and its
+fallback, a plain cross-fade, needed the same full-screen layer. So instead:
+- **Pins are pictures** (`lib/widgets/pin_picture.dart`): one shared picture of
+  the frame, and the photo painted on it. Two draws a pin, and it fades by its
+  paint. This replaces section 5's 128 px decode and its single faded layer;
+  `PlaceImage` is unchanged. Photos decode at 200 px.
+- **Bubbles shrink away** as the pins come out, rather than fade. With reduced
+  motion they still only fade.
+- **Pins are built over the first three frames** of the change, not all at once.
