@@ -37,7 +37,7 @@ from trails.osm_path import osm_route as trails_osm_route
 from trails.summary import summarise as trails_summarise
 from trails.timing import hike_minutes as trails_hike_minutes
 from trails.timing import normalise_terrain as trails_normalise_terrain
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, Index, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast, tuple_, union
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, Index, UniqueConstraint, CheckConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast, tuple_, union
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload, aliased
@@ -2752,6 +2752,9 @@ _ADDITIVE_COLUMNS = [
 _LATE_ADDITIVE_COLUMNS = [
     ("moderation_actions", "case_id", "INTEGER", "INTEGER"),
     ("safety_reports", "group_id", "INTEGER", "INTEGER"),
+    ("connect_messages", "shared_trip_id", "INTEGER", "INTEGER"),
+    # Groups reached some databases a release before shared trips did.
+    ("connect_group_messages", "shared_trip_id", "INTEGER", "INTEGER"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -16742,6 +16745,9 @@ class ConnectMessage(Base):
     # key: the quoted message can be deleted or expire (a voice note does
     # after 30 days) and the reply should survive that as a plain message.
     reply_to_id = Column(Integer, nullable=True, index=True)
+    # The SharedTrip it carries, if any (_LATE_ADDITIVE_COLUMNS). Not a foreign
+    # key either: the message outlives the trip.
+    shared_trip_id = Column(Integer, nullable=True)
 
 class UserMasterKey(Base):
     """One traveller's master key, wrapped with the server's env secret.
@@ -17007,6 +17013,8 @@ class ConnectGroupMessage(Base):
     client_id = Column(String, nullable=True)
     # Not a foreign key, for the reason ConnectMessage.reply_to_id gives.
     reply_to_id = Column(Integer, nullable=True)
+    # The SharedTrip it carries, as on ConnectMessage.
+    shared_trip_id = Column(Integer, nullable=True)
     created_at = Column(String)
     edited_at = Column(String, nullable=True)
     deleted_at = Column(String, nullable=True)
@@ -17054,6 +17062,72 @@ class ConnectGroupAction(Base):
     # Starts with user_id, so that column needs no index of its own.
     __table_args__ = (Index("ix_connect_group_actions_user_kind_at",
                             "user_id", "kind", "created_at"),)
+
+# ── Shared trips: tables ─────────────────────────────────────────────────────
+# A trip is shared as a copy, made once by social/shared_trip.py and never
+# changed: what happens to the sender's own trip afterwards does not reach it.
+# One copy can go to several chats, and be taken back from each by itself.
+
+class SharedTrip(Base):
+    """One trip as it was when somebody shared it. Goes with their account."""
+    __tablename__ = "shared_trips"
+    id = Column(Integer, primary_key=True)
+    # What the app calls it, made and kept from counting like ConnectGroup.ref.
+    ref = Column(String, unique=True, index=True, nullable=False)
+    # The phone's own id for this share, so a retry never sends it twice.
+    client_id = Column(String, nullable=False)
+    # No index of its own: the unique rule below starts with it.
+    owner_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                      nullable=False)
+    # What the card shows, so that a page of a chat need not read the copies.
+    title = Column(String, nullable=False)
+    destination = Column(String, nullable=True)
+    start_date = Column(String, nullable=True)   # None = the trip does not say
+    end_date = Column(String, nullable=True)
+    days = Column(Integer, nullable=False)
+    # The spot whose photo is the cover. Its photo is looked up when the card is
+    # shown and never kept here, because the spot may be hidden by then. Not a
+    # foreign key: like the spots in the copy, it may name one now gone.
+    cover_place_id = Column(Integer, nullable=True)
+    # SharedTrip.text of social/shared_trip.py, up to 512 KB: the plan, and the
+    # request to plan it again from. Only what that file allows is in it.
+    copy_json = Column(Text, nullable=False)
+    created_at = Column(String)
+    __table_args__ = (
+        UniqueConstraint("owner_id", "client_id", name="_shared_trip_client_uc"),
+        # A message keeps the number of a trip that is gone, and SQLite would
+        # give the highest one out again: to somebody else's trip.
+        {"sqlite_autoincrement": True},
+    )
+
+class SharedTripTarget(Base):
+    """One place a shared trip was sent to: a one-to-one chat or a group. This
+    row, and not the message, is what lets the people there open it."""
+    __tablename__ = "shared_trip_targets"
+    id = Column(Integer, primary_key=True)
+    shared_trip_id = Column(Integer, ForeignKey("shared_trips.id",
+                                                ondelete="CASCADE"),
+                            index=True, nullable=False)
+    # Exactly one of these two. No index of their own: see the unique rules.
+    match_id = Column(Integer, ForeignKey("connect_matches.id",
+                                          ondelete="CASCADE"), nullable=True)
+    group_id = Column(Integer, ForeignKey("connect_groups.id",
+                                          ondelete="CASCADE"), nullable=True)
+    # The message that carries it: a ConnectMessage with match_id, or a
+    # ConnectGroupMessage with group_id. The two are numbered apart, so this
+    # says nothing without the other. Not a foreign key, since it is to either.
+    message_id = Column(Integer, nullable=False)
+    revoked_at = Column(String, nullable=True)   # when sharing here stopped
+    __table_args__ = (
+        CheckConstraint("(match_id IS NULL) <> (group_id IS NULL)",
+                        name="_shared_trip_target_one"),
+        # Once per chat. The chat comes first, because its cards, and the rows
+        # to go when it is erased, are looked up by it.
+        UniqueConstraint("match_id", "shared_trip_id",
+                         name="_shared_trip_match_uc"),
+        UniqueConstraint("group_id", "shared_trip_id",
+                         name="_shared_trip_group_uc"),
+    )
 
 # ── Push notifications: sending ──────────────────────────────────────────────
 # The five things that notify someone -- a match, a chat message, an intro, a
