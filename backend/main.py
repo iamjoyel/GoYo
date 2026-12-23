@@ -37,7 +37,7 @@ from trails.osm_path import osm_route as trails_osm_route
 from trails.summary import summarise as trails_summarise
 from trails.timing import hike_minutes as trails_hike_minutes
 from trails.timing import normalise_terrain as trails_normalise_terrain
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, Index, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, Index, UniqueConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast, tuple_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload, aliased
@@ -20489,18 +20489,20 @@ def _group_unread(db: Session, uid: int, group_ids, blocked: set) -> dict:
     from before they joined, or by somebody in `blocked`. A group with none is
     missing."""
     msg, mine = ConnectGroupMessage, ConnectGroupMember
-    return dict(db.query(msg.group_id, func.count(msg.id))
-                  .join(mine, and_(mine.group_id == msg.group_id,
-                                   mine.user_id == uid))
-                  .filter(msg.group_id.in_(group_ids),
-                          msg.id >= mine.first_message_id,
-                          or_(mine.last_read_id.is_(None),
-                              msg.id > mine.last_read_id),
-                          msg.deleted_at.is_(None), msg.kind != "system",
-                          # An erased sender is NULL, which NOT IN would drop.
-                          func.coalesce(msg.sender_id, 0).notin_(
-                              {uid, *blocked}))
-                  .group_by(msg.group_id).all())
+    # One count per group, each starting at that member's place in the index. A
+    # join with one GROUP BY reads every message in all of them: 254 ms against
+    # 2 for 61 groups holding a million.
+    waiting = (select(func.count(msg.id))
+               .where(msg.group_id == mine.group_id,
+                      msg.id >= mine.first_message_id,
+                      msg.id > func.coalesce(mine.last_read_id, 0),
+                      msg.deleted_at.is_(None), msg.kind != "system",
+                      # An erased sender is NULL, which NOT IN would drop.
+                      func.coalesce(msg.sender_id, 0).notin_({uid, *blocked}))
+               .correlate(mine).scalar_subquery())
+    return {group_id: count for group_id, count in
+            db.query(mine.group_id, waiting).filter(
+                mine.user_id == uid, mine.group_id.in_(group_ids)) if count}
 
 def _group_last_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
                     people: dict) -> dict:
@@ -20528,10 +20530,14 @@ def connect_groups(request: Request, db: Session = Depends(get_db)):
     msg, mine = ConnectGroupMessage, ConnectGroupMember
     # The newest message this member may see, found from the end of the chat and
     # not by reading all of it. With no first_message_id there is none, rather
-    # than all of them.
-    newest = (select(func.max(msg.id))
-              .where(msg.group_id == mine.group_id,
-                     msg.id >= mine.first_message_id)
+    # than all of them. Said as a range over both columns, because with a plain
+    # "this group" Postgres may walk back through every group's messages by id
+    # until it meets one of ours: 279 ms against 1, measured on a million.
+    newest = (select(msg.id)
+              .where(tuple_(msg.group_id, msg.id)
+                     >= tuple_(mine.group_id, mine.first_message_id),
+                     msg.group_id <= mine.group_id)
+              .order_by(msg.group_id.desc(), msg.id.desc()).limit(1)
               .correlate(mine).scalar_subquery().label("last_id"))
     # Columns, not whole rows, here and for the messages: _people may commit,
     # and each row in hand would then be read again on its own.
