@@ -330,9 +330,48 @@ def test_the_legs_that_touch_it_lose_their_figures(shape):
     assert middle["distance_km"] and middle["duration_minutes"] and middle["mode"]
 
 
+def test_the_hours_of_a_day_are_left_out_with_the_stay(shape):
+    """The first arrival less the start of the day is the journey nobody may
+    see, and every later time is only that plus what the copy does show."""
+    trip = build_copy(*shape, include_stay=False)
+    assert "_hhmm" not in trip.text and "day_windows" not in trip.text
+    assert "_hhmm" in build_copy(*shape, include_stay=True).text
+
+
+def test_lengths_are_rounded_with_the_stay_hidden():
+    """A day is filled up to its last hour, so exact lengths would add up to
+    the length of the hidden journeys."""
+    plan = _v2_plan()
+    legs = plan["days"][0]["legs"]
+    legs[2]["duration_minutes"], legs[4]["duration_minutes"] = 127, 5
+    legs[5]["duration_minutes"] = 0
+    legs.insert(6, _leg("break", {**MUSEUM, "name": "Break at the museum"}, minutes=22))
+    legs.insert(7, _leg("free", {**MUSEUM, "name": "Free time"}, minutes=47))
+    out = _legs(build_copy(plan, _v2_request(), include_stay=False))
+    assert [leg.get("duration_minutes") for leg in out[2:8]] == [120, 8, 15, 0, 15, None]
+    shown = _legs(build_copy(plan, _v2_request(), include_stay=True))
+    assert [leg["duration_minutes"] for leg in shown[2:8]] == [127, 8, 5, 0, 22, 47]
+
+
+@pytest.mark.parametrize("include_stay", [True, False])
+def test_a_walker_who_needs_short_walks_is_not_given_away(include_stay):
+    """The planner puts a long hop of a walking trip on transit for nobody
+    but them."""
+    plan, payload = _v2_plan(), {**_v2_request(), "travel_mode": "walking"}
+    plan["summary"]["travel_mode"] = "walking"
+    hops = [leg for leg in plan["days"][0]["legs"] if leg["kind"] == "travel"]
+    for hop in hops:
+        hop["mode"] = "walking"
+    assert "transit" not in build_copy(plan, payload, include_stay=include_stay).text
+    hops[1]["mode"] = "transit"
+    trip = build_copy(plan, payload, include_stay=include_stay)
+    assert "walking" not in trip.text
+    assert trip.plan["summary"] == {"travel_mode": "transit"}
+    assert trip.payload["travel_mode"] == "transit"
+
+
 def test_dinner_at_the_stay_says_only_that_it_is_dinner():
-    """The first engine ate where the traveller sleeps, and its hour gives the
-    length of the way back."""
+    """The first engine ate where the traveller sleeps."""
     assert _legs(build_copy(_v1_plan(), _v1_request(), include_stay=False))[6] == {
         "kind": "meal", "meal": "dinner", "duration_minutes": 60}
 
@@ -346,7 +385,7 @@ def test_a_meal_before_setting_out_is_beside_the_stay():
         _leg("free", {"name": "Free time", "lat": 55.9531, "lon": -3.1901}, "13:00", "13:30", 30)]
     trip = build_copy(plan, _v2_request(), include_stay=False)
     assert _legs(trip)[1:3] == [{"kind": "meal", "duration_minutes": 60},
-                                {"kind": "free", "name": "Free time", "duration_minutes": 30}]
+                                {"kind": "free"}]
     assert "distance_km" not in _legs(trip)[3]
 
 
@@ -389,6 +428,7 @@ def test_a_spot_that_is_the_stay_is_not_named():
 @pytest.mark.parametrize("theme", [
     "Breakfast at The Balmoral", "THE  BALMORAL morning", "the bal\u200dmoral",
     "Near 1 Princes Street", "The Bálmoral", "Around 55.95277, -3.18964",
+    "Breakfast at Balmoral", "Balmoral Hotel", "TheBalmoral",
 ])
 def test_the_stay_in_a_theme(theme):
     plan = _v2_plan()
@@ -503,6 +543,19 @@ def test_a_short_name_is_not_found_inside_a_word():
     ("Lodge, Uig, IV51 9XX", "Uig bay", True),
     ("(55.95, -3.19)", "3 19 5", True),
     ("東京ホテル", "朝の東京ホテル前", False),
+    ("Balmoral Hotel", "Tea at The Balmoral", False),
+    ("Hotel Balmoral", "Tea at The Balmoral", False),
+    ("The Savoy", "Savoy breakfast", False),
+    # Too ordinary a word to hide wherever it occurs.
+    ("Royal Hotel", "Royal Mile", True),
+    ("The Hotel", "Hotel row", True),
+    ("Rosa Flat - 14 Rose St", "Rosa Flat", False),
+    ("Rosa Flat / 14 Rose St", "Around 14 Rose St", False),
+    ("Marks-Spencer House", "Marks and more", True),
+    ("McDonald's Inn", "McDonalds Inn", False),
+    ("McDonalds Inn", "McDonald\u2019s Inn", False),
+    ("4 Rose Street", "14 Rose Street", True),
+    ("4 Rose Street", "To 4 Rose Street", False),
 ])
 def test_the_parts_of_an_address(name, theme, shown):
     plan = {"days": [{"theme": theme, "legs": [{"kind": "stay", "name": name}]}]}
@@ -565,6 +618,18 @@ def test_an_address_searched_as_the_area_is_not_passed_on(osm_type, bbox):
     assert build_copy(plan, payload, include_stay=True).payload["area"] == area
 
 
+@pytest.mark.parametrize("osm_type, passed", [("way", True), ("node", False)])
+def test_a_small_town_is_a_region_when_its_outline_says_so(osm_type, passed):
+    """A node has no outline: the box the search gives it is made up."""
+    area = {"name": "Portree, Isle of Skye", "osm_type": osm_type, "osm_id": 5,
+            "bbox": [57.40, 57.43, -6.22, -6.17], "lat": 57.4125, "lon": -6.1964}
+    plan, payload = _based_on_the_area("Portree", area)
+    plan["days"][0]["theme"] = "Portree"
+    trip = build_copy(plan, payload, include_stay=False)
+    assert (trip.payload is not None) is passed
+    assert ("theme" in trip.plan["days"][0]) is passed
+
+
 def test_an_area_named_after_the_stay():
     """An edited old trip was sent with the stay's name as its area, and no
     map id. That is no area at all."""
@@ -579,6 +644,7 @@ def test_a_title_can_be_checked_too():
     """The app's own title for a trip is "Trip · <the stay>"."""
     plan, payload = _v2_plan(), _v2_request()
     assert reveals_stay("Trip · The Balmoral", plan, payload)
+    assert reveals_stay("Trip · Balmoral", plan, payload)
     assert not reveals_stay("Trip · City of Edinburgh", plan, payload)
     assert not reveals_stay(None, plan, payload)
 
@@ -808,20 +874,26 @@ def test_a_wrong_type_anywhere_is_refused_or_dropped(shape, include_stay):
 
 
 @pytest.mark.parametrize("filler", [
-    "",
+    "x " * 200,
     "\ufdfa" * 400,         # one character that reads as eighteen
-    "55.123 " * 60,         # numbers, each compared with every position
+    "5.123 " * 66,          # numbers, each looked up among the positions
     "1a," * 130,            # parts, each a name of its own
 ])
-@pytest.mark.parametrize("stays", [8, 30])
+@pytest.mark.parametrize("stays", [60, 199, 499])
 def test_a_trip_made_to_be_slow(filler, stays):
-    legs = [{"kind": "stay" if i < stays else "spot", "lat": 50 + i / 100,
-             "name": f"Hotel {i}, {i} High Street, {filler}"} for i in range(60)]
-    days = [{"legs": [{**leg, "name": f"{d} {leg['name']}", "lon": d} for leg in legs]}
-            for d in range(30)]
-    started = time.perf_counter()
-    try:
+    """The server has one process, so nobody else is served meanwhile."""
+    days, left = [], stays
+    for d in range(30):
+        legs = []
+        for i in range(60):
+            left -= 1
+            legs.append({"kind": "stay" if left >= 0 else "spot", "lat": 50 + left / 100,
+                         "lon": d, "name": f"q{left}z zz" if left >= 0 else filler})
+        days.append({"theme": filler, "legs": legs})
+    started = time.process_time()
+    if stays > shared_trip._MOST_STAYS:
+        with pytest.raises(TripError):
+            build_copy({"days": days}, None, include_stay=False)
+    else:
         build_copy({"days": days}, None, include_stay=False)
-    except TripError:
-        assert stays == 30 or filler
-    assert time.perf_counter() - started < 10
+    assert time.process_time() - started < 4

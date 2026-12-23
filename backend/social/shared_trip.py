@@ -94,15 +94,25 @@ def build_copy(plan, payload, *, include_stay) -> SharedTrip:
         out_days.append(out)
 
     out_plan = {"schema_version": 2, "days": out_days}
+    request = _request(payload, stay)
     summary = plan.get("summary")
     mode = (_mode(summary.get("travel_mode") if isinstance(summary, dict) else None)
             or _mode(payload.get("travel_mode")))
+    hops = [leg for day in out_days for leg in day["legs"] if "mode" in leg]
+    if mode == "walking" and any(hop["mode"] == "transit" for hop in hops):
+        # The planner takes transit on a walking trip only for somebody who
+        # cannot walk far, and that is theirs to tell. As a transit trip it
+        # looks like anybody's: a short hop is timed as a walk there too.
+        mode = "transit"
+        for hop in hops:
+            hop["mode"] = mode
+        if request:
+            request["travel_mode"] = mode
     if mode:
         # The planner's totals stay behind: they count the journeys to and
         # from the stay, so taking the visible ones away leaves the hidden.
         out_plan["summary"] = {"travel_mode": mode}
 
-    request = _request(payload, stay)
     text = json.dumps({"plan": out_plan, "payload": request},
                       ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     if len(text.encode("utf-8")) > MAX_BYTES:
@@ -255,10 +265,8 @@ def _text(raw, stay: Optional[_Stay]) -> Optional[str]:
 # legs
 # --------------------------------------------------------------------------
 
-# What the planners call a leg that is nowhere in particular. Beside a hidden
-# stay any other name is a place near it.
-_PLAIN = frozenset({"lunch break", "dinner break", "free time",
-                    "open time — spontaneous discovery"})
+# With the stay hidden, lengths are given to the nearest quarter of an hour.
+_ROUND_MINUTES = 15
 
 
 def _legs(legs, stay: Optional[_Stay]) -> list[dict]:
@@ -273,25 +281,27 @@ def _legs(legs, stay: Optional[_Stay]) -> list[dict]:
         found = _leg(kind, leg, stay)
         drop = ()
         if i in at:
-            drop = ("name", "lat", "lon", "place_id", "arrival_hhmm", "departure_hhmm")
+            drop = ("name", "lat", "lon", "place_id")
         elif i in near and kind == "travel":
-            # Leaving the stay. Its hours say how long it took, and its mode
-            # can say how near: a short hop is switched to walking.
-            drop = ("distance_km", "duration_minutes", "arrival_hhmm",
-                    "departure_hhmm", "mode")
+            # Leaving the stay. The mode can say how near it is: a short hop
+            # is switched to walking.
+            drop = ("distance_km", "duration_minutes", "mode")
         elif i in near and kind != "spot":
             # Before the first journey the planner takes the nearest place to
             # eat to the stay, and the older engine had dinner at the stay
-            # itself, at the hour they got back.
-            drop = ("lat", "lon", "place_id", "arrival_hhmm", "departure_hhmm")
-            if found.get("name", "").lower() not in _PLAIN:
-                drop += ("name",)
+            # itself.
+            drop = ("name", "lat", "lon", "place_id")
         out.append({key: value for key, value in found.items() if key not in drop})
     return out
 
 
 def _leg(kind: str, leg: dict, stay: Optional[_Stay]) -> dict:
-    """The fields of one leg that may be shared. This is the list."""
+    """The fields of one leg that may be shared. This is the list.
+
+    The hours go with a hidden stay. The first arrival less the start of the
+    day is the journey from it, and from a few days of those anybody could
+    find the building on a map. The start need not be sent for that: nine
+    o'clock is a good guess."""
     found = {
         "kind": kind,
         "name": _text(leg.get("name"), stay),
@@ -306,6 +316,15 @@ def _leg(kind: str, leg: dict, stay: Optional[_Stay]) -> dict:
     point = _point(_pick(leg, "lat", "latitude"), _pick(leg, "lon", "longitude"))
     if point:
         found["lat"], found["lon"] = point
+    if stay is not None:
+        del found["arrival_hhmm"], found["departure_hhmm"]
+        # Exact lengths tell the same: the planner fills a day to its last
+        # hour, and what it cannot fill it calls free time.
+        minutes = found["duration_minutes"]
+        if kind == "free":
+            del found["duration_minutes"]
+        elif kind != "travel" and minutes:
+            found["duration_minutes"] = max(1, round(minutes / _ROUND_MINUTES)) * _ROUND_MINUTES
     if kind == "travel":
         found["distance_km"] = _number(leg.get("distance_km"), 0, 50_000)
         found["mode"] = _mode(leg.get("mode"))
@@ -354,14 +373,15 @@ def _around(legs, stay: _Stay) -> tuple[set, set, set]:
 _SAME_PLACE = 0.0003
 
 # Every text is compared with every stay, so without an end to both a phone
-# could keep the server busy for minutes. A real trip has two stays a day.
-_MOST_STAYS = 500
+# could keep the server busy. A trip of 30 days has 60, some with two names.
+_MOST_STAYS = 200
 # One character can stand for as many as 18 once taken apart; a Korean one is 3.
 _FOLD_MAX = _READ_MAX * 3
 
 # Written by the app and the planners when nobody named a stay. Hiding them
 # would only blank out "Base" and "End" wherever else they occur.
-_UNNAMED = frozenset({"", "base", "base location", "start", "end", "ending point"})
+_UNNAMED = frozenset({"", "base", "base location", "start", "end", "ending point",
+                      "hotel"})
 
 # The planner's own label for a start nobody named: "Edinburgh (start)".
 _LABEL = re.compile(r"\s*\((day [0-9]+ )?(start|end)\)$")
@@ -369,13 +389,25 @@ _LABEL = re.compile(r"\s*\((day [0-9]+ )?(start|end)\)$")
 
 def _fold(text: str) -> str:
     """For comparing: letters and digits only, no accents or capitals, and
-    nothing invisible, which could split a name in two."""
+    nothing invisible, which could split a name in two. An apostrophe joins,
+    since people leave it out. Letters of one alphabet that look like those
+    of another are not caught."""
+    text = re.sub("['\u2019\u02bc`]", "", text)
     plain = as_read(unicodedata.normalize("NFKD", text)[:_FOLD_MAX]).casefold()
     return " ".join("".join(ch if ch.isalnum() else " " for ch in plain).split())
 
 
 def _has_word(text: str, words: str) -> bool:
     return f" {words} " in f" {text} "
+
+
+def _bare(name: str) -> str:
+    """A name as people say it: "balmoral" for "the balmoral hotel". Without
+    "hotel" only a long one, or every "Royal Mile" would go with a Royal
+    Hotel."""
+    name = name.removeprefix("the ") or name
+    short = name.removeprefix("hotel ").removesuffix(" hotel")
+    return short if len(short) >= 8 else name
 
 
 class _Stay:
@@ -408,6 +440,10 @@ class _Stay:
                     self._add(entry.get("end"))
         if max(len(self.names), len(self.points)) > _MOST_STAYS:
             raise TripError("This trip has too many places to stay to share.")
+        # Each latitude and longitude in thousandths, about 100 metres, and
+        # the two beside it.
+        self._figures = {int(abs(value) * 1000) + beside for point in self.points
+                         for value in point for beside in (-1, 0, 1)}
 
     def _add(self, where) -> None:
         if isinstance(where, str):
@@ -425,7 +461,7 @@ class _Stay:
         """The whole of it, its first part ("The Balmoral") and any part with
         a number in it ("1 Princes Street", a postcode). Not the rest: hiding
         "Edinburgh" would blank out half the trip."""
-        parts = [_fold(part) for part in _LABEL.sub("", name).split(",")]
+        parts = [_fold(part) for part in re.split(r",|/|\s[-\u2013\u2014]\s", _LABEL.sub("", name))]
         found = {" ".join(" ".join(parts).split())}
         for i, (part, after) in enumerate(zip(parts, parts[1:] + [""])):
             if any(map(str.isalpha, part)):
@@ -433,6 +469,7 @@ class _Stay:
                     found.add(part)
             elif part and any(map(str.isalpha, after)):     # "12, Rose Street"
                 found.add(f"{part} {after}")
+        found |= {_bare(n) for n in found}
         # A name that is part of the region's own gives away only the region.
         # It is what a trip with no stay is given, and without this every
         # "London Eye" of a London trip would lose its name.
@@ -443,16 +480,14 @@ class _Stay:
             return True         # too long to look through, so not to be shown
         folded = _fold(text)
         for name in self.names:
-            # A short name can be part of an ordinary word: Ritz in Moritz.
-            if (name in folded if len(name) >= 8 or not name.isascii()
-                    else _has_word(folded, name)):
+            # A short name can be part of an ordinary word, Ritz in Moritz,
+            # and a house number of a longer one.
+            whole = name[0].isdigit() or (len(name) < 8 and name.isascii())
+            if _has_word(folded, name) if whole else name in folded:
                 return True
         # Or its position, written out.
-        for number in re.findall(r"[0-9]{1,3}\.[0-9]{3,}", text):
-            if any(abs(float(number) - abs(value)) < 0.0005
-                   for point in self.points for value in point):
-                return True
-        return False
+        return any(int(float(number) * 1000) in self._figures
+                   for number in re.findall(r"[0-9]{1,3}\.[0-9]{3,}", text))
 
     def is_near(self, point: tuple) -> bool:
         lat, lon = point
@@ -523,11 +558,12 @@ def _is_region(area: dict) -> bool:
     """Whether an area is too large to be an address. The area search takes
     any text, so somebody can search for their hotel and get the building
     itself: its name, its outline and its centre are then where they stay.
-    Anything that is not plainly a region is treated as if it were that."""
+    Anything that is not plainly a region is treated as if it were that, and
+    a node never is one: it has no outline, only a box made up around it."""
     south, north, west, east = area["bbox"]
     tall = (north - south) * 111.2
     wide = ((east - west) % 360) * 111.2 * math.cos(math.radians((north + south) / 2))
-    return area["osm_type"] == "relation" and math.hypot(tall, wide) >= _REGION_KM
+    return area["osm_type"] != "node" and math.hypot(tall, wide) >= _REGION_KM
 
 
 def _request(payload: dict, stay: Optional[_Stay]) -> Optional[dict]:
@@ -549,7 +585,7 @@ def _request(payload: dict, stay: Optional[_Stay]) -> Optional[dict]:
 
     request = {"area": area, "start_date": start, "end_date": end}
     windows = _windows(payload.get("day_windows"), days)
-    if windows:
+    if windows and stay is None:        # see _leg about the hours
         request["day_windows"] = windows
     pace = _word(payload.get("pace"), PACES)
     if pace:

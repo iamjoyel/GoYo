@@ -164,7 +164,7 @@ Every new route takes the account from the token (`_caller`, then the account's 
 
 ### Task 20 — What may be shared, as a pure module
 - **Files:** new `backend/social/shared_trip.py`, `backend/social/test_shared_trip.py`
-- **Change:** `build_copy(plan, payload, *, include_stay) -> SharedTrip` from allowed fields only: days, dates, themes, leg type, name, position, times, durations, place id, meal kind, travel mode; for a rebuild only area, dates, daily windows, pace, travel mode and `include_meals`. A hidden stay loses its name and position, and the travel legs beside it lose distance and time. Limits: 30 days, 60 legs a day, 512 KB, clipped strings, finite numbers.
+- **Change:** `build_copy(plan, payload, *, include_stay) -> SharedTrip` from allowed fields only: days, dates, themes, leg type, name, position, times, durations, place id, meal kind, travel mode; for a rebuild only area, dates, daily windows, pace, travel mode and `include_meals`. A hidden stay loses its name and position, the travel legs beside it lose distance and time, and the copy loses its clock times and daily windows. Limits: 30 days, 60 legs a day, 512 KB, clipped strings, finite numbers.
 - **Verify:** BE `social/`: a plan stuffed with needs, diet, party, budget, reasons, warnings and unknown keys comes out with none of them; both plan shapes; NaN refused; the stay's position appears nowhere in the output text
 - **Done when:** an unknown field can never pass through
 
