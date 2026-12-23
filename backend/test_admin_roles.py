@@ -66,6 +66,28 @@ def test_every_role_may_ask_who_it_is_and_change_its_own_login_address(role):
     assert ar.allows(role, "POST", "/api/admin/login-email/confirm")
 
 
+@pytest.mark.parametrize("role", [SA, MOD, AGENT, RO])
+def test_every_role_may_ask_the_bell_what_wants_attention(role):
+    """Entry is open to all four on purpose.
+
+    The route answers only the figures the caller's own role could act on,
+    so the coarse gate has nothing useful to refuse -- and refusing it
+    would leave a Moderator with a bell that cannot count the cases they
+    are there to work.
+    """
+    assert ar.allows(role, "GET", "/api/admin/attention")
+    assert ar.allows(role, "POST", "/api/admin/attention/seen")
+
+
+@pytest.mark.parametrize("role", [MOD, AGENT])
+def test_the_bell_opens_no_other_door(role):
+    """Adding it to _SELF must not widen anything else: these two are the
+    roles _SELF is the whole of, outside their own areas."""
+    assert not ar.allows(role, "GET", "/api/admin/stats")
+    assert not ar.allows(role, "GET", "/api/admin/attention/anything-else")
+    assert not ar.allows(role, "POST", "/api/admin/attention")
+
+
 @pytest.mark.parametrize("method,path", [
     ("GET", "/api/admin/users"),
     ("PUT", "/api/admin/users/3/role"),

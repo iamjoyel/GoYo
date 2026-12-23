@@ -87,6 +87,14 @@ _GET = ("GET", "HEAD")
 _SELF = [
     (_GET, r"/api/admin/me"),
     (("POST",), r"/api/admin/login-email/(start|verify-current|confirm)"),
+    # The bell. Open to every role on purpose: the route answers only the
+    # figures the caller's own role could act on, so there is nothing useful
+    # for the coarse gate to refuse -- and refusing it would leave a Moderator
+    # with a bell that cannot count the cases they are there to work. The POST
+    # only records where this admin's own bell was last read, which is why a
+    # Read-only admin may send it although it writes.
+    (_GET, r"/api/admin/attention"),
+    (("POST",), r"/api/admin/attention/seen"),
 ]
 
 # The case and support areas. Routes inside refine with require_perm.

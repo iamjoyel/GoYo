@@ -1823,6 +1823,49 @@ class AdminEmailChange(Base):
     attempts = Column(Integer, default=0)
     created_at = Column(String)     # ISO timestamp (for the restart cooldown)
 
+
+class AdminBellSeen(Base):
+    """Where one admin's notification bell was last read.
+
+    Keyed by `users.id` and never by the address: an admin may change the one
+    they sign in with (admin_email_changes above), and a row keyed by address
+    would be orphaned by that -- their bell would silently announce the whole
+    backlog as new.
+
+    Each mark is the highest id that source had reached when the bell was last
+    opened, NOT a timestamp. The tables this reads disagree about what a
+    timestamp means: PhotoReport and VisitPhoto are written with
+    datetime.utcnow(), AppFeedback, SupportMessage and AuditLog with
+    datetime.now(), DeletionRequest.date has no time of day at all, and none
+    of them carries a zone marker. The deployed VM is Etc/UTC so the two agree
+    there, which is exactly what makes a timestamp comparison dangerous: it
+    would pass every test on the server and be wrong by the developer's own
+    offset everywhere else, reporting nothing-new when there is something.
+    An integer primary key has no zone.
+
+    NULL marks mean this admin has never opened the bell. Read as "we cannot
+    say what is new", never as zero -- see _attention_counts, which omits
+    `since_seen` entirely rather than announcing the whole history.
+
+    A brand-new TABLE, which create_all does create, so it must NOT appear in
+    _ADDITIVE_COLUMNS -- an entry there would ALTER a table that does not
+    exist.
+    """
+    __tablename__ = "admin_bell_seen"
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                     primary_key=True)
+    # Shown to the admin ("since 14:20"), never computed from: see above.
+    seen_at = Column(String)
+    last_case_id = Column(Integer, nullable=True)
+    last_feedback_id = Column(Integer, nullable=True)
+    last_photo_id = Column(Integer, nullable=True)
+    # An audit_logs id, not a users id: a traveller joining is a
+    # signup_completed row, which is the only account creation the server
+    # records with an ordered key.
+    last_signup_id = Column(Integer, nullable=True)
+    last_deletion_id = Column(Integer, nullable=True)
+
+
 class TelemetryEvent(Base):
     """One crash or performance sample from a device.
 
@@ -14519,6 +14562,12 @@ def admin_cases_attention(actor: str = Depends(require_perm("case.view")),
     queue its link opens, and the bell itemises them as two reasons -- and
     `total` is the two counted ONCE, which is what the dot shows.
     """
+    return _case_attention(db)
+
+
+def _case_attention(db: Session) -> dict:
+    """The cases trio, shared by the old route above and the bell below, so
+    the overlap that docstring explains cannot come back in a second copy."""
     status_expr = _case_status_expr()
     unsolved_urgent = and_(_case_priority_expr() == "Urgent",
                            status_expr.notin_(CASE_SOLVED))
@@ -14529,6 +14578,210 @@ def admin_cases_attention(actor: str = Depends(require_perm("case.view")),
     total = (db.query(func.count(PhotoReport.id))
              .filter(or_(status_expr == "New", unsolved_urgent)).scalar() or 0)
     return {"new": new, "urgent": urgent, "total": total}
+
+
+# ── the bell ─────────────────────────────────────────────────────────────────
+# What the panel's one at-a-glance signal is made of. GET /api/admin/attention
+# replaces the two requests the bell used to make -- this and the whole
+# deletion-requests table, which it downloaded on every navigation so the
+# browser could count the Pending ones.
+#
+# /api/admin/cases/attention above is left in place: a panel build cached in
+# somebody's browser still calls it, and it costs nothing to keep answering.
+
+
+def _bell_mark(db: Session, uid):
+    """This admin's AdminBellSeen row, or None if they have never opened it."""
+    if uid is None:
+        return None
+    return db.get(AdminBellSeen, uid)
+
+
+def _since(db, column, mark_id):
+    """How many rows of `column`'s table are newer than the mark.
+
+    None when there is no mark, which the caller drops from the answer
+    entirely. An admin who has never opened the bell is owed "we cannot say",
+    not a zero, and certainly not the size of the whole table announced as
+    news.
+
+    By id and never by time: see AdminBellSeen's docstring for why a
+    timestamp comparison here would pass on the UTC server and be wrong on
+    every developer's machine.
+    """
+    if mark_id is None:
+        return None
+    return db.query(func.count(column)).filter(column > mark_id).scalar() or 0
+
+
+def _photos_waiting(db: Session):
+    """Traveller photos an admin still has to look at: held by the safety
+    check, or reported and not yet settled.
+
+    The same predicate GET /api/admin/photo-review lists by -- as a COUNT.
+    That route builds up to 200 rows with a join and a per-photo reason map,
+    which is the right shape for a queue page and far too much for a number
+    polled every minute.
+    """
+    reported = (db.query(PhotoReport.photo_id)
+                .filter(PhotoReport.closed_at.is_(None),
+                        PhotoReport.photo_id.isnot(None)))
+    return or_(VisitPhoto.moderation_status == "pending",
+               VisitPhoto.id.in_(reported))
+
+
+def _attention_counts(db: Session, role: str, mark) -> dict:
+    """Every figure the bell shows, for an admin acting with `role`.
+
+    Two kinds of number, deliberately kept apart.
+
+    `dot` is WORK WAITING: things that clear when an admin does something,
+    never merely by looking at them. A dot that emptied because somebody
+    glanced at it would be a lie the next morning.
+
+    `since_seen` is what has arrived since this admin last opened the bell.
+    It annotates the rows; it does not drive the dot.
+
+    Travellers are the one group outside the dot. A signup is not a task, and
+    counting it would mean a bell that always shows a number because the app
+    is growing -- at which point the number says nothing.
+
+    Unread support is the one group with no `since_seen`. Unread already
+    means nobody has answered them and it clears on the reply; marking it
+    seen because an admin looked at a bell would lose exactly the signal that
+    says a traveller is waiting.
+
+    A group this role could not open is ABSENT, not zero. Zero is a
+    measurement; "this admin may not ask" is not one, and the two must not
+    arrive looking the same.
+    """
+    out: dict = {}
+    dot = 0
+
+    # Casework: every role has it (_CASEWORK, and Read-only reads everything).
+    cases = _case_attention(db)
+    cases_since = _since(db, PhotoReport.id,
+                         mark.last_case_id if mark else None)
+    if cases_since is not None:
+        cases["since_seen"] = cases_since
+    out["cases"] = cases
+    dot += cases["total"]
+
+    # One conversation per waiting traveller, general and case alike: the bell
+    # is not the list and has no `kind` to narrow by.
+    pairs = (db.query(SupportMessage.user_email,
+                      SupportMessage.conversation_id)
+             .filter(SupportMessage.sender == "user",
+                     func.coalesce(SupportMessage.read, False) == False)  # noqa: E712
+             .distinct().subquery())
+    unread = db.query(func.count()).select_from(pairs).scalar() or 0
+    out["support"] = {"unread": unread}
+    dot += unread
+
+    if admin_roles.allows(role, "GET", "/api/admin/photo-review"):
+        waiting = (db.query(func.count(VisitPhoto.id))
+                   .filter(_photos_waiting(db)).scalar() or 0)
+        photos = {"waiting": waiting}
+        since = _since(db, VisitPhoto.id, mark.last_photo_id if mark else None)
+        if since is not None:
+            photos["since_seen"] = since
+        out["photos"] = photos
+        dot += waiting
+
+    # The rest of the panel: Super Admin and Read-only only. A Moderator sent
+    # to /api/admin/stats or /api/admin/feedback collects a 403, so a row
+    # promising either would open a page that cannot load.
+    if admin_roles.allows(role, "GET", "/api/admin/feedback"):
+        fresh = (db.query(func.count(AppFeedback.id))
+                 .filter(AppFeedback.status == "New").scalar() or 0)
+        feedback = {"new": fresh}
+        since = _since(db, AppFeedback.id,
+                       mark.last_feedback_id if mark else None)
+        if since is not None:
+            feedback["since_seen"] = since
+        out["feedback"] = feedback
+        dot += fresh
+
+    if admin_roles.allows(role, "GET", "/api/admin/deletion-requests"):
+        pending = (db.query(func.count(DeletionRequest.id))
+                   .filter(DeletionRequest.status == "Pending").scalar() or 0)
+        deletions = {"pending": pending}
+        since = _since(db, DeletionRequest.id,
+                       mark.last_deletion_id if mark else None)
+        if since is not None:
+            deletions["since_seen"] = since
+        out["deletions"] = deletions
+        dot += pending
+
+    if admin_roles.allows(role, "GET", "/api/admin/users"):
+        # An empty dict, not an absent key: "you may see this, but you have
+        # never opened the bell so there is nothing to say yet" is a
+        # different answer from "not for your role", and the panel draws a
+        # row for neither.
+        travellers: dict = {}
+        if mark is not None and mark.last_signup_id is not None:
+            # Its own filtered count rather than _since, which counts a whole
+            # table: audit_logs holds every admin action ever taken, and only
+            # the signups are travellers joining.
+            travellers["since_seen"] = (
+                db.query(func.count(AuditLog.id))
+                .filter(AuditLog.action == "signup_completed",
+                        AuditLog.id > mark.last_signup_id).scalar() or 0)
+        out["travellers"] = travellers
+
+    out["dot"] = dot
+    out["seen_at"] = mark.seen_at if mark else None
+    return out
+
+
+@app.get("/api/admin/attention")
+def admin_attention(request: Request, actor: str = Depends(admin_actor),
+                    db: Session = Depends(get_db)):
+    """What wants this admin's attention, and what is new since they looked."""
+    user = db.query(User).filter(func.lower(User.email) == actor.lower()).first()
+    uid = user.id if user else None
+    return _attention_counts(db, admin_role_of(request), _bell_mark(db, uid))
+
+
+@app.post("/api/admin/attention/seen")
+def admin_attention_seen(request: Request, actor: str = Depends(admin_actor),
+                         db: Session = Depends(get_db)):
+    """Record where this admin's bell was read, and answer the fresh view.
+
+    The marks are the highest id each source has reached right now -- so
+    "new" means "arrived after you looked", whatever any clock says.
+
+    Only this admin's row is touched. A bell is one person's reading of the
+    queue, not a shared one: two admins working the same backlog each have
+    their own idea of what they have already seen.
+    """
+    user = db.query(User).filter(func.lower(User.email) == actor.lower()).first()
+    if user is None:
+        # An admin whose account is gone cannot own a mark. The figures still
+        # answer; there is simply nowhere to record the look.
+        return _attention_counts(db, admin_role_of(request), None)
+
+    def top(column):
+        return db.query(func.max(column)).scalar()
+
+    mark = db.get(AdminBellSeen, user.id)
+    if mark is None:
+        mark = AdminBellSeen(user_id=user.id)
+        db.add(mark)
+    mark.seen_at = datetime.now().isoformat()
+    mark.last_case_id = top(PhotoReport.id) or 0
+    mark.last_feedback_id = top(AppFeedback.id) or 0
+    mark.last_photo_id = top(VisitPhoto.id) or 0
+    mark.last_deletion_id = top(DeletionRequest.id) or 0
+    # The whole audit log's high-water mark rather than the newest signup's.
+    # The two give the same answer -- a signup written later has a higher id
+    # than every row before it, whatever their action -- and this one is a
+    # MAX over the primary key instead of a filtered scan of a table that
+    # holds every admin action ever taken.
+    mark.last_signup_id = top(AuditLog.id) or 0
+    db.commit()
+    db.refresh(mark)
+    return _attention_counts(db, admin_role_of(request), mark)
 
 
 @app.get("/api/admin/cases/{case_id}")
