@@ -17108,7 +17108,7 @@ class SharedTrip(Base):
     # shown and never kept here, because the spot may be hidden by then. Not a
     # foreign key: like the spots in the copy, it may name one now gone.
     cover_place_id = Column(Integer, nullable=True)
-    # SharedTrip.text of social/shared_trip.py, up to 512 KB: the plan, and the
+    # SharedTrip.text of social/shared_trip.py, up to 256 KB: the plan, and the
     # request to plan it again from. Only what that file allows is in it.
     copy_json = Column(Text, nullable=False)
     created_at = Column(String)
@@ -20817,7 +20817,9 @@ def _connect_notify_request(db: Session, card_id: int, liker: str) -> None:
     # Everything else is asked with their address held: the wait for it can be
     # for the like back or the block that settles this one.
     _hold_account_address(db, uid, address)
-    if not _waiting_likes(db, address.strip().lower(), liker):
+    # Nearby connects people with no like from either.
+    if (liker.strip().lower() in _match_ids_of(db, address.strip()).values()
+            or not _waiting_likes(db, address.strip().lower(), liker)):
         return
     people = (db.query(User.email, User.notif_in_app)
                 .filter(User.id == uid, _takes_part()).all())
@@ -22928,7 +22930,7 @@ def _trip_cards(db: Session, messages, chat) -> dict:
     if not carried:
         return {}
     trip, target = SharedTrip, SharedTripTarget
-    # Never the whole row: the copy in it can be 512 KB. The picture is of the
+    # Never the whole row: the copy in it can be 256 KB. The picture is of the
     # spot as it is now, as every route gives one: the app asks for the size.
     # Approved, so for anybody (_place_visible).
     rows = (_open_trips(db, target.message_id, trip.ref, trip.title,
@@ -22958,10 +22960,11 @@ def _with_trip(message: dict, card: Optional[dict]) -> dict:
 
 _TRIP_CHATS_MAX = 10
 _TRIP_TITLE_MAX = 80
-# For one account, in an hour. Every try costs up to two seconds or so of the
-# server's time and can store 512 KB, so this is what bounds both: 10 MB. Nobody
-# is likely to share more than a few trips, a few times each, in an hour.
+# For one account. Every try costs up to two seconds or so of the server's time,
+# which the hour bounds, and can store 256 KB, which the day does: 15 MB. Nobody
+# is likely to share more than a few trips, a few times each.
 _TRIP_SHARES_PER_HOUR = 20
+_TRIP_SHARES_PER_DAY = 60
 # Every request counts here, one that only asks again for the answer too: that
 # reads a few rows for each chat.
 _TRIP_TRIES_PER_HOUR = 120
@@ -23116,7 +23119,8 @@ def connect_trip_share(data: TripShareSchema, request: Request,
     """Send a copy of a trip to some of the caller's chats and groups. All of
     them or none: one that would refuse a message refuses the share. Sent again
     with the same client_id, whatever else it carries, it answers with what it
-    sent the first time, and sends nothing."""
+    sent the first time, and sends nothing, for as long as that trip is kept
+    (erase_unshared_trips)."""
     caller, uid = _group_caller(request, db)
     _refuse_if_restricted(db, caller)
     client_id = (data.client_id or "").strip()
@@ -23143,6 +23147,8 @@ def connect_trip_share(data: TripShareSchema, request: Request,
                             detail="Choose a chat or a group.")
     _ration("trip_share", request, _TRIP_SHARES_PER_HOUR,
             _TRIP_SHARES_PER_HOUR, 3600.0)
+    _ration("trip_share_day", request, _TRIP_SHARES_PER_DAY,
+            _TRIP_SHARES_PER_DAY, 86400.0)
 
     texts, match_ids, group_ids = [], [], []
     for target in data.targets:
@@ -23426,8 +23432,9 @@ def _trip_evidence(db: Session, msg) -> Optional[Tuple[str, str]]:
 
     Read from the trip itself and not from its card, which says nothing once
     sharing was stopped: that would be the way out for whoever is about to be
-    reported. Only what somebody could have typed: the title, where it goes and
-    the names of its spots. Never the stay, a position, a date or the request.
+    reported. Only what somebody could have typed: the title, where it goes, the
+    themes of its days and the names of its stops. Never the legs of the stay
+    and of the way there, a position, a date or the request.
 
     One thing to a line, each with a word for what it is. No name can hold a
     line break, so nobody can write a line of their own."""
@@ -23441,17 +23448,20 @@ def _trip_evidence(db: Session, msg) -> Optional[Tuple[str, str]]:
     lines = [f"Title: {trip.title}"]
     if trip.destination:
         lines.append(f"Destination: {trip.destination}")
-    names = dict.fromkeys(
-        leg["name"] for day in pyjson.loads(trip.copy_json)["plan"]["days"]
-        for leg in day["legs"] if leg["kind"] == "spot" and "name" in leg)
+    days = pyjson.loads(trip.copy_json)["plan"]["days"]
+    named = dict.fromkeys(
+        [f"Day: {day['theme']}" for day in days if "theme" in day]
+        + [("Spot: " if leg["kind"] == "spot" else "Stop: ") + leg["name"]
+           for day in days for leg in day["legs"]
+           if leg["kind"] not in ("stay", "travel") and "name" in leg])
     # With room for the line that says how many there are besides.
     room = _TRIP_EVIDENCE_MAX - sum(len(line) + 1 for line in lines) - 30
-    for shown, name in enumerate(names):
-        room -= len(f"Spot: {name}") + 1
+    for shown, line in enumerate(named):
+        room -= len(line) + 1
         if room < 0:
-            lines.append(f"and {len(names) - shown} more spots")
+            lines.append(f"and {len(named) - shown} more")
             break
-        lines.append(f"Spot: {name}")
+        lines.append(line)
     return "\n".join(lines), msg.created_at
 
 # ── Shared trips: erasing ────────────────────────────────────────────────────
@@ -24707,6 +24717,11 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
                          < EVIDENCE_PER_REPORT_CAP)
                      ).order_by(SafetyReport.id.in_(holding).desc(),
                                 SafetyReport.id)
+    elif trip:
+        # One without room for the quote and the trip takes neither, or the trip
+        # would be left out and nobody told.
+        q = q.filter(func.coalesce(SafetyReport.evidence_count, 0) + 1
+                     < EVIDENCE_PER_REPORT_CAP)
     report = q.first()
     if report is None:
         report = SafetyReport(

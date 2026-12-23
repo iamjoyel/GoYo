@@ -770,6 +770,18 @@ def test_share_has_an_allowance_of_its_own(db, told, monkeypatch):
     _shared(_share(asha, target, client_id=first))
 
 
+def test_share_has_a_daily_allowance_too(db, told, monkeypatch):
+    """Every one can store as much as a long trip takes, and stays."""
+    monkeypatch.setattr(main, "_TRIP_SHARES_PER_DAY", 2)
+    asha = _person(db)
+    target = {"match_id": _pair(db, asha)[1], "text": "A trip"}
+    for _ in range(2):
+        _shared(_share(asha, target))
+    answer = _nothing(db, told, lambda: _share(asha, target))
+    assert answer.status_code == 429
+    assert answer.headers["retry-after"] == "86400"
+
+
 def test_share_to_groups_counts_as_a_message_to_each(db, told, monkeypatch):
     monkeypatch.setattr(main.social_groups, "MESSAGES_PER_MINUTE", 3)
     asha = _person(db)
@@ -2685,7 +2697,7 @@ def test_report_holds_what_the_trip_said(anywhere, told, caplog, where, stopped)
     (report,) = _reports(db, ben)
     at = _when(db, here, sent[where])
     trip = ("shared_trip", "Title: Rude title\nDestination: Edinburgh\n"
-            "Spot: Grim Glen\nSpot: Calton Hill", at)
+            "Day: Nasty theme\nSpot: Grim Glen\nSpot: Calton Hill", at)
     words = (("quote", "Shared a trip", None) if where == "chat"
              else ("group_message", "Shared a trip", at))
     assert _evidence(db, report) == [words, trip]
@@ -2707,6 +2719,24 @@ def test_report_holds_what_the_trip_said(anywhere, told, caplog, where, stopped)
     db.query(main.SharedTrip).delete()
     db.commit()
     assert _held(db, ben) == [words, trip]
+
+
+def test_report_holds_every_name_the_sender_could_have_typed(db, told):
+    """A threat can stand where lunch does. Not where they stay, nor the way
+    there, which names it."""
+    asha, ben, chat, _ = _both(db)
+    plan = _plan("Calton Hill", theme="Old Town")
+    legs = plan["days"][0]["legs"]
+    legs[3:3] = [{"kind": kind, "name": f"Rude {kind}"}
+                 for kind in ("meal", "break", "free")]
+    plan["days"].append({"date": "2027-05-02", "theme": "Old Town", "legs": []})
+    _, sent = _sent_there(asha, chat, plan=plan, include_stay=True)
+    _received(_complain(ben, chat, sent["chat"]))
+    [(words, _)] = _trip_held(db, ben)
+    assert words.split("\n")[2:] == [
+        "Day: Old Town", "Spot: Calton Hill", "Stop: Rude meal",
+        "Stop: Rude break", "Stop: Rude free"]
+    assert "Balmoral" not in words
 
 
 def test_report_of_a_deleted_message_follows_the_rule_of_that_chat(anywhere,
@@ -2756,11 +2786,39 @@ def test_report_begins_another_when_the_trip_would_not_fit(db, told):
         "group_message", "shared_trip"]
 
 
+def test_report_begins_another_in_a_chat_too(db, told):
+    """The quote alone would fit, and the trip would be lost without a word."""
+    asha, ben, chat, _ = _both(db)
+    _, first = _sent_there(asha, chat, title="One")
+    _, second = _sent_there(asha, chat, title="Two")
+    _received(_complain(ben, chat, first["chat"]))
+    db.query(main.SafetyReport).update(
+        {"evidence_count": main.EVIDENCE_PER_REPORT_CAP - 1})
+    db.commit()
+    _received(_complain(ben, chat, second["chat"]))
+    db.rollback()
+    full, new = _reports(db, ben)
+    assert full.evidence_count == main.EVIDENCE_PER_REPORT_CAP - 1
+    assert [kind for kind, *_ in _evidence(db, new)] == ["quote", "shared_trip"]
+
+
+def test_report_holds_the_same_trip_for_each_time_it_was_sent(db, told):
+    asha, ben, chat, _ = _both(db)
+    both = [_sent_there(asha, chat)[1]["chat"] for _ in range(2)]
+    db.query(main.ConnectMessage).filter_by(id=both[0]).update(
+        {"created_at": "2026-12-01 10:00:00"})
+    db.commit()
+    for message_id in both:
+        _received(_complain(ben, chat, message_id))
+    (one, then), (other, later) = _trip_held(db, ben)
+    assert one == other and then != later
+
+
 def test_report_holds_a_very_long_trip_in_short(db, told):
     asha, ben, chat, _ = _both(db)
     leg = {"kind": "spot", "lat": 57.5, "lon": -6.2}
     plan = {"days": [{"legs": [{**leg, "name": f"Spot {day}-{n} " + "é" * 60}
-                               for n in range(60)]} for day in range(30)]}
+                               for n in range(30)]} for day in range(30)]}
     _, sent = _sent_there(asha, chat, plan=plan, destination=None)
     _received(_complain(ben, chat, sent["chat"]))
     [(words, _)] = _trip_held(db, ben)
@@ -2768,7 +2826,7 @@ def test_report_holds_a_very_long_trip_in_short(db, told):
     named = [line for line in lines if line.startswith("Spot: Spot ")]
     assert lines[0] == "Title: Spring in Edinburgh" and "Destination" not in words
     assert lines[1:-1] == named and len(named) > 20
-    assert lines[-1] == f"and {1800 - len(named)} more spots"
+    assert lines[-1] == f"and {900 - len(named)} more"
     assert len(words) <= main._TRIP_EVIDENCE_MAX
 
 
@@ -3209,6 +3267,7 @@ def test_share_stop_sweep_and_erase_all_at_once(PG, told, monkeypatch):
     two erasures did not see of each other, which the next sweep takes."""
     monkeypatch.setattr(main, "SessionLocal", PG)
     monkeypatch.setattr(main, "_TRIP_SHARES_PER_HOUR", 10_000)
+    monkeypatch.setattr(main, "_TRIP_SHARES_PER_DAY", 10_000)
     with PG() as db:
         for _ in range(3):
             asha, ben, chat, group = _both(db)

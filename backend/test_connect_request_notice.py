@@ -435,6 +435,24 @@ def test_a_like_answered_just_before_the_notice_is_not_told(db, told,
     assert answered and _nothing(db, told, asha)
 
 
+@pytest.mark.parametrize("spelled", [str, str.capitalize])
+def test_two_who_are_connected_already_ask_for_nothing(db, told, spelled):
+    """Nearby connects two people with no like from either, and search still
+    offers them to each other. The answer is the usual one."""
+    asha, ben = _person(db), _person(db)
+    match = main.ConnectMatch(user_a=spelled(asha.email), user_b=ben.email,
+                              created_at=main._now_str())
+    db.add(match)
+    db.commit()
+    try:
+        answer = _swipe(ben, asha)
+        assert (answer.status_code, answer.json()["matched"]) == (200, False)
+        assert _nothing(db, told, asha)
+    finally:
+        db.query(main.ConnectMatch).filter_by(id=match.id).delete()
+        db.commit()
+
+
 def test_a_clock_that_was_ahead_does_not_silence_the_push(db, told):
     asha, ben = _person(db), _person(db)
     _pushed_ago(db, asha, days=-400)
