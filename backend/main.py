@@ -12252,14 +12252,6 @@ def purge_personal_data(db: Session, email: str,
                NearbyLinkConsent.key_lo.in_(their_keys or [""]) |
                NearbyLinkConsent.key_hi.in_(their_keys or [""]))
        .delete(synchronize_session=False))
-    about_them = (func.lower(SafetyReport.reported_email) == email) |         SafetyReport.reported_key.in_(their_keys or [""])
-    about_ids = [i for (i,) in db.query(SafetyReport.id).filter(about_them)]
-    if about_ids:
-        _n("safety_evidence", db.query(SafetyEvidence)
-           .filter(SafetyEvidence.report_id.in_(about_ids))
-           .delete(synchronize_session=False))
-    _n("safety_reports", db.query(SafetyReport).filter(about_them)
-       .delete(synchronize_session=False))
     _n("safety_reports_anonymised", db.query(SafetyReport)
        .filter(func.lower(SafetyReport.reporter_email) == email)
        .update({SafetyReport.reporter_email: ANONYMOUS_ACTOR,
@@ -12411,6 +12403,18 @@ def purge_personal_data(db: Session, email: str,
         for table, rows in in_groups.items():
             _n(table, rows)
         doomed_media += photos_set
+
+    # After the groups, because a report about somebody in one is filed under
+    # its lock (_file_group_report): any that got in first is there to be
+    # deleted now, and any that comes later finds nobody to be about.
+    about_them = (func.lower(SafetyReport.reported_email) == email) |         SafetyReport.reported_key.in_(their_keys or [""])
+    about_ids = [i for (i,) in db.query(SafetyReport.id).filter(about_them)]
+    if about_ids:
+        _n("safety_evidence", db.query(SafetyEvidence)
+           .filter(SafetyEvidence.report_id.in_(about_ids))
+           .delete(synchronize_session=False))
+    _n("safety_reports", db.query(SafetyReport).filter(about_them)
+       .delete(synchronize_session=False))
 
     if user is not None:
         db.delete(user)
@@ -20208,6 +20212,15 @@ def _lock_group(db: Session, group_id: int) -> Optional["ConnectGroup"]:
     return (db.query(ConnectGroup).filter(ConnectGroup.id == group_id)
               .with_for_update().populate_existing().first())
 
+def _lock_groups(db: Session, group_ids) -> list:
+    """_lock_group for all of these at once, in id order, so that two who do so
+    cannot each wait for the other. Those that are gone are left out."""
+    if not group_ids:
+        return []
+    return (db.query(ConnectGroup).filter(ConnectGroup.id.in_(group_ids))
+              .order_by(ConnectGroup.id)
+              .with_for_update().populate_existing().all())
+
 def _group_for(db: Session, uid: int, ref: Optional[str], *,
                need: str = "member", lock: bool = False
                ) -> Tuple["ConnectGroup", "ConnectGroupMember"]:
@@ -21494,8 +21507,7 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
             (msg.group_id, msg.subject_id))],
         select(msg.group_id).join(like, like.message_id == msg.id)
         .where(like.user_id == uid)))}
-    groups = [g for g in [_lock_group(db, i) for i in sorted(ids)]
-              if g is not None]
+    groups = _lock_groups(db, ids)
 
     def erase(table, *where) -> int:
         return db.query(table).filter(*where).delete(synchronize_session=False)
@@ -21523,6 +21535,19 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
     counts["connect_group_members"] = erase(member, member.user_id == uid)
     counts["connect_group_invites_unnamed"] = empty(member.invited_by_id)
 
+    # Who is left, asked once for all of them (_group_standing): the vault, and
+    # with it everybody's coins, waits for this. Somebody whose account is
+    # deleted still counts as in the group.
+    live, runs = User.status == "Active", member.role == social_groups.ADMIN
+    left = {group_id: rest for group_id, *rest in
+            db.query(member.group_id, func.count(case((live, 1))),
+                     func.count(case((and_(live, runs), 1))),
+                     func.count(case((runs, 1))))
+            .join(User, User.id == member.user_id)
+            .filter(member.group_id.in_([row.id for row in groups]),
+                    member.status == social_groups.ACTIVE)
+            .group_by(member.group_id)}
+
     photos, told, unnamed, erased = [], [], 0, 0
     for row in groups:
         # On the row itself, so that _erase_group does not find the photo there
@@ -21538,9 +21563,9 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
             photos.append(row.photo_url)
             row.photo_url = row.photo_set_by_id = None
         group_id, ref, invited = row.id, row.ref, set()
-        # Somebody whose account is deleted still counts as in it.
-        if _group_standing(db, group_id):
-            if row.closed_at is None:
+        if group_id in left:
+            people, running, ever = left[group_id]
+            if row.closed_at is None and not (running if people else ever):
                 _ensure_admin(db, row)
             unnamed += mine
         else:
@@ -21550,6 +21575,7 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
             _erase_group(db, row)
             erased += 1
         told.append((group_id, ref, invited))
+    db.flush()                           # before the account's own row can go
     counts["connect_groups_unnamed"] = unnamed
     counts["connect_groups"] = erased
     return counts, photos, told
@@ -22403,7 +22429,9 @@ def connect_group_message_report(ref: str, message_id: int,
     person's mouth, and the evidence stays when the message is changed or
     deleted. The words are for the evidence alone: never log or repeat them."""
     caller, uid = _group_caller(request, db)
-    group, mine = _group_for(db, uid, ref)
+    # Under the lock until it is saved, so that an account being erased is not
+    # reported a moment after everything about it was looked for and deleted.
+    group, mine = _group_for(db, uid, ref, lock=True)
     msg = _group_message_or_404(db, group, mine, message_id)
     group_id, version = group.id, msg.key_version
     words, key_at_fault = msg.text, False
@@ -22433,7 +22461,8 @@ def connect_group_report(ref: str, data: GroupReportSchema, request: Request,
     """Report the group's name or photo, which is about whoever set the one
     showing now. Open to somebody invited as well: the invitation shows both."""
     caller, uid = _group_caller(request, db)
-    group, _ = _group_for(db, uid, ref, need="joining")
+    # Locked for the reason connect_group_message_report gives.
+    group, _ = _group_for(db, uid, ref, need="joining", lock=True)
     shown, set_by = ((group.name, group.name_set_by_id)
                      if data.about == "name"
                      else (group.photo_url, group.photo_set_by_id))

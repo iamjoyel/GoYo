@@ -47,7 +47,7 @@ from test_groups_api import (  # noqa: E402,F401
     PG, _admins, _close, _details, _events, _files_of, _friend, _headers,
     _idle_maintenance, _joined, _keys, _leave, _like, _list, _listed,
     _made_by, _match, _message, _opened, _page, _person, _pg_factory,
-    _photo_of, _remove, _rename, _seal, _send, _send_invites, _sent,
+    _photo_of, _queries, _remove, _rename, _seal, _send, _send_invites, _sent,
     _set_member, _set_photo, _set_role, _stored, _talk, _until_blocking,
     _version, client, db, pg_only, storage)
 from test_groups_notify import _bells, _of, told  # noqa: E402,F401
@@ -816,6 +816,23 @@ def test_erase_gives_a_group_with_only_members_an_admin(db):
     assert _admins(db, group) == {ben.id}
 
 
+def _group_of(session, admin, *members):
+    """A group straight into the tables, past the limit of ten a day."""
+    group = main.ConnectGroup(ref=uuid.uuid4().hex, name="Skye in May",
+                              created_by_id=admin.id, name_set_by_id=admin.id,
+                              created_at=main._now_str())
+    session.add(group)
+    session.flush()
+    for person in (admin, *members):
+        session.add(main.ConnectGroupMember(
+            group_id=group.id, user_id=person.id, status="active",
+            role="admin" if person is admin else "member",
+            first_message_id=1, first_key_version=1,
+            joined_at=main._now_str()))
+    session.commit()
+    return group
+
+
 def test_erase_twice_changes_nothing_the_second_time(db, storage):
     c = _shared_group(db, storage)
     _erase(db, c.zeb)
@@ -972,18 +989,24 @@ def test_erase_and_the_foreign_keys_agree(PG, monkeypatch, storage):
 def _one_after_the_other(PG, monkeypatch, first, second):
     """The answers to two calls, where `second` arrives while `first` holds a
     group's lock and has to wait for it."""
-    lock, held, once = main._lock_group, threading.Event(), threading.Lock()
+    held, once = threading.Event(), threading.Lock()
+    # A route takes one, and an erasure all of the account's together.
+    locks = {name: getattr(main, name) for name in ("_lock_group",
+                                                    "_lock_groups")}
 
-    def locked(session, group_id):
-        group = lock(session, group_id)
-        if once.acquire(blocking=False):
-            pid = session.connection().exec_driver_sql(
-                "SELECT pg_backend_pid()").scalar()
-            held.set()
-            _until_blocking(PG, pid)
-        return group
+    def watched(lock):
+        def locked(session, which):
+            group = lock(session, which)
+            if once.acquire(blocking=False):
+                pid = session.connection().exec_driver_sql(
+                    "SELECT pg_backend_pid()").scalar()
+                held.set()
+                _until_blocking(PG, pid)
+            return group
+        return locked
 
-    monkeypatch.setattr(main, "_lock_group", locked)
+    for name, lock in locks.items():
+        monkeypatch.setattr(main, name, watched(lock))
     try:
         with ThreadPoolExecutor(2) as pool:
             one = pool.submit(first)
@@ -991,7 +1014,67 @@ def _one_after_the_other(PG, monkeypatch, first, second):
             two = pool.submit(second)
             return one.result(60), two.result(60)
     finally:
-        monkeypatch.setattr(main, "_lock_group", lock)
+        for name, lock in locks.items():
+            monkeypatch.setattr(main, name, lock)
+
+
+@pg_only
+@pytest.mark.parametrize("first", ["erase", "other"])
+@pytest.mark.parametrize("about", ["message", "name"])
+def test_erase_racing_a_report_about_them_leaves_no_report(
+        PG, monkeypatch, about, first):
+    """Filed a moment too late, it would keep their address and their words for
+    good: nothing looks for an erased account again."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as session:
+        zeb = _numbered(session)
+        asha = _friend(session, zeb, "Asha")
+        group = _made_by(session, zeb, asha)
+        said = _sent(_talk(zeb, group))["id"]
+        _ask_deletion(zeb)
+        was = session.query(func.max(main.SafetyEvidence.id)).scalar() or 0
+
+        def erase():
+            with PG() as mine:
+                return _erase(mine, zeb)
+
+        def report():
+            return (_report(asha, group, said) if about == "message"
+                    else _report_group(asha, group))
+
+        if first == "erase":
+            counts, answer = _one_after_the_other(PG, monkeypatch, erase, report)
+        else:
+            answer, counts = _one_after_the_other(PG, monkeypatch, report, erase)
+        assert counts["users"] == 1
+        # The name is still the group's, and by then nobody's in particular.
+        late = first == "erase"
+        assert answer.status_code == (
+            404 if late and about == "message" else 200), answer.text
+        session.rollback()
+        assert session.query(main.SafetyReport).filter_by(
+            reported_email=zeb.email).count() == 0
+        assert session.query(main.SafetyEvidence).filter(
+            main.SafetyEvidence.id > was).count() == (
+                1 if late and about == "name" else 0)
+
+
+def test_erase_costs_the_same_for_two_groups_and_for_twenty(db):
+    """The coins of everybody wait until it is done."""
+    def queries(groups):
+        zeb, asha = _numbered(db), _person(db, "Asha")
+        _match(db, zeb, asha)
+        for _ in range(groups):
+            main._RATE_STORES.clear()
+            group = _group_of(db, asha, zeb)
+            db.add(main.ConnectGroupMessage(
+                group_id=group.id, kind="text", sender_id=zeb.id,
+                text="c2VhbGVk", encrypted=True, key_version=1,
+                created_at=main._now_str()))
+        db.commit()
+        return _queries(db, lambda: main._erase_from_groups(db, zeb.id))
+
+    assert queries(2) == queries(20)
 
 
 @pg_only
