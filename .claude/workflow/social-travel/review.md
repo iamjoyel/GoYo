@@ -32,3 +32,11 @@ report filed at the same moment could outlive the account it was about.
 - A reported group photo's file goes when the photo is replaced. The report then
   holds its address only.
 - Reading a group does not clear its row in the bell.
+
+### Checked at 61632ad
+
+- The whole CI backend list with Postgres: 3,630 passed, none failed or skipped
+  (2,980 before this work).
+- A message to a group of 50 is answered in 35 ms (median of 25, worst 46),
+  the same as in a group of 2. Measured on this computer with a local Postgres.
+- Not checked: a real push reaching a phone, and anything in the app.
