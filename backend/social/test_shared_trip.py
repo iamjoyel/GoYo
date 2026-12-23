@@ -477,7 +477,9 @@ def test_a_journey_to_somewhere_named_like_the_stay():
     trip = build_copy(plan, payload, include_stay=False)
     assert "Leith" not in trip.text
     assert _legs(trip)[3]["distance_km"] == 1.12
-    assert _legs(trip)[4]["lat"] == MUSEUM["lat"]
+    # Nor where the unnamed one is: "Balmoral Spa" would be next door.
+    assert _legs(trip)[4] == {"kind": "spot", "duration_minutes": 75}
+    assert "lat" not in _legs(trip)[3]
 
 
 def test_a_place_id_goes_with_a_name_that_names_the_stay():
@@ -487,7 +489,7 @@ def test_a_place_id_goes_with_a_name_that_names_the_stay():
         plan = _v2_plan()
         plan["days"][0]["legs"][4]["name"] = name
         trip = build_copy(plan, _v2_request(), include_stay=False)
-        assert set(_legs(trip)[4]) == {"kind", "lat", "lon", "duration_minutes"}
+        assert set(_legs(trip)[4]) == {"kind", "duration_minutes"}
         assert trip.place_ids == (202,)
         shown = build_copy(plan, _v2_request(), include_stay=True)
         assert shown.place_ids == (202, 203)
