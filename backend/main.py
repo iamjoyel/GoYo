@@ -19877,7 +19877,7 @@ def connect_edit_message(match_id: int, message_id: int,
                          db: Session = Depends(get_db)):
     """Change the words of a message you just sent."""
     require_self(request, data.email)
-    _match_or_403(db, match_id, data.email)
+    match = _match_or_403(db, match_id, data.email)
     # An edit says new words to the other person, so it is a send.
     _refuse_if_restricted(db, data.email)
     msg = _own_recent_message(db, match_id, message_id, data.email)
@@ -19897,10 +19897,17 @@ def connect_edit_message(match_id: int, message_id: int,
     if check is not None and contains_banned_words(check):
         raise HTTPException(status_code=400,
                             detail="Message contains inappropriate language")
+    # An edit to the same words shows nothing new, but for the first: that one
+    # marks the message as edited.
+    changes = (msg.text, bool(msg.encrypted), bool(msg.edited_at)) != (
+        text, data.encrypted, True)
     msg.text = text
     msg.encrypted = data.encrypted
     msg.edited_at = _now_str()
+    other_email = match.user_b if match.user_a == data.email else match.user_a
     db.commit()
+    if changes:
+        _chat_notify_changed(other_email, match_id, message_id)
     return {"status": "ok", "edited_at": msg.edited_at}
 
 @app.delete("/api/connect/chat/{match_id}/messages/{message_id}")
@@ -19914,7 +19921,7 @@ def connect_delete_message(match_id: int, message_id: int, email: str,
     removed from the bucket — so retracting genuinely removes it.
     """
     require_self(request, email)
-    _match_or_403(db, match_id, email)
+    match = _match_or_403(db, match_id, email)
     msg = _own_recent_message(db, match_id, message_id, email)
     job_id = None
     if msg.audio_url:
@@ -19931,7 +19938,9 @@ def connect_delete_message(match_id: int, message_id: int, email: str,
         _stop_trip(db, SharedTripTarget.match_id, match_id, message_id)
     db.query(MessageLike).filter(
         MessageLike.message_id == message_id).delete(synchronize_session=False)
+    other_email = match.user_b if match.user_a == email else match.user_a
     db.commit()
+    _chat_notify_changed(other_email, match_id, message_id)
     _run_media_job_now(job_id)
     return {"status": "ok"}
 
@@ -20171,7 +20180,7 @@ def connect_toggle_like(match_id: int, message_id: int,
                         db: Session = Depends(get_db)):
     """Toggle a like. Returns the new state so the client never guesses."""
     require_self(request, data.email)
-    _match_or_403(db, match_id, data.email)
+    match = _match_or_403(db, match_id, data.email)
     msg = db.query(ConnectMessage).filter(
         ConnectMessage.id == message_id,
         ConnectMessage.match_id == match_id).first()
@@ -20188,7 +20197,9 @@ def connect_toggle_like(match_id: int, message_id: int,
         db.add(MessageLike(message_id=message_id, user_email=data.email,
                            created_at=_now_str()))
         liked = True
+    other_email = match.user_b if match.user_a == data.email else match.user_a
     db.commit()
+    _chat_notify_changed(other_email, match_id, message_id)
     count = db.query(MessageLike).filter(
         MessageLike.message_id == message_id).count()
     return {"liked": liked, "likes": count}
@@ -20267,6 +20278,24 @@ def _chat_notify_message(db: Session, other_email: str,
             log.error("[trips] card not found: %s", type(exc).__name__)
     _connect_ws.push(other_email, {
         "type": "message", "match_id": match_id, "message": message})
+
+def _chat_notify_changed(other_email: str, match_id: int,
+                         message_id: int) -> None:
+    """Have the other person's open apps read a one-to-one message again, once
+    it is committed that it was edited, deleted, liked or not any more, or that
+    its trip was stopped. It says which message and nothing of it, under a name
+    of its own: an installed app ignores that, and would count another
+    "message" as unread. No bell row and no push.
+
+    As with a message, whoever did it is not told on their other phones. Never
+    raises: what they did has succeeded."""
+    try:
+        _connect_ws.push(_socket_key(other_email), {
+            "type": "message_changed", "match_id": match_id,
+            "message_id": message_id})
+    except Exception as exc:  # noqa: BLE001 -- see above
+        # The type only, as an error can quote the address.
+        log.error("[chat] change not told: %s", type(exc).__name__)
 
 @app.post("/api/connect/chat/{match_id}/messages")
 def connect_chat_send(match_id: int, data: ChatSendSchema,
@@ -23206,7 +23235,8 @@ def connect_trip_stop(ref: str, kind: str, message_id: int, request: Request,
     chat: somebody who left it, was blocked or restricted, or may not use
     Connect any more, can still take their own trip back."""
     _caller(request)
-    uid = _caller_account(request, db).id
+    account = _caller_account(request, db)
+    uid, email = account.id, account.email
     target = SharedTripTarget
     chat = {"chat": target.match_id, "group": target.group_id}.get(kind)
     found = None
@@ -23225,8 +23255,17 @@ def connect_trip_stop(ref: str, kind: str, message_id: int, request: Request,
     db.commit()
     if stopped and kind == "group":
         _group_notify_message(chat_id, group_ref, message_id, changed=True)
-    # A one-to-one chat has no event yet for a message that changed: its phones
-    # see this when they next read it. The event for that belongs here.
+    elif stopped:
+        try:
+            match = _match_or_403(db, chat_id, email)
+        except HTTPException:
+            pass          # the chat has closed, by a block or for good: no one
+        except Exception as exc:  # noqa: BLE001 -- it is stopped, and stays so
+            log.error("[chat] change not told: %s", type(exc).__name__)
+        else:
+            _chat_notify_changed(
+                match.user_b if match.user_a == email else match.user_a,
+                chat_id, message_id)
     return {"ok": True}
 
 # ── Reports & automated moderation ───────────────────────────────────────────

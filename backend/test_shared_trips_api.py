@@ -2353,6 +2353,58 @@ def test_stop_tells_open_phones_in_a_group(anywhere, told):
     assert heard[ben.email]["text"] == _chat(ben, group)[-1]["text"] is not None
 
 
+def test_stop_tells_the_other_person_in_a_chat(anywhere, told):
+    """Which message to read again and no more, once it is stopped there."""
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, sent = _sent_there(asha, chat, group)
+    bells = db.query(main.ConnectNotification).count()
+    told.clear()
+    _stopped(asha, ref, sent, "chat")
+    assert told.live == [(ben.email, {"type": "message_changed",
+                                      "match_id": chat,
+                                      "message_id": sent["chat"]})]
+    assert told.pushes == []
+    db.rollback()
+    assert db.query(main.ConnectNotification).count() == bells
+    assert _cards(ben, chat)["shared"] is False
+    told.clear()
+    _stopped(asha, ref, sent, "chat")                    # it is, already
+    assert told.live == []
+
+
+@pytest.mark.parametrize("blocker", ["whoever stops it", "the other person"])
+def test_stop_tells_nobody_across_a_block(anywhere, told, blocker):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, sent = _sent_there(asha, chat, group)
+    _block(db, *((asha, ben) if blocker == "whoever stops it" else (ben, asha)))
+    told.clear()
+    _stopped(asha, ref, sent, "chat")
+    assert told.live == []
+    db.rollback()
+    assert len(_open(db)) == 1                           # the group's
+
+
+@pytest.mark.parametrize("breaks", ["_match_or_403", "push"])
+def test_stop_stands_though_nobody_could_be_told(anywhere, told, monkeypatch,
+                                                 caplog, breaks):
+    db = anywhere
+    asha, ben, chat, group = _both(db)
+    ref, sent = _sent_there(asha, chat, group)
+
+    def fail(*args):
+        raise RuntimeError(ben.email)
+
+    monkeypatch.setattr(main._connect_ws if breaks == "push" else main, breaks,
+                        fail)
+    _stopped(asha, ref, sent, "chat")
+    db.rollback()
+    assert len(_open(db)) == 1
+    assert "change not told: RuntimeError" in caplog.text
+    assert ben.email not in caplog.text
+
+
 # ── Stopping: the message is deleted ─────────────────────────────────────────
 
 def _delete(person, chat, message_id):
