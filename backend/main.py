@@ -18120,11 +18120,14 @@ def _my_profile_or_404(db: Session, email: str) -> "ConnectProfile":
         raise HTTPException(status_code=403, detail=CONNECT_ADULTS_ONLY)
     return _get_profile_or_404(db, email)
 
-def _discovery_profiles(db: Session, profiles: list) -> list:
+def _discovery_profiles(db: Session, profiles: list,
+                        owners: Optional[dict] = None) -> list:
     """`_discovery_profile` for each, in a fixed number of queries. Call it with
-    the people actually being returned, after any sort and limit."""
+    the people actually being returned, after any sort and limit. `owners`,
+    {card id: account id}, is for a caller that already knows whose they are."""
     ids = [p.id for p in profiles]
-    keys = [(p.user_id, p.user_email) for p in profiles]
+    keys = [((owners or {}).get(p.id) or p.user_id, p.user_email)
+            for p in profiles]
     new = [p for p in profiles if not p.public_id]
     if new:
         # All at once: _public_id_for commits for each, and a commit makes
@@ -20153,8 +20156,10 @@ def _group_for(db: Session, uid: int, ref: Optional[str], *,
     refusal to send. `need`: "member" or "admin" of it, or "invited" to it.
 
     Unknown, closed, never in it, no longer in it: all one 404, so nobody
-    outside a group learns that it exists. Only a member who is not an admin
-    is told so, because they can see the group anyway.
+    outside a group learns that it exists. So is an account that is not Active:
+    deleting one leaves its memberships for a restore, and a request that was
+    already on its way must not act through them. Only a member who is not an
+    admin is told so, because they can see the group anyway.
 
     `lock` takes _lock_group first and judges what is true under it. Ask for
     it in any route that changes the group or its people, before changing
@@ -20168,9 +20173,13 @@ def _group_for(db: Session, uid: int, ref: Optional[str], *,
     if group is not None and lock:
         group = _lock_group(db, group.id)
     if group is not None and group.closed_at is None:
-        row = db.query(ConnectGroupMember).filter(
-            ConnectGroupMember.group_id == group.id,
-            ConnectGroupMember.user_id == uid)
+        # The account's status is asked of the database here, not of a users row
+        # this session may have read before it waited for the lock.
+        row = (db.query(ConnectGroupMember)
+                 .join(User, User.id == ConnectGroupMember.user_id)
+                 .filter(ConnectGroupMember.group_id == group.id,
+                         ConnectGroupMember.user_id == uid,
+                         User.status == "Active"))
         mine = (row.populate_existing() if lock else row).first()
     if mine is None or mine.status != status:
         raise HTTPException(status_code=404, detail="Group not found")
@@ -20190,16 +20199,29 @@ def _people(db: Session, uids) -> dict:
 
     May COMMIT (_discovery_profiles does, for a card that has no handle yet),
     so never call it between _lock_group and the write that protects."""
-    accounts = {email: uid for uid, email in db.query(User.id, User.email)
-                .filter(User.id.in_(set(uids)), User.status == "Active")}
+    # lower(trim()) is USERS_EMAIL_INDEX's own expression.
+    other = aliased(User)
+    shared = exists().where(
+        func.lower(func.trim(other.email)) == func.lower(func.trim(User.email)),
+        other.id != User.id)
+    accounts = db.query(User.id, User.email, shared).filter(
+        User.id.in_(set(uids)), User.status == "Active").all()
+    # An older card is tied to its account by address alone, in any case. Where
+    # two accounts share one but for its case, it could be either's: left out.
+    by_address = {email.strip().lower(): uid
+                  for uid, email, is_shared in accounts
+                  if email and not is_shared}
     cards = db.query(ConnectProfile).filter(or_(
-        ConnectProfile.user_id.in_(accounts.values()),
-        # An older card is tied to its account by address alone.
+        ConnectProfile.user_id.in_([uid for uid, _, _ in accounts]),
         and_(ConnectProfile.user_id.is_(None),
-             ConnectProfile.user_email.in_(accounts)))).all()
-    ids = [p.user_id or accounts[p.user_email] for p in cards]
+             func.lower(ConnectProfile.user_email).in_(by_address)))).all()
+    # A card tied by id comes last, so it wins over one left at the address.
+    cards.sort(key=lambda p: p.user_id is not None)
+    owners = {p.id: p.user_id or by_address[p.user_email.lower()]
+              for p in cards}
+    ids = list(owners.values())
     people = {}
-    for uid, seen in zip(ids, _discovery_profiles(db, cards)):
+    for uid, seen in zip(ids, _discovery_profiles(db, cards, owners)):
         images = seen["images"]
         # The account picture, else the Connect photo: the app's chat list
         # chooses the same way.

@@ -34,7 +34,7 @@ for _r2 in ("GOYO_R2_ENDPOINT", "GOYO_R2_ACCESS_KEY_ID",
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
-from sqlalchemy import create_engine, event, text  # noqa: E402
+from sqlalchemy import create_engine, event, func, text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 _PG = os.getenv("GOYO_TEST_POSTGRES_URL")
@@ -159,8 +159,8 @@ def _clean_up(db):
     SQLite follows foreign keys only when asked, and the app does not ask."""
     db.rollback()
     people = db.query(main.User.id, main.User.email).filter(
-        main.User.email.like("%@groups.test")).all()
-    ids, emails = [i for i, _ in people], [e for _, e in people]
+        func.lower(main.User.email).like("%@groups.test")).all()
+    ids, emails = [i for i, _ in people], [e.lower() for _, e in people]
     groups = [i for (i,) in db.query(main.ConnectGroup.id).filter(
         main.ConnectGroup.created_by_id.in_(ids))]
     messages = [i for (i,) in db.query(main.ConnectGroupMessage.id).filter(
@@ -171,12 +171,14 @@ def _clean_up(db):
             (main.ConnectGroupKey.group_id, groups),
             (main.ConnectGroupMember.group_id, groups),
             (main.ConnectGroup.id, groups),
+            (main.ConnectGroupAction.user_id, ids),
             (main.ConnectMatch.user_a, emails),
             (main.ConnectBlock.blocker_email, emails),
             (main.ConnectNotification.user_email, emails),
             (main.ConnectProfile.user_email, emails),
             (main.User.id, ids)):
-        db.query(column.class_).filter(column.in_(values)).delete(
+        key = func.lower(column) if values is emails else column
+        db.query(column.class_).filter(key.in_(values)).delete(
             synchronize_session=False)
     db.commit()
     main._TOKEN_VERSIONS.clear()
@@ -264,6 +266,37 @@ def test_gate_an_outsider_cannot_tell_a_real_group_from_a_made_up_one(db):
                         db, person.id, **how) == NOT_FOUND
 
 
+def test_gate_an_account_that_is_not_active_is_outside_its_own_groups(db):
+    """Deleting an account leaves its membership as it was, so that restoring
+    brings it back. Until then it must open nothing."""
+    group = _group(db, _person(db))
+    for account in ("Deleted", "Suspended"):
+        for status, needs in (("active", ("member", "admin")),
+                              ("invited", ("invited",))):
+            person = _person(db, status=account)
+            _join(db, group, person, status=status, role="admin")
+            for need in needs:
+                for lock in (False, True):
+                    how = {"need": need, "lock": lock}
+                    assert _refusal(lambda: main._group_for(
+                        db, person.id, group.ref, **how)) == _made_up_answer(
+                            db, person.id, **how) == NOT_FOUND
+
+
+def test_gate_a_lock_sees_an_account_deleted_since(db):
+    admin = _person(db)
+    group = _group(db, admin)
+    held = db.get(main.User, admin.id)
+    main._group_for(db, admin.id, group.ref)
+    with main.SessionLocal() as other:
+        other.query(main.User).filter_by(id=admin.id).update(
+            {"status": "Deleted"})
+        other.commit()
+    assert held.status == "Active"             # the stale copy, still in hand
+    assert _refusal(lambda: main._group_for(
+        db, admin.id, group.ref, lock=True)) == NOT_FOUND
+
+
 def test_gate_a_closed_group_is_not_found_even_for_its_people(db):
     admin, invited = _person(db), _person(db, "Ben")
     group = _group(db, admin, closed_at=main._now_str())
@@ -341,10 +374,20 @@ def test_gate_locking_a_group_that_is_gone_gives_nothing(db):
     assert main._lock_group(db, -1) is None
 
 
+def _is_removed(db, group, member):
+    db.query(main.ConnectGroupMember).filter_by(
+        group_id=group.id, user_id=member.id).update({"status": "removed"})
+
+
+def _is_deleted(db, group, member):
+    db.query(main.User).filter_by(id=member.id).update({"status": "Deleted"})
+
+
 @pg_only
-def test_gate_waits_for_the_lock_then_judges_afresh(PG):
-    """The real race: a member acts while an admin is removing them. Their
-    request must wait for the removal, and then be refused by it."""
+@pytest.mark.parametrize("change", [_is_removed, _is_deleted])
+def test_gate_waits_for_the_lock_then_judges_afresh(PG, change):
+    """The real race: a member acts while they are being removed, or their
+    account deleted. Their request must wait, and then be refused by it."""
     with PG() as setup:
         admin, member = _person(setup), _person(setup, "Ben")
         group = _group(setup, admin, member)
@@ -365,10 +408,9 @@ def test_gate_waits_for_the_lock_then_judges_afresh(PG):
                                 getattr(exc, "detail", exc),
                                 getattr(exc, "headers", None)))
 
-    with PG() as removing, PG() as watching:
-        main._group_for(removing, admin.id, group.ref, need="admin", lock=True)
-        removing.query(main.ConnectGroupMember).filter_by(
-            group_id=group.id, user_id=member.id).update({"status": "removed"})
+    with PG() as changing, PG() as watching:
+        main._lock_group(changing, group.id)
+        change(changing, group, member)
         racer = threading.Thread(target=act)
         racer.start()
         assert ready.wait(30), answers
@@ -379,7 +421,7 @@ def test_gate_waits_for_the_lock_then_judges_afresh(PG):
                 {"p": answers[0][1]}).scalar()
             time.sleep(0.02)
         assert waiting, f"nobody waited for the lock: {answers}"
-        removing.commit()
+        changing.commit()
         racer.join(30)
     assert not racer.is_alive(), "a request hung"
     assert answers[0][0] == "active"
@@ -399,6 +441,10 @@ def test_gate_answers_the_same_on_postgres(PG):
             for ref in (group.ref, "made-up", "a\x00b", "\x00", None):
                 assert _refusal(lambda: main._group_for(
                     db, stranger.id, ref, lock=lock)) == NOT_FOUND
+        old = _with_old_card(db)
+        assert {i: p["public_id"] for i, p in main._people(
+            db, [admin.id, old.id]).items()} == {
+                admin.id: admin.handle, old.id: old.handle}
 
 
 # ── The gate: who is asking ──────────────────────────────────────────────────
@@ -463,7 +509,55 @@ def test_gate_people_with_an_old_card_are_given_a_handle_that_lasts(db):
         assert main._resolve_subject(other, handle) == old.email
 
 
+def _with_old_card(db, name="Asha"):
+    """Somebody whose account is spelled with a capital and whose card is not,
+    and is tied to the account by nothing else. The gate lets them in."""
+    person = _person(db, name)
+    db.query(main.User).filter_by(id=person.id).update(
+        {"email": person.email.replace("@groups", "@Groups")})
+    db.query(main.ConnectProfile).filter_by(user_id=person.id).update(
+        {"user_id": None, "display_name": "Old name"})
+    db.commit()
+    return person
+
+
+def test_gate_people_finds_an_old_card_written_in_another_case(db):
+    """With the account's own name and picture, not what the card remembers."""
+    old = _with_old_card(db)
+    assert main._people(db, [old.id]) == {old.id: {
+        "public_id": old.handle, "name": old.name, "photo_url": old.photo}}
+
+
+def test_gate_people_prefers_the_card_tied_to_the_account(db):
+    person = _person(db)
+    db.add(main.ConnectProfile(
+        user_email=person.email.replace("@groups", "@Groups"),
+        display_name="Left behind", public_id=uuid.uuid4().hex))
+    db.commit()
+    assert main._people(db, [person.id])[person.id]["public_id"] == person.handle
+
+
+def test_gate_people_never_guesses_between_two_accounts(legacy_case_twins, db):
+    """Two accounts whose addresses differ only by case: an old card at that
+    address could be either's, so neither is shown it, even when only one of
+    them is asked for or still Active. A card tied by id is still theirs."""
+    old = _with_old_card(db)
+    twin = main.User(user_name=uuid.uuid4().hex, email=old.email,
+                     password="x", role="User", status="Deleted")
+    db.add(twin)
+    db.commit()
+    assert main._people(db, [old.id]) == {}
+    twin.status = "Active"
+    db.commit()
+    assert main._people(db, [old.id, twin.id]) == {}
+    db.query(main.ConnectProfile).filter_by(public_id=old.handle).update(
+        {"user_id": old.id})
+    db.commit()
+    assert set(main._people(db, [old.id, twin.id])) == {old.id}
+
+
 def test_gate_people_costs_the_same_for_one_and_for_thirty(db):
-    ids = [_person(db).id for _ in range(30)]
-    one = _queries(db, lambda: main._people(db, ids[:1]))
-    assert _queries(db, lambda: main._people(db, ids)) == one <= 3
+    for make in (_person, _with_old_card):
+        ids = [make(db).id for _ in range(30)]
+        one = _queries(db, lambda: main._people(db, ids[:1]))
+        assert _queries(db, lambda: main._people(db, ids)) == one <= 3
