@@ -19,6 +19,7 @@ Future<void> reportGroup(
   // Read now: the app's own, so it outlives the page.
   final messenger = ScaffoldMessenger.of(context);
   final photo = photoUrl;
+  const api = GroupApi();
 
   Future<void> report(String title, String? quoted,
       Future<void> Function(String reason) send) async {
@@ -44,7 +45,7 @@ Future<void> reportGroup(
         label: 'Report the name',
         destructive: true,
         onSelected: () => report('Report this group name', name,
-            (why) => const GroupApi().reportName(ref, name, reason: why)),
+            (why) => api.reportName(ref, name, reason: why)),
       ),
       if (photo != null)
         PopoverAction(
@@ -52,7 +53,7 @@ Future<void> reportGroup(
           label: 'Report the photo',
           destructive: true,
           onSelected: () => report('Report this group photo', null,
-              (why) => const GroupApi().reportPhoto(ref, photo, reason: why)),
+              (why) => api.reportPhoto(ref, photo, reason: why)),
         ),
     ],
   );

@@ -34,6 +34,10 @@ class ConnectService {
   /// arrives, so a page that is open reads again.
   static const String ready = 'ready';
 
+  /// Events come in bursts. A page that reads again because of one waits this
+  /// long, so that it reads once for all of them.
+  static const Duration burst = Duration(milliseconds: 350);
+
   /// All live events (match + message) for pages that want them.
   Stream<Map<String, dynamic>> get events => _events.stream;
 

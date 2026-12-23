@@ -4008,7 +4008,7 @@ class _ChatsViewState extends State<_ChatsView> {
   /// For live events, which come in bursts: one reload for all of them.
   void refreshSoon() {
     if (_soon?.isActive ?? false) return;
-    _soon = Timer(const Duration(milliseconds: 400), refresh);
+    _soon = Timer(ConnectService.burst, refresh);
   }
 
   void showTop() {
@@ -4789,8 +4789,7 @@ class _ChatScreenState extends State<_ChatScreen> {
           (event['type'] == 'message_changed' &&
               event['match_id'] == widget.matchId)) {
         _again?.cancel();
-        _again = Timer(const Duration(milliseconds: 300),
-            () => _fetch(follow: false));
+        _again = Timer(ConnectService.burst, () => _fetch(follow: false));
         return;
       }
       if (event['type'] != 'message' ||

@@ -190,7 +190,7 @@ class _GroupChatPageState extends State<GroupChatPage>
 
   void _reloadSoon() {
     if (_soon?.isActive ?? false) return;
-    _soon = Timer(const Duration(milliseconds: 300), _reload);
+    _soon = Timer(ConnectService.burst, _reload);
   }
 
   /// Read the group and its newest messages again.

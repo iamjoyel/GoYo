@@ -58,7 +58,7 @@ class _GroupDetailsPageState extends State<GroupDetailsPage> {
       if (event['type'] == ConnectService.ready ||
           (event['type'] == 'group_changed' && event['ref'] == widget.ref)) {
         _soon?.cancel();
-        _soon = Timer(const Duration(milliseconds: 300), _load);
+        _soon = Timer(ConnectService.burst, _load);
       }
     });
     _load();
