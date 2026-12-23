@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_theme.dart';
 import '../services/connect_crypto.dart';
@@ -15,6 +16,7 @@ import '../widgets/action_popover.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/report_reasons.dart';
 import '../widgets/soft.dart';
+import 'close_page.dart';
 import 'group_api.dart';
 import 'group_details_page.dart';
 import 'group_lines.dart';
@@ -89,6 +91,14 @@ class _GroupChatPageState extends State<GroupChatPage>
   Future<void>? _reloading;
   bool _again = false;
 
+  /// Everything up to this number has been read, or was told as it happened.
+  /// Null until the first page.
+  int? _known;
+
+  /// How often this phone may have missed something, by the server's word.
+  int _gaps = 1;
+  int _gapsClosed = 0;
+
   @override
   void initState() {
     super.initState();
@@ -96,7 +106,16 @@ class _GroupChatPageState extends State<GroupChatPage>
     ConnectCrypto.lockState.addListener(_onLockChanged);
     _events = ConnectService.instance.events.listen(_onEvent);
     _scroll.addListener(_onScroll);
-    _reload();
+    _start();
+  }
+
+  /// From a notification this can be the first page of all, before Connect has
+  /// said whose keys these are and whether they lock their messages.
+  Future<void> _start() async {
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString('user_email') ?? '';
+    if (email.isNotEmpty) await ConnectCrypto.bindAccount(email);
+    await _reload();
   }
 
   @override
@@ -118,6 +137,14 @@ class _GroupChatPageState extends State<GroupChatPage>
     if (state == AppLifecycleState.resumed) _reload();
   }
 
+  /// lockState tells of it when this opened them. When they were open already it
+  /// says nothing, and the page has to read by itself.
+  Future<void> _unlock() async {
+    final open =
+        await ConnectCrypto.unlock(reason: 'Unlock your Connect messages');
+    if (open && _reloading == null) await _reload();
+  }
+
   void _onLockChanged() {
     if (!mounted) return;
     if (ConnectCrypto.isUnlocked) {
@@ -133,6 +160,7 @@ class _GroupChatPageState extends State<GroupChatPage>
         _loaded = true;
         _failure = null;
         _messages.clear();
+        _known = null;
         _quoted.clear();
         _words.clear();
         _replyingTo = null;
@@ -145,10 +173,13 @@ class _GroupChatPageState extends State<GroupChatPage>
   void _onEvent(Map<String, dynamic> event) {
     if (!mounted || _closed) return;
     if (event['type'] == ConnectService.ready) {
+      _gaps++;
       _reload();
       return;
     }
     if (event['ref'] != widget.ref) return;
+    // A page on its way was made before this, so it is read once more.
+    if (event['type'] == 'group_message_changed') _outdate();
     final message = GroupMessage.fromJson(event['message']);
     switch (event['type']) {
       // Who is in it, what it is called, or whether they still are.
@@ -182,10 +213,18 @@ class _GroupChatPageState extends State<GroupChatPage>
       if (_quoted.containsKey(message.id)) _quoted[message.id] = taken;
       if (known == null || _messages.containsKey(message.id)) {
         _messages[message.id] = taken;
+        final upTo = _known;
+        if (upTo != null && _gapsClosed == _gaps && message.id > upTo) {
+          _known = message.id;
+        }
       }
       _outbox.removeWhere((o) => o.clientId == message.clientId);
     });
     _markRead();
+  }
+
+  void _outdate() {
+    if (_reloading != null) _again = true;
   }
 
   void _reloadSoon() {
@@ -220,6 +259,7 @@ class _GroupChatPageState extends State<GroupChatPage>
       await _loadDetails();
       return;
     }
+    final gaps = _gaps;
     try {
       final (page, _) =
           await (_api.messages(widget.ref), _loadDetails()).wait;
@@ -227,17 +267,22 @@ class _GroupChatPageState extends State<GroupChatPage>
       if (!mounted || _closed) return;
       setState(() {
         final oldest = page.messages.firstOrNull?.id;
-        final newest = _newest;
+        final known = _known;
         // Away for longer than a page: what lies between was never seen, so
         // what is older goes too and comes back as they scroll to it.
-        if (newest == null ||
-            (page.hasMore && oldest != null && oldest > newest)) {
-          _messages.clear();
+        if (known == null ||
+            (page.hasMore && oldest != null && oldest > known)) {
+          _messages.removeWhere((id, _) => oldest != null && id < oldest);
           _hasOlder = page.hasMore;
         }
         for (final m in page.messages) {
           _messages[m.id] = m;
         }
+        // What was told since counts only if nothing was missed again.
+        _known = (gaps == _gaps ? _newest : page.messages.lastOrNull?.id) ??
+            known ??
+            0;
+        _gapsClosed = gaps;
         _quoted.addAll(page.replies);
         _outbox.removeWhere(
             (o) => page.messages.any((m) => m.clientId == o.clientId));
@@ -280,16 +325,25 @@ class _GroupChatPageState extends State<GroupChatPage>
     if (mounted) setState(() => _details = details);
   }
 
+  /// From the details page, which may be closed again before it is over.
+  void _onLeaving(Leaving how) {
+    if (!mounted) return;
+    _closed = how != Leaving.failed;
+    if (how == Leaving.failed) {
+      _gaps++; // Nothing was listened to meanwhile.
+      _reload();
+    } else if (how == Leaving.left) {
+      closePage(context);
+    }
+  }
+
   /// They are not in the group any more, or it is closed.
   void _leavePage() {
     if (_closed) return;
     _closed = true;
-    final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.of(context);
-    final page = ModalRoute.of(context);
-    // Whatever is open over the page is about the group too.
-    navigator.popUntil((route) => route == page || route.isFirst);
-    if (page?.isCurrent ?? false) navigator.pop();
+    // With whatever is open over the page, which is about the group too.
+    closePage(context);
     // At once, whatever is still being said.
     messenger
       ..hideCurrentSnackBar()
@@ -442,6 +496,9 @@ class _GroupChatPageState extends State<GroupChatPage>
     if (_sending) return;
     _sending = true;
     final messenger = ScaffoldMessenger.of(context);
+    // For when the page is gone, and the line that says so with it.
+    void sayUnsent() => messenger.showSnackBar(const SnackBar(
+        content: Text('Your last group message was not sent.')));
     try {
       while (true) {
         final next = _outbox.where((o) => !o.failed).firstOrNull;
@@ -463,15 +520,11 @@ class _GroupChatPageState extends State<GroupChatPage>
           });
         } on ConnectLockedException {
           next.failed = true;
-          if (mounted) setState(() {});
+          if (!mounted) return sayUnsent();
+          setState(() {});
         } on GroupFailure catch (e) {
           next.failed = true;
-          if (!mounted) {
-            // The page is gone, and the line that says so with it.
-            messenger.showSnackBar(const SnackBar(
-                content: Text('Your last group message was not sent.')));
-            return;
-          }
+          if (!mounted) return sayUnsent();
           if (e.gone) {
             _onFailure(e);
             return;
@@ -556,11 +609,23 @@ class _GroupChatPageState extends State<GroupChatPage>
         _messages[m.id] = saved.withLiked(saved.liked ?? m.liked);
         _saving = false;
       });
+      _outdate();
       _endEdit();
     } on ConnectLockedException {
       _say('Not saved — unlock to use this chat.');
     } on GroupFailure catch (e) {
-      e.gone ? _reload() : _say(e.message);
+      if (!e.gone) {
+        _say(e.message);
+      } else if (mounted) {
+        // The message, or the group, of which the reload tells. What they wrote
+        // stays, so that they can send it as a new one.
+        setState(() {
+          _editing = null;
+          _input.text = [if (_draft.isNotEmpty) _draft, words].join('\n');
+        });
+        _say('Not saved: that message was deleted.');
+        _reload();
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -574,6 +639,7 @@ class _GroupChatPageState extends State<GroupChatPage>
       if (!mounted || now == null) return;
       setState(() => _messages[m.id] =
           now.withLiked(liked, likes: likes < 0 ? 0 : likes));
+      _outdate();
     }
 
     // At once, and put right by the answer.
@@ -780,10 +846,10 @@ class _GroupChatPageState extends State<GroupChatPage>
               context,
               MaterialPageRoute(
                   builder: (_) => GroupDetailsPage(
-                      ref: widget.ref, onLeaving: (going) => _closed = going)));
+                      ref: widget.ref, onLeaving: _onLeaving)));
           if (!mounted) return;
           if (gone == true) {
-            Navigator.pop(context);
+            closePage(context);
           } else {
             _reload();
           }
@@ -831,9 +897,7 @@ class _GroupChatPageState extends State<GroupChatPage>
             action: SoftButton.primary(
               label: 'Unlock',
               icon: Icons.lock_open_rounded,
-              // Reloads by itself, as lockState tells of it.
-              onPressed: () =>
-                  ConnectCrypto.unlock(reason: 'Unlock your Connect messages'),
+              onPressed: _unlock,
             ),
           ),
         ),

@@ -43,6 +43,9 @@ class FakeGroupServer {
   /// Asked before anything is answered. It may throw, or answer instead.
   http.Response? Function(String what)? instead;
 
+  /// Waited for once an answer is made, so that it can arrive late.
+  Future<void>? Function(String what)? slow;
+
   static Map<String, Object?> person(String id, String name) =>
       {'public_id': id, 'name': name, 'role': 'member'};
 
@@ -102,6 +105,13 @@ class FakeGroupServer {
       http.Response(json.encode({'detail': detail}), status);
 
   Future<http.Response> answer(http.Request request) async {
+    final before = asked.length;
+    final made = await _made(request);
+    if (asked.length > before) await slow?.call(asked[before]);
+    return made;
+  }
+
+  Future<http.Response> _made(http.Request request) async {
     if (request.url.path.startsWith('/api/connect/matches/')) {
       return _ok({
         'matches': [
@@ -239,6 +249,10 @@ Future<void> openOver(WidgetTester tester, Widget Function() page,
     ),
   ));
   await tester.tap(find.text('open'));
+  await tester.pump();
+  // Whose account it is was settled in setUp, outside the fake clock, and only
+  // out there does anything that waits for that go on.
+  await tester.runAsync(() => pumpEventQueue(times: 3));
   await settle(tester);
 }
 

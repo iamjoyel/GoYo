@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -192,6 +193,65 @@ void main() {
     await settle(tester);
     expect(find.text('open'), findsOneWidget);
     expect(find.textContaining('not in this group any more'), findsOneWidget);
+  });
+
+  /// Hold back the answer to [what].
+  Completer<void> hold(String what) {
+    final gate = Completer<void>();
+    server.slow = (asked) => asked == what ? gate.future : null;
+    return gate;
+  }
+
+  testWidgets('gone back while leaving, the chat closes all the same',
+      (tester) async {
+    server.role = 'member';
+    await open(tester);
+    final left = hold('POST /leave');
+    await tap(tester, 'Leave group');
+    await tap(tester, 'Leave');
+    await tester.tap(find.byTooltip('Back').last);
+    await settle(tester);
+    expect(find.byType(GroupDetailsPage), findsNothing);
+    expect(find.byType(GroupChatPage), findsOneWidget);
+    left.complete();
+    await settle(tester);
+    expect(find.text('open'), findsOneWidget);
+    expect(find.byType(GroupChatPage), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('and when it did not work, they hear of it and the chat goes on',
+      (tester) async {
+    server.role = 'member';
+    await open(tester);
+    server.instead = (what) => what == 'POST /leave'
+        ? FakeGroupServer.refuse(503, 'Try again in a moment.')
+        : null;
+    final left = hold('POST /leave');
+    await tap(tester, 'Leave group');
+    await tap(tester, 'Leave');
+    await tester.tap(find.byTooltip('Back').last);
+    await settle(tester);
+    await server.say('Ben', 'meanwhile');
+    left.complete();
+    await settle(tester);
+    expect(find.text('Try again in a moment.'), findsOneWidget);
+    expect(find.text('meanwhile'), findsOneWidget);
+  });
+
+  testWidgets('gone back while inviting, the details stay open',
+      (tester) async {
+    await open(tester);
+    await tap(tester, 'Invite friends');
+    await tap(tester, 'Dee');
+    final invited = hold('POST /invites');
+    await tap(tester, 'Invite');
+    await tester.tap(find.byTooltip('Back').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    invited.complete();
+    await settle(tester);
+    expect(find.byType(GroupDetailsPage), findsOneWidget);
   });
 
   testWidgets('closing it is asked for, and final', (tester) async {

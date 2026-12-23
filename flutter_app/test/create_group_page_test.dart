@@ -177,6 +177,35 @@ void main() {
           'POST g-1/invites', 'PATCH g-1']);
   });
 
+  testWidgets('a gateway that gave up may have made it too', (tester) async {
+    answers = {
+      'POST ': [http.Response('<html>', 504), group],
+      'GET /g-1': [
+        {...group, 'members': [{'public_id': 'me', 'me': true}],
+          'invited': [for (final (id, name) in [('u-1', 'Ben'), ('u-3', 'Dee')])
+            {'public_id': id, 'name': name}]},
+      ],
+      'DELETE /g-1/invites/u-1': [{'ok': true}],
+    };
+    await open(tester);
+    await fill(tester);
+    await tester.ensureVisible(find.text('Dee'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Dee'));
+    await tester.pumpAndSettle();
+    await tester.tap(create());
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Ben'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ben'));
+    await tester.pumpAndSettle();
+    await tester.tap(create());
+    await tester.pumpAndSettle();
+    expect(made!.ref, 'g-1');
+    expect(asked.last.method, 'DELETE');
+    expect(asked.last.url.path, endsWith('/g-1/invites/u-1'));
+  });
+
   testWidgets('a photo that is refused does not cost them the group',
       (tester) async {
     answers['POST /g-1/photo'] = [

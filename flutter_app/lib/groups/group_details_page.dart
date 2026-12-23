@@ -12,6 +12,7 @@ import '../services/server_time.dart';
 import '../widgets/action_popover.dart';
 import '../widgets/soft.dart';
 import '../widgets/user_avatar.dart';
+import 'close_page.dart';
 import 'friend_picker.dart';
 import 'group_api.dart';
 import 'group_models.dart';
@@ -19,16 +20,26 @@ import 'group_photo.dart';
 import 'group_report.dart';
 import 'group_tiles.dart';
 
+/// What the chat hears of them leaving the group, or closing it.
+enum Leaving {
+  /// It is on its way. The chat hears of the group ending as everybody does,
+  /// and must not say so to them.
+  started,
+
+  /// It did not work, and they are still in it.
+  failed,
+
+  /// They are out, and had closed the details page already.
+  left,
+}
+
 /// Opened from the group's chat, which stays under it. Pops with true when they
 /// left the group or closed it.
 class GroupDetailsPage extends StatefulWidget {
   const GroupDetailsPage({super.key, required this.ref, this.onLeaving});
 
   final String ref;
-
-  /// They are about to go, or, with false, it did not work. The chat hears of
-  /// the group ending as everybody does, and must not say so to them.
-  final ValueChanged<bool>? onLeaving;
+  final ValueChanged<Leaving>? onLeaving;
 
   @override
   State<GroupDetailsPage> createState() => _GroupDetailsPageState();
@@ -84,33 +95,27 @@ class _GroupDetailsPageState extends State<GroupDetailsPage> {
       if (!mounted || reload != _reload) return;
       if (e.gone && !_busy) {
         // The chat underneath finds the same, and says it.
-        final page = ModalRoute.of(context);
-        final navigator = Navigator.of(context)
-          ..popUntil((route) => route == page || route.isFirst);
-        if (page?.isCurrent ?? false) navigator.pop();
+        closePage(context);
         return;
       }
       setState(() => _failure = e.message);
     }
   }
 
-  void _say(String line) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(line)));
-  }
-
   /// Do one thing, say in the server's words why it did not work, and read the
   /// group again either way. True when it worked.
   Future<bool> _do(Future<void> Function() what) async {
     if (_busy) return false;
+    // Read now: the app's own, so it outlives the page.
+    final messenger = ScaffoldMessenger.of(context);
     setState(() => _busy = true);
     try {
       await what();
       return true;
     } on GroupFailure catch (e) {
-      _say(e.message);
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(e.message)));
       return false;
     } finally {
       if (mounted) {
@@ -296,7 +301,8 @@ class _GroupDetailsPageState extends State<GroupDetailsPage> {
 
   Future<void> _go(Future<void> Function() how) async {
     if (_busy) return;
-    widget.onLeaving?.call(true);
+    final page = ModalRoute.of(context);
+    widget.onLeaving?.call(Leaving.started);
     final gone = await _do(() async {
       try {
         await how();
@@ -307,9 +313,11 @@ class _GroupDetailsPageState extends State<GroupDetailsPage> {
       }
     });
     if (!gone) {
-      widget.onLeaving?.call(false);
-    } else if (mounted) {
-      Navigator.pop(context, true);
+      widget.onLeaving?.call(Leaving.failed);
+    } else if (mounted && (page?.isActive ?? false)) {
+      closePage(context, true);
+    } else {
+      widget.onLeaving?.call(Leaving.left);
     }
   }
 
@@ -661,7 +669,7 @@ class _InvitePageState extends State<_InvitePage> {
     });
     try {
       await const GroupApi().invite(widget.ref, _chosen.toList());
-      if (mounted) Navigator.pop(context);
+      if (mounted) closePage(context);
     } on GroupFailure catch (e) {
       if (mounted) setState(() => _failure = e.message);
     } finally {

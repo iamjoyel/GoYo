@@ -23,6 +23,12 @@ Future<void> reportGroup(
 
   Future<void> report(String title, String? quoted,
       Future<void> Function(String reason) send) async {
+    // An invitation can be taken back while the menu is open.
+    if (!context.mounted) {
+      messenger.showSnackBar(const SnackBar(
+          content: Text('Not reported. This group is no longer shown to you.')));
+      return;
+    }
     final reason = await askReportReason(context, title: title, quoted: quoted);
     if (reason == null) return;
     String line;

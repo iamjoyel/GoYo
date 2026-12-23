@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -30,6 +31,10 @@ void main() {
   late bool matchesDown;
   final asked = <String>[];
 
+  /// Waited for before the groups, or before the chats, are answered.
+  Future<void>? Function()? slowGroups;
+  Future<void>? Function()? slowChats;
+
   Map<String, Object?> match(String name, String? at) => {
         'match_id': 7,
         'matched_at': '2026-12-01 08:00:00',
@@ -58,11 +63,13 @@ void main() {
     groups = [];
     invitations = [];
     groupsDown = matchesDown = false;
+    slowGroups = slowChats = null;
     asked.clear();
     GroupApi.client = MockClient((request) async {
       final path = request.url.path;
       asked.add('${request.method} $path');
       if (path == '/api/connect/groups') {
+        await slowGroups?.call();
         if (groupsDown) throw http.ClientException('no signal');
         return http.Response(
             json.encode({'groups': groups, 'invitations': invitations}), 200);
@@ -80,6 +87,7 @@ void main() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final client = MockClient((request) async {
       final what = request.url.pathSegments[2];
+      if (what == 'matches') await slowChats?.call();
       if (what == 'matches' && matchesDown) return http.Response('', 500);
       return http.Response(
           json.encode({
@@ -199,6 +207,98 @@ void main() {
     await tester.drag(find.byType(ListView), const Offset(0, -1500));
     await settle(tester);
     expect(tester.takeException(), isNull);
+  });
+
+  /// The list's own state, for what the Connect page asks of it.
+  dynamic list(WidgetTester tester) => tester.state(find.byWidgetPredicate(
+      (w) => '${w.runtimeType}' == '_ChatsView', skipOffstage: false));
+
+  testWidgets('the chats do not wait for the groups', (tester) async {
+    final gate = Completer<void>();
+    slowGroups = () => gate.future;
+    matches = [match('Ben', '2026-12-03 10:00:00')];
+    groups = [group('Skye', '2026-12-02 10:00:00')];
+    await open(tester);
+    expect(find.text('Ben'), findsOneWidget);
+    gate.complete();
+    await settle(tester);
+    expect(find.text('Skye'), findsOneWidget);
+  });
+
+  testWidgets('no chats, and groups not answered yet, is not nothing',
+      (tester) async {
+    final gate = Completer<void>();
+    slowGroups = () => gate.future;
+    await open(tester);
+    expect(find.text('No chats yet'), findsNothing);
+    gate.complete();
+    await settle(tester);
+    expect(find.text('No chats yet'), findsOneWidget);
+  });
+
+  testWidgets('one reload after another still shows what came',
+      (tester) async {
+    final gates = <Completer<void>>[];
+    slowChats = () => (gates..add(Completer<void>())).last.future;
+    matches = [match('Ben', '2026-12-03 10:00:00')];
+    await open(tester);
+    unawaited(list(tester).refresh() as Future<void>);
+    await settle(tester);
+    expect(gates, hasLength(2));
+    gates.first.complete();
+    await settle(tester);
+    expect(find.text('Ben'), findsOneWidget);
+    // The later one wins, and one that comes after it changes nothing.
+    unawaited(list(tester).refresh() as Future<void>);
+    await settle(tester);
+    matches = [match('Dee', '2026-12-03 10:00:00')];
+    gates[2].complete();
+    await settle(tester);
+    expect(find.text('Dee'), findsOneWidget);
+    matches = [match('Ben', '2026-12-03 10:00:00')];
+    gates[1].complete();
+    await settle(tester);
+    expect(find.text('Dee'), findsOneWidget);
+  });
+
+  testWidgets('live events wait while something lies over the list',
+      (tester) async {
+    int reads() =>
+        asked.where((a) => a == 'GET /api/connect/groups').length;
+    await open(tester);
+    list(tester).refreshSoon();
+    await settle(tester);
+    expect(reads(), 2);
+    unawaited(showDialog<void>(
+        context: tester.element(find.text('No chats yet')),
+        builder: (_) => const AlertDialog(content: Text('over it'))));
+    await settle(tester);
+    for (var i = 0; i < 5; i++) {
+      list(tester).refreshSoon();
+      await settle(tester);
+    }
+    expect(reads(), 2);
+    groups = [group('Skye', '2026-12-02 10:00:00')];
+    await tester.tapAt(const Offset(5, 5));
+    await settle(tester);
+    expect(reads(), 3);
+    expect(find.text('Skye'), findsOneWidget);
+  });
+
+  testWidgets('a report on an invitation that went away meanwhile',
+      (tester) async {
+    invitations = [invitation()];
+    await open(tester);
+    await tester.tap(find.byTooltip('Report this group'));
+    await settle(tester);
+    invitations = [];
+    unawaited(list(tester).refresh() as Future<void>);
+    await settle(tester);
+    expect(find.text('Goa'), findsNothing);
+    await tester.tap(find.text('Report the name'));
+    await settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('Not reported.'), findsOneWidget);
   });
 
   group_() => GroupSummary.fromJson;

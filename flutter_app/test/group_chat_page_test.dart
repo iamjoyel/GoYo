@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_app/groups/group_api.dart';
 import 'package:flutter_app/groups/group_chat_page.dart';
@@ -225,6 +227,148 @@ void main() {
     }
     expect(find.text('before'), findsOneWidget);
     expect(find.text('missed 1'), findsOneWidget);
+  });
+
+  /// Hold back the next answer to [what] until the completer is completed.
+  Completer<void> hold(String what) {
+    final gate = Completer<void>();
+    var first = true;
+    server.slow = (asked) {
+      if (asked != what || !first) return null;
+      first = false;
+      return gate.future;
+    };
+    return gate;
+  }
+
+  Map<String, Object?> talk(String words) => server.add(
+      {'text': words, 'sender': FakeGroupServer.person('u-ben', 'Ben')});
+
+  int reads() => server.asked.where((a) => a == 'GET /messages').length;
+
+  Future<void> scrollUp(WidgetTester tester) async {
+    for (var i = 0; i < 12; i++) {
+      await tester.drag(find.byType(ListView), const Offset(0, 900));
+      await settle(tester);
+    }
+  }
+
+  testWidgets('one that arrives before the first page hides nothing older',
+      (tester) async {
+    for (var i = 1; i <= 120; i++) {
+      talk('message $i');
+    }
+    final page = hold('GET /messages');
+    await open(tester);
+    server.tell('group_message', {'message': talk('live'), 'quiet': false});
+    await settle(tester);
+    page.complete();
+    await settle(tester);
+    expect(find.text('live'), findsOneWidget);
+    await scrollUp(tester);
+    expect(find.text('message 1'), findsOneWidget);
+  });
+
+  testWidgets('nor one that arrives while it catches up', (tester) async {
+    talk('before');
+    await open(tester);
+    for (var i = 1; i <= 60; i++) {
+      talk('missed $i');
+    }
+    final page = hold('GET /messages');
+    server.tell(ConnectService.ready);
+    server.tell('group_message', {'message': talk('live'), 'quiet': false});
+    await settle(tester);
+    page.complete();
+    await settle(tester);
+    await scrollUp(tester);
+    expect(find.text('missed 1'), findsOneWidget);
+    expect(find.text('before'), findsOneWidget);
+  });
+
+  testWidgets('what came live is not taken for a hole', (tester) async {
+    talk('before');
+    await open(tester);
+    for (var i = 1; i <= 60; i++) {
+      server.tell('group_message',
+          {'message': talk('live $i'), 'quiet': false});
+    }
+    await settle(tester);
+    server.tell('group_changed');
+    await settle(tester);
+    await scrollUp(tester);
+    expect(find.text('before'), findsOneWidget);
+    expect(reads(), 2);
+  });
+
+  testWidgets('an older answer does not bring back what was deleted',
+      (tester) async {
+    final m = await server.say('Ben', 'a secret');
+    await open(tester);
+    final page = hold('GET /messages');
+    server.tell('group_changed');
+    await settle(tester);
+    m.addAll({'deleted': true, 'text': null, 'encrypted': false});
+    server.tell('group_message_changed', {'message': {...m}..remove('liked')});
+    await settle(tester);
+    page.complete();
+    await settle(tester);
+    expect(find.text('Message deleted'), findsOneWidget);
+    expect(find.text('a secret'), findsNothing);
+  });
+
+  testWidgets('opened from outside, with the lock switched off, it is open',
+      (tester) async {
+    await server.say('Ben', 'hi');
+    // As after a cold start: which account it is has not been read yet.
+    await tester.runAsync(() async {
+      await ConnectCrypto.setGateEnabled(false);
+      await ConnectCrypto.bindAccount(null);
+    });
+    await open(tester);
+    await tester.runAsync(() => pumpEventQueue());
+    await settle(tester);
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.text('Messages are locked'), findsNothing);
+  });
+
+  testWidgets('one that a lock stopped is told of after they left',
+      (tester) async {
+    await server.say('Ben', 'hi');
+    await open(tester);
+    server.version = 2;
+    final refusal = hold('POST /messages');
+    await write(tester, 'on my way');
+    await tester.tap(find.byTooltip('Back'));
+    await settle(tester);
+    ConnectCrypto.lock();
+    refusal.complete();
+    await settle(tester);
+    expect(find.text('Your last group message was not sent.'), findsOneWidget);
+  });
+
+  testWidgets('an edit of one that is gone says so and keeps the words',
+      (tester) async {
+    await server.say(null, 'helo');
+    await open(tester);
+    await tester.longPress(find.text('helo'));
+    await settle(tester);
+    await tester.tap(find.text('Edit'));
+    await settle(tester);
+    server.instead = (what) {
+      if (!what.startsWith('PATCH')) return null;
+      server.messages.first.addAll(
+          {'deleted': true, 'text': null, 'encrypted': false});
+      return FakeGroupServer.refuse(404, 'Message not found');
+    };
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Save'));
+    await settle(tester);
+    expect(find.textContaining('was deleted'), findsOneWidget);
+    expect(find.text('Editing your message'), findsNothing);
+    expect(find.text('hello'), findsOneWidget);
+    expect(find.text('You deleted this'), findsOneWidget);
   });
 
   testWidgets('answering quotes, also what is further back', (tester) async {

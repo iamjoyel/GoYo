@@ -1,7 +1,6 @@
 /// Making a group: a name, a photo if they like, and whom to invite.
 library;
 
-import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Uint8List;
 
@@ -36,9 +35,10 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
   /// one group.
   final String _clientId = newClientId();
 
-  /// What was sent when nobody knows whether it arrived. If it did, the next
-  /// try is answered with that group, and what they changed since is missing.
-  ({String name, Set<String> invited})? _unsure;
+  /// A try failed in a way that does not say whether the group was made. If it
+  /// was, the next one is answered with that group, and what they changed since
+  /// is missing.
+  bool _unsure = false;
 
   @override
   void dispose() {
@@ -62,7 +62,10 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
           inviteIds: sent.invited.toList(),
           clientId: _clientId);
     } on GroupFailure catch (e) {
-      if (e.offline) _unsure ??= sent;
+      // Only a refusal says that nothing was made. A gateway that gave up
+      // waiting, or an answer that could not be read, does not.
+      final status = e.status;
+      if (status == null || status < 400 || status >= 500) _unsure = true;
       if (mounted) {
         setState(() {
           _creating = false;
@@ -72,9 +75,7 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
       return;
     }
     final missed = <String>[];
-    final before = _unsure;
-    if (before != null &&
-        (before.name != sent.name || !setEquals(before.invited, sent.invited))) {
+    if (_unsure) {
       try {
         // Harmless when it was this try that made it.
         final details = await _api.details(group.ref);
@@ -87,7 +88,7 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
         if (others.isNotEmpty) {
           await _api.invite(group.ref, others.toList());
         }
-        if (before.name != sent.name) {
+        if (details.group.name != sent.name) {
           group = await _api.rename(group.ref, sent.name);
         }
       } on GroupFailure {
