@@ -195,14 +195,19 @@ def _visible(ch: str) -> bool:
                 or unicodedata.category(ch) == "Mn")
 
 
+# Not defined yet, but Unicode keeps them for characters that draw nothing. Any
+# other undefined one may be an emoji newer than this Python, which does show.
+_SET_ASIDE = re.compile("[\u2065\ufff0-\ufff8\U000e0000-\U000e0fff]")
+
+
 def as_read(name: str) -> str:
     """The name without the parts that draw nothing by themselves, for checking
     its words: a joiner kept for a spelling can also split a rude word in two.
     Never stored or shown, since a real spelling may need them."""
-    # Cn: not defined yet, so nothing knows how to draw it. Some control
-    # characters count as spaces, but only these three are ever typed.
-    return "".join(ch for ch in name if ch in "\t\n\r" or (
-        unicodedata.category(ch) not in _UNSEEN | {"Cn"}
+    # Some control characters count as spaces, but only these break a line or
+    # a word where it is shown.
+    return "".join(ch for ch in name if ch in "\t\n\r\x0b\x0c" or (
+        unicodedata.category(ch) not in _UNSEEN and not _SET_ASIDE.match(ch)
         and (ch.isspace() or _visible(ch))))
 
 

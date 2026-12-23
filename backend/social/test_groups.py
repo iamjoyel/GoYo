@@ -345,11 +345,16 @@ def test_an_offset_is_converted_not_dropped():
 def test_the_letters_read_past_what_draws_nothing():
     for hidden in ("\u200c", "\u200d", "\ufe0f", "\u034f", "\u3164", "\u2800"):
         assert groups.as_read(f"Sk{hidden}ye trip") == "Skye trip"
-    # Control characters that count as spaces, and one nobody has defined yet.
-    for hidden in ("\x1c", "\x1f", "\x85", "\u2065"):
+    # Control characters that count as spaces, and code points nobody has
+    # defined yet but which are set aside for things that draw nothing.
+    for hidden in ("\x1c", "\x1f", "\x85", "\u2065", "\ufff0", "\U000e0002"):
         assert groups.as_read(f"Sk{hidden}ye") == "Skye"
     assert groups.as_read("Skye & May 2027") == "Skye & May 2027"
     assert groups.as_read("Skye\n\tMay") == "Skye\n\tMay"
+    # A line break of another kind, and an emoji newer than this Python: taken
+    # out, either would run two innocent words together.
+    for shown in ("\x0b", "\x0c", "\U0001fae9"):
+        assert groups.as_read(f"rap{shown}every") == f"rap{shown}every"
 
 
 def test_a_time_outside_the_calendar_is_unreadable_not_a_crash():
