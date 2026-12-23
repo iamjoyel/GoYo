@@ -1,18 +1,23 @@
 /// Explore's place clusters: every place, gathered per zoom level, so the map
 /// shows one numbered bubble where a heap of pins would pile up.
 ///
-/// It is Mapbox's supercluster method. Places are projected to Web Mercator,
-/// the projection the map itself draws in. At the top level (18, the map's
-/// max) places whose pins would overlap gather into one stack. Each level
-/// below gathers the nodes of the level above that lie within
-/// [kClusterRadius] of a seed. Seeds are taken densest first, ties by the
-/// smallest place id, so a city's cluster sits on the city, and the same
-/// places in any order give the same clusters.
+/// From zoom 12 in ([kClusterReveal]), past the view of a whole city, nothing
+/// is gathered: every place is its own marker at its true point, however
+/// close its neighbours stand (the owner's choice, 2026-12-23). Those levels
+/// were clusters too, down to a stack of pins at 18, which left a busy
+/// street partly in bubbles however far in a traveller went.
+///
+/// Below that it is Mapbox's supercluster method. Places are projected to
+/// Web Mercator, the projection the map itself draws in. Each level gathers
+/// the nodes of the level above that lie within [kClusterRadius] of a seed.
+/// Seeds are taken densest first, ties by the smallest place id, so a city's
+/// cluster sits on the city, and the same places in any order give the same
+/// clusters.
 ///
 /// A node is drawn at its seed, not at the average of its places. Seeds at
 /// one level are more than the radius apart by construction, so no two
-/// markers on screen overlap at any zoom. An average would drift towards a
-/// neighbour and lose that.
+/// markers overlap at any zoom that gathers. An average would drift towards
+/// a neighbour and lose that.
 ///
 /// It is our own code rather than a package. `flutter_map_supercluster`
 /// needs flutter_map ^5 and the app is on 8.3.0. The `supercluster` package
@@ -36,27 +41,33 @@ import 'dart:math' as math;
 /// step. At the floor the map and the globe read the same level.
 const int kClusterFloor = 4;
 
-/// The highest level: Explore's `maxZoom`. Here places only stack.
+/// Explore's `maxZoom`, as far in as the map goes.
 const int kClusterTop = 18;
 
-/// px: below the top, a node this close to a seed joins it. Leaflet's
-/// default. At 80 px a 52 px bubble directly above a pin's point still
-/// clears the pin's 38 px head.
-const double kClusterRadius = 80.0;
+/// From this zoom in every place is its own marker: about 9 km across a
+/// phone, the inner part of a city. It is the index's highest level, and one
+/// level all the way to [kClusterTop], since nothing changes after it.
+const int kClusterReveal = 12;
 
-/// px: at the top, places this close stack into one pin. A pin is 46 wide
-/// but 54 tall, standing on its point, so one due south of another needs
-/// its full height to clear the other's tail: past 54 px, no two pins'
-/// heads or tails touch. About 19 m in the UK.
-const double kClusterStackRadius = 54.0;
+/// Once the places stand alone they gather again only below this, so a pinch
+/// that hovers at [kClusterReveal] doesn't flip the map back and forth.
+const double kClusterRegroupBelow = 11.8;
+
+/// A camera flown to a whole zoom can land a hair short of it, and floor()
+/// would then draw the level below.
+const double _zoomSlack = 1e-6;
+
+/// px: a node this close to a seed joins it. Leaflet's default. At 80 px a
+/// 52 px bubble directly above a pin's point still clears the pin's 38 px
+/// head.
+const double kClusterRadius = 80.0;
 
 /// Web Mercator's edge, as the map's own projection clamps it: past this a
 /// latitude has no y.
 const double _maxLat = 85.0511287798;
 
 /// Grid cells per row in a cell key: 2^22, more than the finest level is
-/// cells wide (about 1.24 million at 54 px and zoom 18), so a key names one
-/// cell. Two cells sharing a key would only add candidates, since distance
+/// cells wide (about 13,000 at 80 px and zoom 12), so a key names one cell. Two cells sharing a key would only add candidates, since distance
 /// still decides who is a neighbour.
 const int _rowCells = 4194304;
 
@@ -71,7 +82,7 @@ class ClusterPoint {
   final double lat, lon;
 }
 
-/// One marker at one level: a single place, a stack, or a cluster.
+/// One marker at one level: a single place or a cluster.
 ///
 /// A node that takes in nothing on the way down a level is the same object
 /// at the level below, so identity says "this marker did not change".
@@ -111,16 +122,15 @@ class ClusterNode {
   /// The bounds of its places, which a tap flies to.
   final double south, west, north, east;
 
-  /// The first level at which its places show as two or more nodes. A single
-  /// or a stack never splits on the map: [kClusterTop] + 1.
+  /// The first level at which its places show as two or more nodes, never
+  /// past [kClusterReveal]. A single never splits: [kClusterTop] + 1.
   final int splitZoom;
 
   int get count => ids.length;
   bool get isSingle => ids.length == 1;
-  bool get isStack => ids.length > 1 && splitZoom > kClusterTop;
 }
 
-/// Every level's nodes, from [kClusterFloor] to [kClusterTop], built once
+/// Every level's nodes, from [kClusterFloor] to [kClusterReveal], built once
 /// for a list of places.
 class PlaceClusterIndex {
   PlaceClusterIndex._(this._levels, this._grids, this.skipped, this.placeCount);
@@ -133,18 +143,14 @@ class PlaceClusterIndex {
   /// its first drawable point, so a doubled row can't make a doubled marker.
   /// [skipped] counts both kinds.
   ///
-  /// [radius] and [stackRadius] are in screen px, as the constants are.
+  /// [radius] is in screen px, as [kClusterRadius] is.
   static PlaceClusterIndex build(
     Iterable<ClusterPoint> points, {
     double radius = kClusterRadius,
-    double stackRadius = kClusterStackRadius,
   }) {
     // A radius that isn't a positive number would put every node in a cell
-    // at infinity; the defaults are the only sensible fallback.
+    // at infinity; the default is the only sensible fallback.
     if (!(radius > 0 && radius.isFinite)) radius = kClusterRadius;
-    if (!(stackRadius > 0 && stackRadius.isFinite)) {
-      stackRadius = kClusterStackRadius;
-    }
 
     final seen = <int>{};
     var skipped = 0;
@@ -173,20 +179,26 @@ class PlaceClusterIndex {
       );
     }
     final placeCount = nodes.length;
+    // North to south, so where pins overlap the nearer one's head covers the
+    // further one's, and every tail stays in sight. Ids break ties, so the
+    // input's order never decides which pin is on top.
+    nodes.sort((a, b) {
+      final byY = a.y.compareTo(b.y);
+      return byY != 0 ? byY : a.minId.compareTo(b.minId);
+    });
 
     var nextKey = -1;
     final levels = List<List<ClusterNode>>.filled(
-      kClusterTop - kClusterFloor + 1,
+      kClusterReveal - kClusterFloor + 1,
       const [],
     );
-    final grids = List<_Grid>.filled(kClusterTop - kClusterFloor + 1, (
+    final grids = List<_Grid>.filled(kClusterReveal - kClusterFloor + 1, (
       r: 1.0,
       cells: const {},
     ));
-    for (var z = kClusterTop; z >= kClusterFloor; z--) {
-      final px = z == kClusterTop ? stackRadius : radius;
-      final r = px / (256 * math.pow(2, z));
-      nodes = _gather(nodes, r, z, () => nextKey--);
+    for (var z = kClusterReveal; z >= kClusterFloor; z--) {
+      final r = radius / (256 * math.pow(2, z));
+      if (z < kClusterReveal) nodes = _gather(nodes, r, z, () => nextKey--);
       levels[z - kClusterFloor] = List.unmodifiable(nodes);
       // In cells of the radius the level was built with, a phone's view
       // covers about the same handful of cells at every zoom.
@@ -206,19 +218,36 @@ class PlaceClusterIndex {
   /// Places in the index: every level's counts add up to this.
   final int placeCount;
 
-  /// The level a camera at [zoom] shows: whole zooms, clamped to the index.
-  /// A NaN zoom shows the floor rather than throwing, as `floor()` would on
-  /// it or on an infinity.
-  static int levelFor(double zoom) {
+  /// The level a camera at [zoom] shows: whole zooms, clamped to the index,
+  /// so everything from [kClusterReveal] in is one level. A NaN zoom shows
+  /// the floor rather than throwing, as `floor()` would on it or on an
+  /// infinity.
+  ///
+  /// [revealed] says every place is already standing alone, and then they
+  /// stay so down to [kClusterRegroupBelow].
+  static int levelFor(double zoom, {bool revealed = false}) {
     if (zoom.isNaN || zoom < kClusterFloor) return kClusterFloor;
-    if (zoom >= kClusterTop) return kClusterTop;
-    return zoom.floor();
+    if (zoom >= (revealed ? kClusterRegroupBelow : kClusterReveal) - _zoomSlack) {
+      return kClusterReveal;
+    }
+    return (zoom + _zoomSlack).floor();
   }
 
-  /// The nodes at [level], clamped to [kClusterFloor]..[kClusterTop]. The
+  /// The nodes at [level], clamped to [kClusterFloor]..[kClusterReveal]. The
   /// list can't be changed, and is the same list on every call.
   List<ClusterNode> nodesAt(int level) =>
-      _levels[level.clamp(kClusterFloor, kClusterTop) - kClusterFloor];
+      _levels[level.clamp(kClusterFloor, kClusterReveal) - kClusterFloor];
+
+  /// The node that holds [id] one level below [kClusterReveal]: the bubble a
+  /// place comes out of as the map reveals it, or its own single. Null when
+  /// the index doesn't hold [id].
+  ClusterNode? groupOf(int id) => _groups[id];
+
+  /// Worked out the first time a map opens its bubbles, not in every build.
+  late final Map<int, ClusterNode> _groups = {
+    for (final node in nodesAt(kClusterReveal - 1))
+      for (final id in node.ids) id: node,
+  };
 
   /// The nodes at [level] whose points lie inside the box, edges included:
   /// the markers one view of the map needs. [level] is clamped as [nodesAt]
@@ -243,7 +272,7 @@ class PlaceClusterIndex {
     required double north,
     required double east,
   }) {
-    final at = level.clamp(kClusterFloor, kClusterTop) - kClusterFloor;
+    final at = level.clamp(kClusterFloor, kClusterReveal) - kClusterFloor;
     final nodes = _levels[at];
     // Written so a NaN edge fails it too.
     if (!(south <= north && west <= east)) return [];
@@ -298,6 +327,13 @@ class PlaceClusterIndex {
   static double _y(double lat) {
     final s = math.sin(lat * math.pi / 180);
     return 0.5 - math.log((1 + s) / (1 - s)) / (4 * math.pi);
+  }
+
+  /// The latitude at Web Mercator [y], as [ClusterNode.y] has it: the way
+  /// back for a marker gliding between two nodes.
+  static double latOf(double y) {
+    final n = math.pi * (1 - 2 * y);
+    return math.atan((math.exp(n) - math.exp(-n)) / 2) * 180 / math.pi;
   }
 
   static int _cell(double v, double r) => (v / r).floor();
@@ -425,8 +461,8 @@ class ClusterPair {
 /// category, rating and cost filters. Most builds change none of them, so
 /// an unchanged key costs one `==` and nothing more.
 ///
-/// A 10k-place build takes a tenth of a second or more in the test VM (the
-/// timings test prints it): far too long for one frame. So a
+/// A 10k-place build takes some 35 ms in the test VM (the timings test
+/// prints it), and a phone is slower: too long for one frame. So a
 /// big list builds on another isolate while the map keeps showing the
 /// clusters it has, and [onReady] says when the new ones are in.
 class ClusterBuilder {

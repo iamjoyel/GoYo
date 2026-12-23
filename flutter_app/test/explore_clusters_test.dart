@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app/app_theme.dart';
 import 'package:flutter_app/explore_page.dart';
@@ -24,7 +25,8 @@ import 'cluster_fixtures.dart';
 /// Explore's map draws the cluster index: numbered bubbles where pins would
 /// pile up, single pins where they stand apart. A thousand UK places used to
 /// be a Marker each, culled to the screen and thinned by `topmostPins`, and
-/// zoomed out they heaped on top of one another.
+/// zoomed out they heaped on top of one another. From zoom 12 in every spot
+/// is a pin of its own again, but none is thinned out.
 ///
 /// Every test reads the markers Explore hands the map and maps them back to
 /// the nodes of an index built here from the same rows: a pin's key is its
@@ -106,36 +108,56 @@ void main() {
       (tester.state(find.byType(ExplorePage)) as dynamic).clustersForTest
           as ClusterPair?;
 
+  /// One of Explore's spot layers: 'spot-groups' up to the reveal, and past
+  /// it 'spot-pins', over 'spot-pins-faded' while a filter hides some. Both
+  /// kinds are there only while one turns into the other.
+  Finder layerOf(String key) => find.descendant(
+    of: find.byKey(ValueKey(key)),
+    matching: find.byType(MarkerLayer),
+  );
+  List<Marker>? layerMarkers(WidgetTester tester, String key) => tester
+      .widgetList<MarkerLayer>(layerOf(key))
+      .firstOrNull
+      ?.markers;
+
+  /// The markers of the layer that fades every pin in it.
+  var fadedPins = Set<Marker>.identity();
+
   /// The spot markers Explore hands the map, before the map culls the ones
-  /// off screen. The "you are here" layer only exists once located.
-  List<Marker> markersOf(WidgetTester tester) =>
-      tester.widgetList<MarkerLayer>(find.byType(MarkerLayer)).first.markers;
+  /// off screen: the very list, where one layer holds them all.
+  List<Marker> markersOf(WidgetTester tester) {
+    final faded = layerMarkers(tester, 'spot-pins-faded') ?? const [];
+    fadedPins = Set.identity()..addAll(faded);
+    final lists = [
+      for (final key in ['spot-groups', 'spot-pins-faded', 'spot-pins'])
+        ?layerMarkers(tester, key),
+    ];
+    return lists.length == 1 ? lists.single : [for (final l in lists) ...l];
+  }
 
   final pins = find.byWidgetPredicate(
     (w) => w.runtimeType.toString() == '_MapPin',
   );
 
   /// The index node a marker stands for, by its key: a place id for a pin, a
-  /// node's key for a bubble, 'stack<key>' for a stack's pin. A faded
-  /// marker's key is the bright one's, marked ('faded', …), since both
-  /// indexes number their groups from -1.
+  /// node's key for a bubble. A faded bubble's key is the bright one's,
+  /// marked ('faded', …), since both indexes number their groups from -1.
   int nodeKeyOf(Marker m) {
     final key = m.key;
     if (key is ValueKey) {
       var value = key.value;
       if (value case ('faded', final Object bright)) value = bright;
       if (value is int) return value;
-      if (value is String && value.startsWith('stack')) {
-        return int.parse(value.substring('stack'.length));
-      }
     }
     fail('marker at ${m.point} has no node key: $key');
   }
 
-  /// Whether [m] stands for spots a filter hides. A bubble's or a stack's
-  /// key says so, marked ('faded', …); a single spot's pin is keyed by the
-  /// spot either way, and is drawn dimmed.
+  /// Whether [m], from the last [markersOf], stands for spots a filter
+  /// hides. A bubble's key says so, marked ('faded', …). A spot's pin is
+  /// keyed by the spot either way: it is drawn dimmed, or past the reveal
+  /// lies in the faded layer.
   bool isFaded(Marker m) {
+    if (fadedPins.contains(m)) return true;
     if (m.key case ValueKey(value: ('faded', _))) return true;
     final child = m.child;
     return child is GestureDetector && (child.child as dynamic).dimmed == true;
@@ -157,7 +179,10 @@ void main() {
     List<ClusterPoint> faded = const [],
   }) {
     final camera = controllerOf(tester).camera;
-    final level = PlaceClusterIndex.levelFor(camera.zoom);
+    final level = PlaceClusterIndex.levelFor(
+      camera.zoom,
+      revealed: layerOf('spot-pins').evaluate().isNotEmpty,
+    );
     Map<int, ClusterNode> nodesOf(List<ClusterPoint> of) => {
       for (final n in PlaceClusterIndex.build(of).nodesAt(level)) n.key: n,
     };
@@ -263,7 +288,7 @@ void main() {
     });
 
     testWidgets('at zoom 18 on a busy street every spot in view is drawn '
-        'once, as a pin or in a stack', (tester) async {
+        'once, as a pin of its own', (tester) async {
       // The fixture's towns are kilometres wide, so a street-level view of
       // one holds a spot or two. Fourteen more within a couple of hundred
       // metres of spot 1, two of them on one point, make it busy.
@@ -301,7 +326,8 @@ void main() {
 
       expect(controllerOf(tester).camera.zoom, 18);
       expect(expectEachSpotOnce(tester, points), greaterThanOrEqualTo(10));
-      expect(pins, findsWidgets);
+      expect(pins, findsAtLeastNWidgets(10));
+      expect(find.byType(ClusterBubble), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -398,7 +424,6 @@ void main() {
 
     test('a compact cluster is framed, past the zoom where it splits', () {
       final node = wholeOf(PlaceClusterIndex.build(twoClumps));
-      expect(node.isStack, isFalse);
       final target = clusterFlightTarget(node, opening, padding);
 
       expect(
@@ -451,17 +476,13 @@ void main() {
 
     test('a cluster whose spots almost share a point flies no further than '
         'the map goes', () {
-      // Identical points always stack, so a tenth of a micro-degree apart,
-      // with a stack radius too small to take them, makes a cluster that
-      // splits only at the top.
       final node = wholeOf(
         PlaceClusterIndex.build([
           const ClusterPoint(1, 51.5, -0.12),
           const ClusterPoint(2, 51.5, -0.12 + 1e-7),
-        ], stackRadius: 0.001),
+        ]),
       );
-      expect(node.isStack, isFalse);
-      expect(node.splitZoom, kClusterTop);
+      expect(node.splitZoom, kClusterReveal);
       final target = clusterFlightTarget(node, opening, padding);
 
       expect(target.zoom.isFinite, isTrue);
@@ -512,7 +533,6 @@ void main() {
         final child = m.child;
         if (child is! ClusterBubble || !reachable.contains(child)) continue;
         final node = nodes[nodeKeyOf(m)]!;
-        if (node.isStack) continue;
         if (best == null || node.count > best.node.count) {
           best = (bubble: child, node: node);
         }
@@ -551,8 +571,8 @@ void main() {
 
       expect(
         want.zoom,
-        greaterThan(node.splitZoom),
-        reason: 'on a phone the fit frames the biggest bubble past its split',
+        greaterThanOrEqualTo(node.splitZoom),
+        reason: 'a tap always reaches the zoom where the bubble comes apart',
       );
 
       await tester.tap(find.byWidget(bubble));
@@ -656,64 +676,14 @@ void main() {
     });
   });
 
-  group('spots on one point are a stack', () {
-    // Lerwick, a degree and a half north of the fixture's box, so nothing
-    // else is near the stack at any zoom these tests use.
-    const here = LatLng(60.1530, -1.1493);
-    // Named out of id order, so the list's order can only be the names'.
-    const names = {5001: 'Stack C', 5002: 'Stack A', 5003: 'Stack B'};
-    final stacked = [
-      for (final id in names.keys)
-        ClusterPoint(id, here.latitude, here.longitude),
-    ];
-    final points = [...ukPoints(1000), ...stacked];
-
-    setUp(() {
-      rows = [
-        ...ukPlacesJson(1000),
-        for (final p in stacked)
-          {
-            'id': p.id,
-            'latitude': p.lat,
-            'longitude': p.lon,
-            'place_name': names[p.id],
-            'rating': 4.0,
-            'num_ratings': 1,
-            'categories': [],
-          },
-      ];
-    });
-
-    /// The stack's node at [level], from an index of the same rows.
-    ClusterNode stackAt(int level) => PlaceClusterIndex.build(
-      points,
-    ).nodesAt(level).singleWhere((n) => n.ids.contains(5001));
-
-    /// Explore on a phone's screen, at [zoom] on the stack. On the test's
-    /// 800 × 600 the places sheet covers the middle of the map, where the
-    /// stack is drawn.
-    Future<void> openAt(WidgetTester tester, double zoom) async {
+  group('from zoom 12 in every spot is a pin of its own', () {
+    /// A phone's screen, 412 × 915. On the test's 800 × 600 the places sheet
+    /// covers the middle of the map.
+    void phone(WidgetTester tester) {
       tester.view.physicalSize = const Size(1236, 2745);
       tester.view.devicePixelRatio = 3;
       addTearDown(tester.view.reset);
-      await pumpExplore(tester);
-      controllerOf(tester).move(here, zoom);
-      await settle(tester);
-      expect(controllerOf(tester).camera.zoom, zoom);
     }
-
-    Finder stackPin() =>
-        find.byKey(ValueKey('stack${stackAt(kClusterTop).key}'));
-
-    /// [name] in the open list: the popover's card, found by its header.
-    /// The places sheet under the map may name the same spots.
-    Finder listed(String name) => find.descendant(
-      of: find.ancestor(
-        of: find.text('3 spots here'),
-        matching: find.byType(SingleChildScrollView),
-      ),
-      matching: find.text(name),
-    );
 
     Future<void> pumpFor(WidgetTester tester, int ms) async {
       for (var t = 0; t < ms; t += 16) {
@@ -721,127 +691,189 @@ void main() {
       }
     }
 
-    testWidgets('at full zoom they are one pin with a count, each spot once', (
-      tester,
-    ) async {
-      await openAt(tester, 18);
-      expect(stackAt(kClusterTop).isStack, isTrue);
+    Map<String, dynamic> row(ClusterPoint p, String name) => {
+      'id': p.id,
+      'latitude': p.lat,
+      'longitude': p.lon,
+      'place_name': name,
+      'rating': 4.0,
+      'num_ratings': 1,
+      'categories': [],
+    };
 
-      expect(stackPin(), findsOneWidget);
-      expect(
-        find.descendant(of: stackPin(), matching: find.text('3')),
-        findsOneWidget,
-      );
-      expect(find.descendant(of: stackPin(), matching: pins), findsOneWidget);
-      expect(pins, findsOneWidget, reason: 'not a pin per spot');
-      final keys = [for (final m in markersOf(tester)) m.key];
-      for (final id in names.keys) {
-        expect(keys, isNot(contains(ValueKey(id))), reason: 'spot $id');
+    // Lerwick, a degree and a half north of the fixture's box, so nothing
+    // else is near these at any zoom the tests use.
+    const here = LatLng(60.1530, -1.1493);
+
+    // At 60° and zoom 12 a pixel is about 0.00034° of longitude.
+    const px = 360 / (256 * 4096);
+
+    /// Six spots a few px apart and one 100 px east of them all.
+    final close = [
+      for (var i = 0; i < 6; i++)
+        ClusterPoint(5001 + i, here.latitude, here.longitude + i * 2 * px),
+      ClusterPoint(5010, here.latitude, here.longitude + 100 * px),
+    ];
+    // Named out of id order, so the list's order can only be the names'.
+    const names = {
+      5001: 'Spot C',
+      5002: 'Spot A',
+      5003: 'Spot B',
+      5004: 'Spot F',
+      5005: 'Spot E',
+      5006: 'Spot D',
+      5010: 'Alone',
+    };
+    final points = [...ukPoints(1000), ...close];
+
+    setUp(() {
+      rows = [
+        ...ukPlacesJson(1000),
+        for (final p in close) row(p, names[p.id]!),
+      ];
+    });
+
+    Finder pinOf(int id) => find.descendant(
+      of: layerOf('spot-pins'),
+      matching: find.byKey(ValueKey(id)),
+    );
+
+    /// The middle of [id]'s pin head, 19 px down its marker.
+    Offset headOf(WidgetTester tester, int id) =>
+        tester.getTopLeft(pinOf(id)) + const Offset(23, 19);
+
+    /// [name] in the open list, found by its header: the places sheet under
+    /// the map may name the same spots.
+    Finder listed(int count, String name) => find.descendant(
+      of: find.ancestor(
+        of: find.text('$count spots here'),
+        matching: find.byType(SingleChildScrollView),
+      ),
+      matching: find.text(name),
+    );
+
+    Finder sheetOf(String name) => find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.text(name),
+    );
+
+    Future<void> openAt(
+      WidgetTester tester,
+      double zoom, {
+      bool active = false,
+      bool calm = false,
+    }) async {
+      phone(tester);
+      await pumpExplore(tester, active: active, calm: calm);
+      controllerOf(tester).move(here, zoom);
+      await settle(tester);
+    }
+
+    testWidgets('a busy city at 12 shows every spot in view, and no bubble, '
+        'however close they stand', (tester) async {
+      phone(tester);
+      // Two hundred spots over a few kilometres: most pins touch another.
+      final rnd = math.Random(4);
+      final town = [
+        for (var id = 6001; id <= 6200; id++)
+          ClusterPoint(
+            id,
+            here.latitude + (rnd.nextDouble() - 0.5) * 0.06,
+            here.longitude + (rnd.nextDouble() - 0.5) * 0.12,
+          ),
+      ];
+      rows = [for (final p in town) row(p, 'Spot ${p.id}')];
+      await pumpExplore(tester);
+
+      for (final zoom in [12.0, 13.4, 16.0, 18.0]) {
+        controllerOf(tester).move(here, zoom);
+        await settle(tester);
+        final inView = expectEachSpotOnce(tester, town);
+        if (zoom < 14) expect(inView, greaterThan(0));
+        if (zoom == 12) expect(inView, greaterThan(150));
+        expect(find.byType(ClusterBubble), findsNothing, reason: '$zoom');
       }
-      expect(expectEachSpotOnce(tester, points), 3);
+
+      controllerOf(tester).move(here, 11);
+      await settle(tester);
+      expect(find.byType(ClusterBubble), findsWidgets);
+      expect(expectEachSpotOnce(tester, town), greaterThan(150));
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('a tap lists its spots by name, and each opens its sheet', (
+    testWidgets('a zoom that hovers at 12 does not flip the map', (
       tester,
     ) async {
-      await openAt(tester, 18);
+      await openAt(tester, 11);
+      bool bubbles() => find.byType(ClusterBubble).evaluate().isNotEmpty;
+      Future<void> to(double zoom) async {
+        controllerOf(tester).move(here, zoom);
+        await settle(tester);
+      }
 
-      await tester.tap(stackPin());
+      expect(bubbles(), isTrue);
+      await to(11.9);
+      expect(bubbles(), isTrue, reason: 'not there yet');
+      await to(12);
+      expect(bubbles(), isFalse);
+      final chosen = markersOf(tester);
+      await to(11.95);
+      expect(bubbles(), isFalse, reason: 'it opened, and stays open');
+      await to(12.3);
+      expect(bubbles(), isFalse);
+      await to(17);
+      expect(
+        identical(markersOf(tester), chosen),
+        isTrue,
+        reason: 'nearer in, the same pins just move with the map',
+      );
+      await to(11.7);
+      expect(bubbles(), isTrue);
+      expectEachSpotOnce(tester, points);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a tap on pins that lie on each other lists them all by '
+        'name, and each opens its sheet', (tester) async {
+      await openAt(tester, 12);
+      await tester.tapAt(headOf(tester, 5003));
       await pumpFor(tester, 400);
 
       final ys = [
-        for (final name in ['Stack A', 'Stack B', 'Stack C'])
-          tester.getCenter(listed(name)).dy,
+        for (final name in ['A', 'B', 'C', 'D', 'E', 'F'])
+          tester.getCenter(listed(6, 'Spot $name')).dy,
       ];
-      expect(ys[0], lessThan(ys[1]), reason: 'listed by name');
-      expect(ys[1], lessThan(ys[2]), reason: 'listed by name');
+      expect(ys, [...ys]..sort(), reason: 'listed by name');
+      expect(listed(6, 'Alone'), findsNothing);
 
-      await tester.tap(listed('Stack B'));
+      await tester.tap(listed(6, 'Spot B'));
       await pumpFor(tester, 800);
-
-      expect(find.text('3 spots here'), findsNothing, reason: 'list closed');
-      expect(
-        find.descendant(
-          of: find.byType(BottomSheet),
-          matching: find.text('Stack B'),
-        ),
-        findsWidgets,
-      );
+      expect(find.text('6 spots here'), findsNothing, reason: 'list closed');
+      expect(sheetOf('Spot B'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('further out they are a bubble whose tap lists them with no '
-        'flight', (tester) async {
+    testWidgets('a tap where one pin stands opens it at once', (tester) async {
       await openAt(tester, 12);
-      final node = stackAt(12);
-      expect(node.isStack, isTrue);
-      final bubble =
-          markersOf(tester)
-                  .singleWhere((m) => m.key == ValueKey(node.key))
-                  .child
-              as ClusterBubble;
-      expect(bubble.count, 3);
-      expect(find.byType(ClusterBubble), findsOneWidget);
-      final before = controllerOf(tester).camera;
+      await tester.tapAt(headOf(tester, 5010));
+      await pumpFor(tester, 800);
+      expect(find.textContaining('spots here'), findsNothing);
+      expect(sheetOf('Alone'), findsWidgets);
 
-      await tester.tap(find.byWidget(bubble));
-      await pumpFor(tester, 600);
-
-      final after = controllerOf(tester).camera;
-      expect(after.zoom, before.zoom, reason: 'a stack never comes apart');
-      expect(after.center, before.center);
-      for (final name in names.values) {
-        expect(listed(name), findsOneWidget);
-      }
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('a screen reader hears one button for the stack, and can '
-        'open its list', (tester) async {
-      final handle = tester.ensureSemantics();
-      await openAt(tester, 18);
-
-      expect(
-        tester.getSemantics(stackPin()),
-        isSemantics(label: '3 spots here', isButton: true, hasTapAction: true),
-      );
-
-      tester.semantics.tap(find.semantics.byLabel('3 spots here'));
-      await pumpFor(tester, 400);
-
-      for (final name in names.values) {
-        expect(listed(name), findsOneWidget);
-      }
-      expect(tester.takeException(), isNull);
-      handle.dispose();
-    });
-
-    /// The stack's one pin, read through its public fields.
-    dynamic stackHead(WidgetTester tester) =>
-        tester.widget(find.descendant(of: stackPin(), matching: pins));
-
-    /// Marks 5003 (Stack B, not the smallest id) as waiting for review.
-    void pendingB() => rows = [
-      for (final r in rows)
-        r['id'] == 5003 ? {...r, 'status': 'pending'} : r,
-    ];
-
-    testWidgets('the pin is a spot waiting for review before the others', (
-      tester,
-    ) async {
-      pendingB();
-      await openAt(tester, 18);
-
-      expect(stackHead(tester).pending, isTrue);
-      expect(stackHead(tester).saved, isFalse);
+    testWidgets('pins that have come apart open one by one', (tester) async {
+      // At 17 the 2 px between neighbours are 64.
+      await openAt(tester, 17);
+      await tester.tapAt(headOf(tester, 5001));
+      await pumpFor(tester, 800);
+      expect(find.textContaining('spots here'), findsNothing);
+      expect(sheetOf('Spot C'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('a saved spot is the pin, even over one waiting for review', (
-      tester,
-    ) async {
-      pendingB();
+    testWidgets('a saved spot is drawn over the others', (tester) async {
       SharedPreferences.setMockInitialValues({'user_email': 'ada@example.com'});
       store.client = MockClient(
         (req) async => http.Response(
@@ -849,17 +881,14 @@ void main() {
           200,
         ),
       );
-      await openAt(tester, 18);
-
-      expect(stackHead(tester).saved, isTrue);
-      expect(stackHead(tester).pending, isFalse);
+      await openAt(tester, 12);
+      expect(layerMarkers(tester, 'spot-pins')!.last.key, const ValueKey(5002));
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('spots a filter hides all fade as one stack, its head and '
-        'count together', (tester) async {
-      // Castles all over the fixture's towns, and none of the three here.
-      bool isCastle(int id) => id <= 1000 && id.isEven;
+    testWidgets('with a filter on, the spots it hides fade as one layer, and '
+        'a tap offers the ones that match', (tester) async {
+      bool isCastle(int id) => id.isEven;
       serveCastles(isCastle);
       final match = [
         for (final p in points)
@@ -869,29 +898,113 @@ void main() {
         for (final p in points)
           if (!isCastle(p.id)) p,
       ];
-      await openAt(tester, 18);
-
+      await openAt(tester, 12);
       await tester.tap(castleChip);
       await settle(tester);
 
-      final node = PlaceClusterIndex.build(
-        rest,
-      ).nodesAt(kClusterTop).singleWhere((n) => n.ids.contains(5001));
-      expect(node.isStack, isTrue);
-      final faded = find.byKey(ValueKey(('faded', 'stack${node.key}')));
-      expect(faded, findsOneWidget);
-      final dim = find.descendant(of: faded, matching: find.byType(Opacity));
-      expect(
-        dim,
-        findsOneWidget,
-        reason: 'one fade over the head and the count, so the head never '
-            'shows through the count',
-      );
-      expect(tester.widget<Opacity>(dim).opacity, kClusterDimmedOpacity);
-      expect(find.descendant(of: dim, matching: pins), findsOneWidget);
-      expect(find.descendant(of: dim, matching: find.text('3')), findsOneWidget);
-      expect(expectEachSpotOnce(tester, match, faded: rest), 3);
+      expect(expectEachSpotOnce(tester, match, faded: rest), 7);
+      expectFadedFirst(tester);
+      final layer = find.byKey(const ValueKey('spot-pins-faded'));
+      final fade = find.descendant(of: layer, matching: find.byType(Opacity));
+      expect(fade, findsOneWidget, reason: 'one fade, not one a pin');
+      expect(tester.widget<Opacity>(fade).opacity, kClusterDimmedOpacity);
+
+      // 5002, 5004 and 5006 are the castles of the six.
+      await tester.tapAt(headOf(tester, 5004));
+      await pumpFor(tester, 400);
+      for (final name in ['Spot A', 'Spot F', 'Spot D']) {
+        expect(listed(3, name), findsOneWidget);
+      }
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a screen reader opens the very pin it is on', (tester) async {
+      final handle = tester.ensureSemantics();
+      await openAt(tester, 12);
+      final node = tester.getSemantics(
+        find.descendant(of: pinOf(5003), matching: pins),
+      );
+      node.owner!.performAction(node.id, SemanticsAction.tap);
+      await pumpFor(tester, 800);
+      expect(find.textContaining('spots here'), findsNothing);
+      expect(sheetOf('Spot B'), findsWidgets);
+      expect(tester.takeException(), isNull);
+      handle.dispose();
+    });
+
+    group('the change is smooth', () {
+      double xOf(WidgetTester tester, int id) =>
+          layerMarkers(tester, 'spot-pins')!
+              .singleWhere((m) => m.key == ValueKey(id))
+              .point
+              .longitude;
+      double fadeOf(WidgetTester tester) => tester
+          .widget<Opacity>(
+            find
+                .descendant(
+                  of: find.byKey(const ValueKey('spot-pins')),
+                  matching: find.byType(Opacity),
+                )
+                .first,
+          )
+          .opacity;
+
+      /// The six and the one 100 px east at 12 are 50 px apart at 11: one
+      /// bubble. The spot furthest from its point is the one that travels.
+      final bubble = PlaceClusterIndex.build(points).groupOf(5010)!;
+      final from = bubble.lon, own = here.longitude + 100 * px;
+
+      testWidgets('pins glide out of their bubble as it fades, and back into '
+          'it when the zoom turns round', (tester) async {
+        expect(bubble.count, 7);
+        expect(from, isNot(closeTo(own, 10 * px)));
+        await openAt(tester, 11, active: true);
+        final map = controllerOf(tester);
+
+        map.move(here, 12);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 48));
+        final out = xOf(tester, 5010);
+        expect(out, greaterThan(from));
+        expect(out, lessThan(own));
+        expect(fadeOf(tester), inExclusiveRange(0, 1));
+        expect(find.byType(ClusterBubble), findsWidgets, reason: 'fading');
+
+        // Turned round: no jump, then back the way it came.
+        map.move(here, 11.5);
+        await tester.pump();
+        expect(xOf(tester, 5010), closeTo(out, 1e-9));
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(xOf(tester, 5010), lessThan(out));
+        await pumpFor(tester, 400);
+        expect(layerOf('spot-pins'), findsNothing);
+        expectEachSpotOnce(tester, points);
+
+        map.move(here, 12);
+        await pumpFor(tester, 400);
+        expect(xOf(tester, 5010), closeTo(own, 1e-9));
+        expect(fadeOf(tester), 1);
+        expect(layerOf('spot-groups'), findsNothing);
+        expectEachSpotOnce(tester, points);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('with less motion asked for they fade where they stand', (
+        tester,
+      ) async {
+        await openAt(tester, 11, active: true, calm: true);
+        controllerOf(tester).move(here, 12);
+        await tester.pump();
+        for (var i = 0; i < 20; i++) {
+          expect(xOf(tester, 5010), closeTo(own, 1e-9));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(fadeOf(tester), 1);
+        expect(find.byType(ClusterBubble), findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      });
     });
   });
 

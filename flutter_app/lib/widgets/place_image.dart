@@ -45,7 +45,8 @@ class PlaceImage extends StatelessWidget {
   /// Caps the decode of a [ImageVariant.full] photo at this many pixels
   /// wide. The full viewer decodes at the screen's width: uncapped, a few
   /// pages of it side by side were enough to make a low-memory phone stutter.
-  /// The disk still keeps the whole file.
+  /// The disk still keeps the whole file. A thumbnail takes it too, for a
+  /// box far smaller than its 320, such as a map pin.
   final int? decodeWidth;
 
   /// What a photo that fails to load shows instead of the small grey tile.
@@ -59,7 +60,7 @@ class PlaceImage extends StatelessWidget {
   /// a resize never looks soft. Memory, not bandwidth: bandwidth is the
   /// variant's job.
   int? get _decodeWidth => switch (size) {
-        ImageVariant.thumb => 320,
+        ImageVariant.thumb => decodeWidth ?? 320,
         ImageVariant.medium => 800,
         ImageVariant.full => decodeWidth,
       };

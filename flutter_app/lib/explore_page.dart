@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -200,7 +202,7 @@ int compareSearchOrder(PlaceModel a, PlaceModel b, SearchRanks? ranks) {
 
 /// Whether the map has moved far enough from [drawn], the view its pins were
 /// last chosen for, to choose again. They reach a quarter of a screen past
-/// that view (see `_spotMarkers`), so half of that is still in hand.
+/// that view (see `_nodesInView`), so half of that is still in hand.
 bool pinsNeedRefresh(LatLngBounds? drawn, LatLngBounds now) {
   if (drawn == null) return true;
   final lat = (drawn.north - drawn.south) * 0.125;
@@ -245,6 +247,14 @@ bool pinsNeedRefresh(LatLngBounds? drawn, LatLngBounds now) {
   }
   return (centre: centre, zoom: fit.zoom);
 }
+
+/// Every place's pin in a view, each beside the node it stands for, and the
+/// index that knows which bubble it came out of.
+typedef _PinLayer = ({
+  List<Marker> markers,
+  List<ClusterNode> nodes,
+  PlaceClusterIndex? index,
+});
 
 /// A spot card's photo. The card is this plus its title strip.
 const double kSpotCardPhotoHeight = 190;
@@ -637,6 +647,8 @@ class _ExplorePageState extends State<ExplorePage>
       ..addListener(_onGlobeChanged);
     _mapTween = AnimationController(vsync: this, duration: GoYoMotion.settle)
       ..addListener(_onMapTween);
+    _reveal = AnimationController(vsync: this, duration: GoYoMotion.settle)
+      ..addStatusListener(_onRevealStatus);
   }
 
   /// The list's pull-to-refresh, so a hold on the tab can show the same
@@ -791,6 +803,7 @@ class _ExplorePageState extends State<ExplorePage>
     _globe.removeListener(_onGlobeChanged);
     _globe.dispose();
     _mapTween.dispose();
+    _reveal.dispose();
     _globeAssets.dispose();
     _refresh.dispose();
     ExploreFocus.instance.removeListener(_consumeExploreFocus);
@@ -946,7 +959,7 @@ class _ExplorePageState extends State<ExplorePage>
   /// 1,000+ UK places were one Marker each, culled to the screen and thinned
   /// by `topmostPins`, and zoomed out they piled up. Now each level draws
   /// the nodes of one precomputed level: numbered bubbles that never
-  /// overlap, single pins, and stacks at 18.
+  /// overlap, and single pins; from zoom 12 in, every place is its own pin.
   ///
   /// `build()` hands it the lists' key each time, which costs one `==` when
   /// nothing changed. A big list builds on another isolate, and
@@ -998,12 +1011,48 @@ class _ExplorePageState extends State<ExplorePage>
     // Markers change only at a whole level: within one, the same nodes just
     // move with the map. At the floor the level is the index's lowest, 4,
     // and the Earth surface draws that same level of the one index, so the
-    // two show the same markers when it takes over from the map.
-    final level = PlaceClusterIndex.levelFor(camera.zoom);
+    // two show the same markers when it takes over from the map. From
+    // [kClusterReveal] in it is one level, so the pins and their decoded
+    // photos stay for as long as the view is inside what they were chosen
+    // for.
+    final level = PlaceClusterIndex.levelFor(camera.zoom,
+        revealed: drawn.level >= kClusterReveal);
     if (level == drawn.level && !pinsNeedRefresh(drawn.bounds, bounds)) {
       return;
     }
     _pinView.value = (bounds: bounds, level: level);
+    _setRevealed(level >= kClusterReveal);
+  }
+
+  /// Whether every place stands as its own pin: the view is at
+  /// [kClusterReveal] or closer.
+  bool _revealed = false;
+
+  /// How far the pins have come out of their bubbles: 0 gathered, 1 each at
+  /// its own point. Turned round mid-way it goes back from where it is, so a
+  /// pinch that changes its mind never makes a pin jump.
+  late final AnimationController _reveal;
+
+  /// What the map has finished leaving is not kept.
+  void _onRevealStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed) {
+      _groupMarkers = const [];
+    } else if (status == AnimationStatus.dismissed) {
+      _brightPins = _fadedPins = _noPins;
+    }
+  }
+
+  void _setRevealed(bool revealed) {
+    if (revealed == _revealed) return;
+    _revealed = revealed;
+    if (!widget.active) {
+      // Nobody is watching, as with the map's own eased moves.
+      _reveal.value = revealed ? 1 : 0;
+      return;
+    }
+    // Asked for less motion, the pins only fade (see [_spotLayers]).
+    _reveal.duration = _globe.calm ? GoYoMotion.quick : GoYoMotion.settle;
+    revealed ? _reveal.forward() : _reveal.reverse();
   }
 
   /// Every camera change the map makes, by gesture or by code. Three jobs
@@ -1404,27 +1453,31 @@ class _ExplorePageState extends State<ExplorePage>
     return (match, rest);
   }
 
-  /// What [_spotMarkers] last handed out, and what it was chosen from.
-  List<Marker> _markers = const [];
+  /// The markers the map shows, chosen by [_chooseMarkers]: the bubbles and
+  /// lone pins of a level that gathers, or every place's pin from
+  /// [kClusterReveal] in. Both are held only while one turns into the other.
+  List<Marker> _groupMarkers = const [];
+  _PinLayer _brightPins = _noPins, _fadedPins = _noPins;
+  static const _PinLayer _noPins = (markers: [], nodes: [], index: null);
+
+  /// What they were chosen from.
   ClusterPair? _markersPair;
   List<PlaceModel>? _markersPlaces;
   ({LatLngBounds? bounds, int level})? _markersView;
   (int, int, bool)? _markersLook;
 
-  /// The spot markers for [_pinView]: the nodes of its level inside the
+  /// Chooses the markers for [_pinView]: the nodes of its level inside the
   /// view and a quarter screen past it, or the whole level before the map
   /// has said where it is.
   ///
-  /// The same list comes back until the clusters, the view, the place list
+  /// The lists stay the same until the clusters, the view, the place list
   /// or a marker's look changes, so flutter_map only moves the markers it
   /// has, and a kept marker keeps its element and its decoded photo. A new
   /// place list chooses again even before its clusters land, so no pin
   /// keeps a place the list has replaced. The look is the saved set, which
   /// changes in place, and the theme, which the pins and bubbles read as
   /// they build.
-  ///
-  /// Faded markers go first, so the ones that match are drawn over them.
-  List<Marker> _spotMarkers() {
+  void _chooseMarkers() {
     final pair = _clusters.current;
     final view = _pinView.value;
     final look = (
@@ -1436,65 +1489,178 @@ class _ExplorePageState extends State<ExplorePage>
         identical(view, _markersView) &&
         identical(_places, _markersPlaces) &&
         look == _markersLook) {
-      return _markers;
+      return;
     }
     _markersPair = pair;
     _markersView = view;
     _markersPlaces = _places;
     _markersLook = look;
-    if (pair == null) return _markers = const [];
-
-    final bounds = view.bounds;
-    List<ClusterNode> nodesOf(PlaceClusterIndex index) {
-      if (bounds == null) return index.nodesAt(view.level);
-      // A margin so a marker just off-screen is ready before it scrolls in.
-      // And at least a node's reach: it is drawn at its seed, and its spots
-      // lie within twice the radius of it at its level (each level above
-      // adds half as much again), so a seed that far past the edge can
-      // still hold a spot on screen. Worked out in degrees of longitude; a
-      // pixel spans fewer of latitude, so it covers north and south too.
-      final reach = 2 * kClusterRadius * 360 / (256 * (1 << view.level));
-      var latPad = (bounds.north - bounds.south) * 0.25;
-      var lonPad = (bounds.east - bounds.west) * 0.25;
-      if (latPad < reach) latPad = reach;
-      if (lonPad < reach) lonPad = reach;
-      return index.query(
-        view.level,
-        south: bounds.south - latPad,
-        west: bounds.west - lonPad,
-        north: bounds.north + latPad,
-        east: bounds.east + lonPad,
-      );
+    if (pair == null) {
+      _groupMarkers = const [];
+      _brightPins = _fadedPins = _noPins;
+    } else if (view.level >= kClusterReveal) {
+      final rest = pair.rest;
+      _brightPins = _pinsFor(pair.match);
+      _fadedPins = rest == null ? _noPins : _pinsFor(rest);
+    } else {
+      _groupMarkers = _groupsFor(pair);
     }
+  }
 
+  /// [index]'s nodes for [_pinView].
+  List<ClusterNode> _nodesInView(PlaceClusterIndex index) {
+    final (:bounds, :level) = _pinView.value;
+    if (bounds == null) return index.nodesAt(level);
+    // A margin so a marker just off-screen is ready before it scrolls in.
+    // And, where places are gathered, at least a node's reach: it is drawn
+    // at its seed, and its spots lie within twice the radius of it at its
+    // level (each level above adds half as much again), so a seed that far
+    // past the edge can still hold a spot on screen. Worked out in degrees
+    // of longitude; a pixel spans fewer of latitude, so it covers north and
+    // south too.
+    final reach = level >= kClusterReveal
+        ? 0.0
+        : 2 * kClusterRadius * 360 / (256 * (1 << level));
+    final latPad = math.max((bounds.north - bounds.south) * 0.25, reach);
+    final lonPad = math.max((bounds.east - bounds.west) * 0.25, reach);
+    return index.query(
+      level,
+      south: bounds.south - latPad,
+      west: bounds.west - lonPad,
+      north: bounds.north + latPad,
+      east: bounds.east + lonPad,
+    );
+  }
+
+  /// A gathering level's markers: a bubble for a group, its pin for a spot
+  /// that stands alone. Faded markers go first, so the ones that match are
+  /// drawn over them.
+  List<Marker> _groupsFor(ClusterPair pair) {
     final byId = _placesById;
-    final photos = view.level >= _photoPinMinZoom;
+    final photos = _pinView.value.level >= _photoPinMinZoom;
     final markers = <Marker>[];
     void add(PlaceClusterIndex index, {required bool dimmed}) {
-      for (final node in nodesOf(index)) {
-        if (node.isSingle) {
-          // A spot the new list dropped, while its clusters still build
-          // elsewhere: no pin, rather than one that opens a spot now gone.
-          final place = byId[node.key];
-          if (place == null) continue;
-          markers.add(
-              _pinMarker(place, node, dimmed: dimmed, photos: photos));
-        } else if (node.isStack && view.level >= kClusterTop) {
-          final stack =
-              _stackMarker(node, byId, dimmed: dimmed, photos: photos);
-          if (stack != null) markers.add(stack);
-        } else {
-          // A stack further out is a bubble too; its tap lists the spots.
+      for (final node in _nodesInView(index)) {
+        if (!node.isSingle) {
           markers.add(_bubbleMarker(node, dimmed: dimmed));
+          continue;
         }
+        // A spot the new list dropped, while its clusters still build
+        // elsewhere: no pin, rather than one that opens a spot now gone.
+        final place = byId[node.key];
+        if (place == null) continue;
+        markers.add(_pinMarker(place, node, dimmed: dimmed, photos: photos));
       }
     }
 
     final rest = pair.rest;
     if (rest != null) add(rest, dimmed: true);
     add(pair.match, dimmed: false);
-    return _markers = markers;
+    return markers;
   }
+
+  /// A pin for every place [index] holds in the view, none left out for
+  /// standing close to another. In the index's order, north to south, with
+  /// the saved ones last, so a saved spot is never under one that isn't.
+  _PinLayer _pinsFor(PlaceClusterIndex index) {
+    final byId = _placesById;
+    final markers = <Marker>[], nodes = <ClusterNode>[];
+    final inView = _nodesInView(index);
+    for (final saved in const [false, true]) {
+      for (final node in inView) {
+        final place = byId[node.key];
+        if (place == null || _savedPlaceIds.contains(place.id) != saved) {
+          continue;
+        }
+        markers.add(_pinMarker(place, node, dimmed: false, photos: true));
+        nodes.add(node);
+      }
+    }
+    return (markers: markers, nodes: nodes, index: index);
+  }
+
+  /// The spot markers, and the change between bubbles and pins.
+  ///
+  /// As the map reveals its places each pin glides from its bubble's point
+  /// to its own while the bubble fades, and as it gathers them they go back
+  /// the same way. It is the pins' map points that move, so a frame of it
+  /// costs what a frame of a pan does. A spot that stood alone already has
+  /// nowhere to go: its two pins lie on each other, and the one underneath
+  /// is never faded, so it never blinks.
+  Widget _spotLayers() {
+    _chooseMarkers();
+    final t = _reveal.value;
+    final fade = (t / 0.6).clamp(0.0, 1.0);
+    // Asked for less motion, only the fade is left.
+    final glide = _globe.calm ? 1.0 : GoYoMotion.settleCurve.transform(t);
+    // What is on its way out takes no taps.
+    Widget pins(String key, _PinLayer layer, double opacity) => IgnorePointer(
+          key: ValueKey(key),
+          ignoring: !_revealed,
+          child: Opacity(
+            opacity: opacity,
+            child: MarkerLayer(markers: _glided(layer, glide)),
+          ),
+        );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (!_revealed || t < 1)
+          IgnorePointer(
+            key: const ValueKey('spot-groups'),
+            ignoring: _revealed,
+            child: MarkerLayer(
+              markers: fade == 0
+                  ? _groupMarkers
+                  : [
+                      for (final m in _groupMarkers)
+                        m.child is ClusterBubble
+                            ? _copyOf(m,
+                                child: Opacity(
+                                    opacity: 1 - fade, child: m.child))
+                            : m,
+                    ],
+            ),
+          ),
+        if (_revealed || t > 0) ...[
+          // The spots a filter hides, faded as one layer rather than a pin
+          // at a time.
+          if (_fadedPins.markers.isNotEmpty)
+            pins('spot-pins-faded', _fadedPins, kClusterDimmedOpacity * fade),
+          pins('spot-pins', _brightPins, fade),
+        ],
+      ],
+    );
+  }
+
+  /// [layer]'s pins on the way from their bubbles, at [t] 0, to their own
+  /// points at 1, where the list is the very one the map had.
+  static List<Marker> _glided(_PinLayer layer, double t) {
+    if (t >= 1) return layer.markers;
+    return [
+      for (final (i, node) in layer.nodes.indexed)
+        if (layer.index?.groupOf(node.key) case final from?
+            when !from.isSingle)
+          _copyOf(
+            layer.markers[i],
+            point: LatLng(
+              PlaceClusterIndex.latOf(from.y + (node.y - from.y) * t),
+              from.lon + (node.lon - from.lon) * t,
+            ),
+          )
+        else
+          layer.markers[i],
+    ];
+  }
+
+  static Marker _copyOf(Marker m, {LatLng? point, Widget? child}) => Marker(
+        key: m.key,
+        point: point ?? m.point,
+        width: m.width,
+        height: m.height,
+        alignment: m.alignment,
+        child: child ?? m.child,
+      );
 
   /// One place's pin. Keyed by the place, so it keeps its element, and its
   /// decoded photo, from level to level and as a filter fades it.
@@ -1509,7 +1675,7 @@ class _ExplorePageState extends State<ExplorePage>
       height: 54,
       alignment: Alignment.topCenter,
       child: GestureDetector(
-        onTap: () => _showPlaceSheet(place),
+        onTapUp: (d) => _onPinTap(place, node, d),
         onLongPress: () => _showPlaceSheet(place),
         child: _MapPin(
           saved: isSaved,
@@ -1529,78 +1695,42 @@ class _ExplorePageState extends State<ExplorePage>
           ? place.imageUrl
           : null;
 
-  /// Spots on one point, at the top zoom: one pin for them all, with how
-  /// many on its shoulder. The pin is the spot most worth seeing, saved
-  /// before waiting for review before the rest, so a saved spot never hides
-  /// under one that isn't; then the smallest id, so the choice holds still
-  /// from build to build. Keyed apart from bubbles and pins, and faded apart
-  /// from bright, as bubbles are. Null when every spot in it has left the
-  /// list, as a single's pin is.
-  Marker? _stackMarker(ClusterNode node, Map<int, PlaceModel> byId,
-      {required bool dimmed, required bool photos}) {
-    int rank(PlaceModel p) =>
-        _savedPlaceIds.contains(p.id) ? 0 : (p.isPending ? 1 : 2);
-    PlaceModel? lead;
-    for (final id in node.ids) {
-      final place = byId[id];
-      if (place == null) continue;
-      if (lead == null ||
-          rank(place) < rank(lead) ||
-          (rank(place) == rank(lead) && place.id < lead.id)) {
-        lead = place;
+  /// A pin's head in its marker's box: the disc's middle, and how far from
+  /// it a finger is still on the disc.
+  static const Offset _pinHead = Offset(23, 19);
+  static const double _pinHeadRadius = 19;
+
+  /// A pin opens its spot. Where the finger is on more than one pin's head
+  /// they are listed instead, so a spot under others can always be reached.
+  ///
+  /// Spots that match the filters are looked for first, and faded ones only
+  /// where none is. A tap on the pin's tail means that pin alone, and so does
+  /// a screen reader's, which comes from no pointer Flutter knows and is
+  /// given the pin's middle.
+  void _onPinTap(PlaceModel place, ClusterNode node, TapUpDetails tap) {
+    final here = <PlaceModel>[];
+    final at = tap.localPosition;
+    if (_revealed &&
+        tap.kind != PointerDeviceKind.unknown &&
+        (at - _pinHead).distance <= _pinHeadRadius) {
+      final byId = _placesById;
+      final px = 256 * math.pow(2.0, _mapController.camera.zoom);
+      for (final layer in [_brightPins, _fadedPins]) {
+        for (final n in layer.nodes) {
+          final head =
+              _pinHead + Offset((n.x - node.x) * px, (n.y - node.y) * px);
+          if ((at - head).distance > _pinHeadRadius) continue;
+          final other = byId[n.key];
+          if (other != null) here.add(other);
+        }
+        if (here.isNotEmpty) break;
       }
     }
-    if (lead == null) return null;
-
-    Widget pin = Stack(
-      // The count sits on the head's shoulder, past the marker's edge.
-      clipBehavior: Clip.none,
-      fit: StackFit.expand,
-      children: [
-        _MapPin(
-          saved: _savedPlaceIds.contains(lead.id),
-          dimmed: false,
-          imageUrl: _pinPhoto(lead, photos: photos),
-          pending: lead.isPending,
-        ),
-        Positioned(top: -4, right: -6, child: _StackCount(count: node.count)),
-      ],
-    );
-    // Faded as one, as a dimmed pin is, so the head never shows through the
-    // count.
-    if (dimmed) pin = Opacity(opacity: kClusterDimmedOpacity, child: pin);
-
-    return Marker(
-      key: dimmed
-          ? ValueKey(('faded', 'stack${node.key}'))
-          : ValueKey('stack${node.key}'),
-      point: LatLng(node.lat, node.lon),
-      width: 46,
-      height: 54,
-      alignment: Alignment.topCenter,
-      child: Builder(
-        builder: (marker) => Semantics(
-          container: true,
-          button: true,
-          label: '${node.count} spots here',
-          excludeSemantics: true,
-          onTap: () => _showStackFrom(marker, node),
-          child: GestureDetector(
-            onTapUp: (d) => _showStack(node, d.globalPosition),
-            onLongPress: () => _showStackFrom(marker, node),
-            child: pin,
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// A long press or a screen reader's double-tap has no lift point to
-  /// open from, so the list opens from the middle of the stack's marker.
-  void _showStackFrom(BuildContext marker, ClusterNode node) {
-    final box = marker.findRenderObject();
-    if (box is! RenderBox || !box.hasSize) return;
-    _showStack(node, box.localToGlobal(box.size.center(Offset.zero)));
+    if (here.length < 2) {
+      _showPlaceSheet(place);
+    } else {
+      _showSpotsHere(here, tap.globalPosition);
+    }
   }
 
   /// A group's numbered bubble, centred on its seed. The faded index numbers
@@ -1616,39 +1746,26 @@ class _ExplorePageState extends State<ExplorePage>
           count: node.count,
           saved: node.ids.any(_savedPlaceIds.contains),
           dimmed: dimmed,
-          // A stack's tap lists its spots rather than zooming in.
-          semanticLabel: node.isStack
-              ? '${node.count} spots here'
-              : '${node.count} spots, zoom in',
-          onTap: (at) => _onClusterTap(node, at),
+          semanticLabel: '${node.count} spots, zoom in',
+          onTap: (_) => _onClusterTap(node),
         ),
       );
 
   /// A bubble flies the map in until it comes apart (see
   /// [clusterFlightTarget]). A tap while the map is still flying just sets
   /// a new target: the finger has already stopped the move where it was.
-  /// A stack never comes apart, so it lists its spots instead.
-  void _onClusterTap(ClusterNode node, Offset at) {
-    if (node.isStack) {
-      _showStack(node, at);
-      return;
-    }
+  void _onClusterTap(ClusterNode node) {
     _mapGoOn(clusterFlightTarget(node, _mapController.camera, _fitPadding));
   }
 
-  /// A stack never comes apart, so its spots are listed by name instead, and
-  /// each opens its own sheet. The card scrolls by itself when the list is
-  /// long. A spot the new list dropped is left out, as it has no pin either.
-  void _showStack(ClusterNode node, Offset at) {
-    final byId = _placesById;
-    final places = [
-      for (final id in node.ids) ?byId[id],
-    ]..sort((a, b) {
+  /// Spots whose pins lie on each other, listed by name; each opens its own
+  /// sheet. The card scrolls by itself when the list is long.
+  void _showSpotsHere(List<PlaceModel> here, Offset at) {
+    final places = [...here]..sort((a, b) {
         final byName =
             a.placeName.toLowerCase().compareTo(b.placeName.toLowerCase());
         return byName != 0 ? byName : a.id.compareTo(b.id);
       });
-    if (places.isEmpty) return;
     ActionPopover.show(
       context: context,
       anchorPoint: at,
@@ -2660,8 +2777,9 @@ class _ExplorePageState extends State<ExplorePage>
               // Chosen again only for a new view or new clusters; within a
               // view a pan just moves the markers it has.
               ListenableBuilder(
-                listenable: Listenable.merge([_pinView, _clustersReady]),
-                builder: (_, _) => MarkerLayer(markers: _spotMarkers()),
+                listenable:
+                    Listenable.merge([_pinView, _clustersReady, _reveal]),
+                builder: (_, _) => _spotLayers(),
               ),
               // "You are here" — drawn last so it sits above every spot pin.
               if (_myLocation != null) ...[
@@ -3661,6 +3779,9 @@ class _MapPin extends StatelessWidget {
           size: ImageVariant.thumb,
           width: 38,
           height: 38,
+          // A busy city shows some eighty at once, and they share the image
+          // cache with the map's tiles: 320 px each would crowd those out.
+          decodeWidth: 128,
         ),
       );
     } else {
@@ -3703,45 +3824,6 @@ class _MapPin extends StatelessWidget {
       return Opacity(opacity: 0.3, child: pin);
     }
     return pin;
-  }
-}
-
-/// How many spots a stack's pin stands for: an accent disc in a white ring,
-/// as the bubble's saved dot is, which stretches sideways into a pill rather
-/// than let a long count spill out of it.
-class _StackCount extends StatelessWidget {
-  final int count;
-
-  const _StackCount({required this.count});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
-      // Enough for a pill's digits to clear its round ends; two digits still
-      // sit in the disc.
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      alignment: Alignment.center,
-      decoration: ShapeDecoration(
-        color: GoYo.accent,
-        shape: const StadiumBorder(
-          side: BorderSide(color: Colors.white, width: 1.5),
-        ),
-      ),
-      child: Text(
-        clusterLabel(count),
-        // Clamped as the bubble's count is, past which it no longer fits.
-        textScaler: clusterLabelScaler(MediaQuery.textScalerOf(context)),
-        style: GoYoType.caption.copyWith(
-          color: Colors.white,
-          fontWeight: FontWeight.w700,
-          // No leading: at the largest text size the disc stays round.
-          height: 1,
-          // Tabular, as the bubble's, so a count never shifts sideways.
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
-      ),
-    );
   }
 }
 
