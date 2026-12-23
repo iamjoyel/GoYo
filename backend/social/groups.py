@@ -213,10 +213,11 @@ def as_read(name: str) -> str:
         and (ch.isspace() or _visible(ch))))
 
 
-def clean_name(raw) -> Optional[str]:
-    """A group name fit to show and store, or None when there is not one: not
-    text, nothing visible after cleaning, or longer than NAME_MAX. Too long is
-    refused rather than cut, so nobody's group gets a name they did not type.
+def clean_name(raw, most: int = NAME_MAX) -> Optional[str]:
+    """A name fit to show and store, a group's unless `most` says how long
+    another may be, or None when there is not one: not text, nothing visible
+    after cleaning, or longer than `most`. Too long is refused rather than cut,
+    so nobody's group gets a name they did not type.
 
     Line breaks and tabs are control characters too, but they become a space
     instead of vanishing, or "Skye<newline>May" would turn into "SkyeMay"."""
@@ -233,6 +234,6 @@ def clean_name(raw) -> Optional[str]:
     seen = "".join(ch for i, ch in enumerate(seen)
                    if ch not in _JOINERS or _joins(seen, i))
     name = " ".join(seen.split())
-    if len(name) > NAME_MAX or not any(map(_visible, name)):
+    if len(name) > most or not any(map(_visible, name)):
         return None
     return name
