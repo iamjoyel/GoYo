@@ -372,7 +372,7 @@ Pages (root of `lib/`), largest first:
 |---|---|---|
 | `connect_page.dart` | 6157 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
 | `saved_page.dart` | 3885 | Itinerary tab + saved-places grid: day timeline, drag-reorder, travel badges |
-| `explore_page.dart` | 3366 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck; past the map's floor (zoom 4) the map and the **globe are one Earth** (2026-12-07, `widgets/globe_view.dart`): a pointer `Listener` round the map feeds `PinchPastFloor`, and once `GlobeAssets.readyFor` the floor the Earth surface takes over from the map's own picture (`takeOver`/`pinchTo`/`settle`); at the floor `_onGlobeFloor` moves the map exactly under the surface (`_moveMapForGlobe`, guarded) and the surface stays over it until `MapTileWatch` (the TileLayer's `tileBuilder`) says the map's tiles have landed, 800 ms at most; `_onMapEvent` (MapOptions.onMapEvent) flies the surface to any `mapController` move (`_flyGlobeTo`, then `_mapGoOn` to the target zoom), so search, deep links, Share Place, my location and fit-all need no globe code of their own; light status-bar icons only where `showsSpaceAlong`; the map's long press does nothing while the surface is engaged or up; pins at the floor are chosen at the floor exactly, so the map and the surface leave out the same hidden ones (`services/pin_overlap.dart`) |
+| `explore_page.dart` | 3861 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck; past the map's floor (zoom 4) the map and the **globe are one Earth** (2026-12-07, `widgets/globe_view.dart`): a pointer `Listener` round the map feeds `PinchPastFloor`, and once `GlobeAssets.readyFor` the floor the Earth surface takes over from the map's own picture (`takeOver`/`pinchTo`/`settle`); at the floor `_onGlobeFloor` moves the map exactly under the surface (`_moveMapForGlobe`, guarded) and the surface stays over it until `MapTileWatch` (the TileLayer's `tileBuilder`) says the map's tiles have landed, 800 ms at most; `_onMapEvent` (MapOptions.onMapEvent) flies the surface to any `mapController` move (`_flyGlobeTo`, then `_mapGoOn` to the target zoom), so search, deep links, Share Place, my location and fit-all need no globe code of their own; light status-bar icons only where `showsSpaceAlong`; the map's long press does nothing while the surface is engaged or up; pins at the floor are chosen at the floor exactly, so the map and the surface leave out the same hidden ones (`services/pin_overlap.dart`) |
 | `home_page.dart` | 2469 | Home feed: highlights, upcoming-trip card, top destinations |
 | `itinerary_wizard.dart` | 2168 | 8-question trip builder |
 | `personal_info_page.dart` | 1085 | Edit personal data |
@@ -558,6 +558,13 @@ underneath; counts its fingers and calls `fingersUp` after the last lift) ·
 colour rides in its vertices, `seaShade`, since vertex colours leave out the
 paint's; clamp on an axis the window spans); `debugPaintFailure` for the
 fallback check) ·
+`cluster_bubble.dart` (`ClusterBubble` and `paintClusterBubble`, one drawing for
+the map and the globe) over `services/place_clusters.dart` (the spots' index:
+levels 4 to 11 gather into numbered bubbles, 80 px apart; `kClusterReveal`, 12,
+is one level to 18 with every spot a single, none left out; `levelFor` keeps
+them apart down to 11.8; above 2,000 spots it builds on another isolate). In
+`explore_page.dart`, `_spotLayers` draws it and glides the pins out of their
+bubbles, `_onPinTap` lists the spots whose pin heads share the finger ·
 `earth_pins.dart` (`EarthPin`, the eight pin looks, clusters and hit-testing on
 the surface; hidden pins left out by `topmostPins`, as on the map) · `widget_raster.dart` (draws a widget into a picture off screen,
 one a frame) · `globe_controller.dart` (`GlobeController`: one camera — a free

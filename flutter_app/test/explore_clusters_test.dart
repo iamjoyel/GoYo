@@ -873,6 +873,17 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('a spot of the traveller\'s own that awaits review is drawn '
+        'over the others', (tester) async {
+      rows = [
+        for (final r in rows)
+          r['id'] == 5002 ? {...r, 'status': 'pending'} : r,
+      ];
+      await openAt(tester, 12);
+      expect(layerMarkers(tester, 'spot-pins')!.last.key, const ValueKey(5002));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('a saved spot is drawn over the others', (tester) async {
       SharedPreferences.setMockInitialValues({'user_email': 'ada@example.com'});
       store.client = MockClient(

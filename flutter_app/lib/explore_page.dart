@@ -1564,18 +1564,19 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   /// A pin for every place [index] holds in the view, none left out for
-  /// standing close to another. In the index's order, north to south, with
-  /// the saved ones last, so a saved spot is never under one that isn't.
+  /// standing close to another. In the index's order, north to south, but
+  /// the traveller's own spots awaiting review come over the rest, and saved
+  /// ones over those, so neither is ever lost under a neighbour.
   _PinLayer _pinsFor(PlaceClusterIndex index) {
     final byId = _placesById;
     final markers = <Marker>[], nodes = <ClusterNode>[];
     final inView = _nodesInView(index);
-    for (final saved in const [false, true]) {
+    int rank(PlaceModel p) =>
+        _savedPlaceIds.contains(p.id) ? 2 : (p.isPending ? 1 : 0);
+    for (var over = 0; over <= 2; over++) {
       for (final node in inView) {
         final place = byId[node.key];
-        if (place == null || _savedPlaceIds.contains(place.id) != saved) {
-          continue;
-        }
+        if (place == null || rank(place) != over) continue;
         markers.add(_pinMarker(place, node, dimmed: false, photos: true));
         nodes.add(node);
       }
