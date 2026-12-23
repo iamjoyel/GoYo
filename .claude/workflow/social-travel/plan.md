@@ -256,7 +256,7 @@ Every new route takes the account from the token (`_caller`, then the account's 
 
 ### Task 34 — Where taps go
 - **Files:** `lib/services/app_routing.dart`, `push_service.dart`, `lib/main.dart` (~420), `lib/home_page.dart` (`_describeNotification` ~1045), `test/app_routing_test.dart`, `test/home_bell_test.dart`
-- **Change:** `openGroupRef` intent, consumed once and cleared on sign-out; `kind` read before `type`; bell wording and icons for `group_invite`, `group_message`, `trip` and `connect_request`
+- **Change:** `openGroupRef` intent, consumed once and cleared on sign-out; `kind` read before `type`; bell wording and icons for `group_invite`, `group_message`, `trip` and `connection_request`
 - **Verify:** APP both tests, cold start included
 - **Done when:** each row of the design's notification table opens its screen, and unknown kinds still stay put
 
