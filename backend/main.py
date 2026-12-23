@@ -20206,6 +20206,8 @@ def connect_toggle_like(match_id: int, message_id: int,
                         db: Session = Depends(get_db)):
     """Toggle a like. Returns the new state so the client never guesses."""
     require_self(request, data.email)
+    # As in a group: each has the other person's phone read the chat again.
+    _ration("chat_like", request, 60, 60, 60.0)
     match = _match_or_403(db, match_id, data.email)
     msg = db.query(ConnectMessage).filter(
         ConnectMessage.id == message_id,
@@ -20224,8 +20226,10 @@ def connect_toggle_like(match_id: int, message_id: int,
                            created_at=_now_str()))
         liked = True
     other_email = match.user_b if match.user_a == data.email else match.user_a
+    shows = msg.deleted_at is None               # a deleted one has no likes
     db.commit()
-    _chat_notify_changed(other_email, match_id, message_id)
+    if shows:
+        _chat_notify_changed(other_email, match_id, message_id)
     count = db.query(MessageLike).filter(
         MessageLike.message_id == message_id).count()
     return {"liked": liked, "likes": count}
@@ -20589,9 +20593,12 @@ def _group_bell(db: Session, kind: str, ref: Optional[str], people) -> None:
     up to date, not repeated, as in _support_bell. Does not commit."""
     row, now = ConnectNotification, _now_str()
     emails = [p.email for p in people if p.notif_in_app is not False]
-    title, _, _ = push_service.notification_copy(kind, None)
-    payload = pyjson.dumps({"title": title, "body": "Update GoYo to see it.",
-                            "kind": kind,
+    title, body, _ = push_service.notification_copy(kind, None)
+    if ref is not None:
+        # Only an app too old to know groups shows this, and it has none to
+        # open. Every app has had "Liked you".
+        body = "Update GoYo to see it."
+    payload = pyjson.dumps({"title": title, "body": body, "kind": kind,
                             **({} if ref is None else {"ref": ref})})
     waiting = set(db.execute(
         row.__table__.update()

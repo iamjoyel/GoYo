@@ -2410,14 +2410,42 @@ def test_stop_tells_open_phones_in_a_group(anywhere, told):
     assert heard[ben.email]["text"] == _chat(ben, group)[-1]["text"] is not None
 
 
-def test_stop_tells_the_other_person_in_a_chat(anywhere, told):
-    """Which message to read again and no more, once it is stopped there."""
+def _give_capitals(db, person, chat):
+    """As an old account can have in its address, its chat's row with it."""
+    was, person.email = person.email, person.email.replace("groups", "Groups")
+    db.query(main.User).filter_by(id=person.id).update({"email": person.email})
+    db.query(main.ConnectProfile).filter_by(user_email=was).update(
+        {"user_email": person.email})
+    for side in ("user_a", "user_b"):
+        db.query(main.ConnectMatch).filter(
+            main.ConnectMatch.id == chat,
+            getattr(main.ConnectMatch, side) == was).update({side: person.email})
+    db.commit()
+
+
+@pytest.mark.parametrize("address", ["lower case", "with capitals"])
+def test_stop_tells_the_other_person_in_a_chat(anywhere, told, monkeypatch,
+                                               address):
+    """Which message to read again and no more, once it is stopped there: their
+    phone asks at once."""
     db = anywhere
     asha, ben, chat, group = _both(db)
     ref, sent = _sent_there(asha, chat, group)
+    if address == "with capitals":
+        _give_capitals(db, asha, chat)
     bells = db.query(main.ConnectNotification).count()
+    tell, stopped = main._chat_notify_changed, []
+
+    def look(*args):
+        with main.sessionmaker(bind=db.get_bind())() as other:
+            stopped.append(other.query(main.SharedTripTarget).filter_by(
+                message_id=sent["chat"], match_id=chat).one().revoked_at)
+        tell(*args)
+
+    monkeypatch.setattr(main, "_chat_notify_changed", look)
     told.clear()
     _stopped(asha, ref, sent, "chat")
+    assert len(stopped) == 1 and stopped[0]
     assert told.live == [(ben.email, {"type": "message_changed",
                                       "match_id": chat,
                                       "message_id": sent["chat"]})]

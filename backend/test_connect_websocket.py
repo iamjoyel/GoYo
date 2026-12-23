@@ -343,6 +343,25 @@ def test_a_like_by_the_other_person_reaches_whoever_wrote_it(live):
                              "message_id": said})]
 
 
+def test_likes_have_a_limit_as_each_wakes_the_other_phone(live):
+    main._RATE_STORES.pop("chat_like", None)
+    chat, said = _said()
+    codes = [_change("like", chat, said).status_code for _ in range(62)]
+    assert codes == [200] * 60 + [429] * 2
+    assert len(live) == 60
+    # The other person has their own.
+    assert _change("like", chat, said, OTHER).status_code == 200
+    main._RATE_STORES.pop("chat_like", None)
+
+
+def test_a_like_on_a_deleted_message_is_not_told(live):
+    chat, said = _said()
+    assert _change("delete", chat, said).status_code == 200
+    live.clear()
+    assert _change("like", chat, said).status_code == 200
+    assert live == []
+
+
 def test_nobody_hears_of_a_change_that_was_refused_or_changed_nothing(live):
     chat, said = _said()
     _, elsewhere = _said("third@example.com")

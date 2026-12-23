@@ -136,7 +136,8 @@ def test_a_like_tells_whoever_was_liked_and_not_by_whom(db, told, caplog):
         (row,) = _bells(db, asha)
         assert (row.type, row.seen, bool(row.pinned)) == ("admin", False, False)
         assert json.loads(row.payload) == {
-            "title": "New connection request", "body": "Update GoYo to see it.",
+            "title": "New connection request",
+            "body": "Someone would like to connect with you.",
             "kind": KIND}
         assert _bells(db, liker) == []
         # The app's bell asks by itself every half a minute, so nothing is sent
