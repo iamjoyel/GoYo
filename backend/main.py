@@ -16907,8 +16907,8 @@ class ConnectGroupMember(Base):
     responded_at = Column(String, nullable=True)
     declines = Column(Integer, default=0)
     joined_at = Column(String, nullable=True)
-    # The first message this person may read. Not a foreign key: it is the
-    # newest message's id plus one when they join, which may not exist yet.
+    # The first message this person may read: the line that says they joined.
+    # Not a foreign key, since it marks a place and does not need the line.
     first_message_id = Column(Integer, nullable=True)
     # ...and the first key version they may be given.
     first_key_version = Column(Integer, nullable=True)
@@ -20126,9 +20126,11 @@ def connect_chat_send(match_id: int, data: ChatSendSchema,
 # Every group route finds its caller with _group_caller and its group with
 # _group_for, so the rules on who gets in are here and nowhere else.
 
-# What a route can ask of the caller, and the membership status that takes.
-_GROUP_NEEDS = {"member": social_groups.ACTIVE, "admin": social_groups.ACTIVE,
-                "invited": social_groups.INVITED}
+# What a route can ask of the caller, and the membership statuses that will do.
+_GROUP_NEEDS = {"member": {social_groups.ACTIVE},
+                "admin": {social_groups.ACTIVE},
+                "invited": {social_groups.INVITED},
+                "joining": {social_groups.INVITED, social_groups.ACTIVE}}
 
 def _group_caller(request: Request, db: Session) -> Tuple[str, int]:
     """(address, account id) of the signed-in caller, who must have a Connect
@@ -20153,7 +20155,9 @@ def _group_for(db: Session, uid: int, ref: Optional[str], *,
                need: str = "member", lock: bool = False
                ) -> Tuple["ConnectGroup", "ConnectGroupMember"]:
     """The group called `ref` and the caller's own membership of it, or the
-    refusal to send. `need`: "member" or "admin" of it, or "invited" to it.
+    refusal to send. `need`: "member" or "admin" of it, "invited" to it, or
+    "joining" it: invited, or in it already, for a phone that asks to join
+    again because it never heard that it had.
 
     Unknown, closed, never in it, no longer in it: all one 404, so nobody
     outside a group learns that it exists. So is an account that is not Active:
@@ -20164,7 +20168,7 @@ def _group_for(db: Session, uid: int, ref: Optional[str], *,
     `lock` takes _lock_group first and judges what is true under it. Ask for
     it in any route that changes the group or its people, before changing
     anything: rows are read again, over changes not yet flushed."""
-    status = _GROUP_NEEDS[need]        # a misspelt need must fail, not let in
+    statuses = _GROUP_NEEDS[need]      # a misspelt need must fail, not let in
     # Cleaned as _email_for_public_id does: Postgres cannot compare a zero byte.
     ref = sanitize_text(ref or "").strip()
     group = mine = None
@@ -20181,7 +20185,7 @@ def _group_for(db: Session, uid: int, ref: Optional[str], *,
                          ConnectGroupMember.user_id == uid,
                          User.status == "Active"))
         mine = (row.populate_existing() if lock else row).first()
-    if mine is None or mine.status != status:
+    if mine is None or mine.status not in statuses:
         raise HTTPException(status_code=404, detail="Group not found")
     if need == "admin" and mine.role != social_groups.ADMIN:
         raise HTTPException(status_code=403,
@@ -20739,6 +20743,73 @@ def connect_group_invite_cancel(ref: str, public_id: str, request: Request,
     answer = {"ok": True, "open_invitations": _open_invitations(db, group.id)}
     db.commit()
     return answer
+
+# ── Groups: answering an invitation ──────────────────────────────────────────
+# Both routes take the group's lock and no other, so the lock order that
+# connect_group_invite keeps is safe with them.
+
+def _answer_invitation(mine: "ConnectGroupMember", status: str) -> bool:
+    """Write this answer to an invitation, or return False when there is none
+    open to answer (social/groups.py). How often they said no is kept, for
+    may_invite. Only under _lock_group, or it could undo a cancellation; does
+    not commit."""
+    if not social_groups.may_move(mine.status, status):
+        return False
+    mine.status = status
+    mine.responded_at = _now_str()
+    if status == social_groups.DECLINED:
+        mine.declines = (mine.declines or 0) + 1
+    return True
+
+@app.post("/api/connect/groups/{ref}/accept")
+@_one_at_a_time
+def connect_group_accept(ref: str, request: Request,
+                         db: Session = Depends(get_db)):
+    """Join a group the caller was invited to, and see it as its member does.
+    Asked again by somebody already in it, the same answer and nothing written:
+    the first one may never have reached the phone. There is no check for room,
+    because an open invitation has held a place since it was sent."""
+    caller, uid = _group_caller(request, db)
+    _refuse_if_restricted(db, caller)
+    group, mine = _group_for(db, uid, ref, need="joining", lock=True)
+    if _answer_invitation(mine, social_groups.ACTIVE):
+        line = ConnectGroupMessage(group_id=group.id, kind="system",
+                                   text="joined", subject_id=uid,
+                                   created_at=mine.responded_at)
+        db.add(line)
+        db.flush()
+        # They read from their own line on, and what counts is a message's
+        # number, not when it was saved. Sending need not hold the group's lock:
+        # - One numbered before the line was sent before they joined. It stays
+        #   hidden even if it is saved after this commits.
+        # - One numbered after the line is theirs, even if it is saved before
+        #   this commits, and counts as unread.
+        # What a lower number cannot keep out is an old key: a message sealed
+        # with a version from before first_key_version, but numbered after the
+        # line, could never be opened by them. So sending must check
+        # key_version and save the message under one lock on the group's row.
+        mine.joined_at = mine.responded_at
+        mine.first_message_id = mine.last_read_id = line.id
+        mine.first_key_version = group.key_version
+        db.flush()                       # so that they are counted below
+    # Before the commit, after which every row would be read again.
+    answer = _group_out(group, mine,
+                        _group_sizes(db, [group.id]).get(group.id, 1))
+    db.commit()
+    return answer
+
+@app.post("/api/connect/groups/{ref}/decline")
+@_one_at_a_time
+def connect_group_decline(ref: str, request: Request,
+                          db: Session = Depends(get_db)):
+    """Say no to an invitation. Open to somebody restricted: it reaches no one.
+    Nothing tells the group or whoever invited them, who can only see that they
+    are not in it."""
+    _, uid = _group_caller(request, db)
+    _, mine = _group_for(db, uid, ref, need="invited", lock=True)
+    _answer_invitation(mine, social_groups.DECLINED)
+    db.commit()
+    return {"ok": True}
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):

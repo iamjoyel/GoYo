@@ -192,6 +192,15 @@ def _clean_up(db):
     main._TOKEN_VERSIONS.clear()
 
 
+@pytest.fixture(autouse=True)
+def _idle_maintenance(monkeypatch):
+    """main starts its maintenance thread at import; within a minute it would
+    sweep this database mid-test, and be counted by the tests of how many
+    queries a request makes."""
+    monkeypatch.setattr(main, "run_scheduled_maintenance", lambda *a, **k: {})
+    monkeypatch.setattr(main, "run_media_deletion_sweep", lambda *a, **k: 0)
+
+
 @pytest.fixture
 def db():
     with main.SessionLocal() as session:
@@ -248,7 +257,7 @@ def test_gate_a_made_up_or_missing_ref_is_not_found(db):
     admin = _person(db)
     _group(db, admin)
     for ref in (uuid.uuid4().hex, None, "", "   "):
-        for need in ("member", "admin", "invited"):
+        for need in ("member", "admin", "invited", "joining"):
             for lock in (False, True):
                 assert _refusal(lambda: main._group_for(
                     db, admin.id, ref, need=need, lock=lock)) == NOT_FOUND
@@ -266,7 +275,7 @@ def test_gate_an_outsider_cannot_tell_a_real_group_from_a_made_up_one(db):
         _join(db, group, person, status=status, role="admin")
         outside.append(person)
     for person in outside:
-        for need in ("member", "admin", "invited"):
+        for need in ("member", "admin", "invited", "joining"):
             for lock in (False, True):
                 how = {"need": need, "lock": lock}
                 assert _refusal(lambda: main._group_for(
@@ -279,8 +288,8 @@ def test_gate_an_account_that_is_not_active_is_outside_its_own_groups(db):
     brings it back. Until then it must open nothing."""
     group = _group(db, _person(db))
     for account in ("Deleted", "Suspended"):
-        for status, needs in (("active", ("member", "admin")),
-                              ("invited", ("invited",))):
+        for status, needs in (("active", ("member", "admin", "joining")),
+                              ("invited", ("invited", "joining"))):
             person = _person(db, status=account)
             _join(db, group, person, status=status, role="admin")
             for need in needs:
@@ -310,7 +319,8 @@ def test_gate_a_closed_group_is_not_found_even_for_its_people(db):
     group = _group(db, admin, closed_at=main._now_str())
     _join(db, group, invited, status="invited")
     for person, need in ((admin, "member"), (admin, "admin"),
-                         (invited, "invited")):
+                         (invited, "invited"), (invited, "joining"),
+                         (admin, "joining")):
         assert _refusal(lambda: main._group_for(
             db, person.id, group.ref, need=need)) == NOT_FOUND
 
@@ -327,6 +337,10 @@ def test_gate_an_invitation_opens_only_the_invitation(db):
     # Somebody already in has no invitation left to answer.
     assert _refusal(lambda: main._group_for(
         db, admin.id, group.ref, need="invited")) == NOT_FOUND
+    # Unless they are asking again, not knowing that they got in.
+    for person in (invited, admin):
+        assert main._group_for(db, person.id, group.ref,
+                               need="joining")[1].user_id == person.id
 
 
 def test_gate_only_an_admin_passes_for_admin(db):
@@ -945,23 +959,24 @@ def test_create_costs_the_same_for_one_and_for_thirty(db):
     assert [a.status_code for a in answers] == [200, 200]
 
 
-def _together(monkeypatch, *calls):
+def _together(monkeypatch, *calls, at="_invitable"):
     """Send these at the same moment and return their answers. As two server
     processes would handle them: the lock inside this one is taken away, and
     each is held after its first look round until the other gets there too (or
-    has shown, by not coming, that the database is making it wait)."""
+    has shown, by not coming, that the database is making it wait). `at` names
+    the function in main.py that is the look round."""
     monkeypatch.setattr(main, "_PAIR_LOCK", contextlib.nullcontext())
-    meet, look = threading.Barrier(len(calls)), main._invitable
+    meet, look = threading.Barrier(len(calls)), getattr(main, at)
 
-    def look_then_wait(*args):
-        found = look(*args)
+    def look_then_wait(*args, **how):
+        found = look(*args, **how)
         try:
             meet.wait(2)
         except threading.BrokenBarrierError:
             pass
         return found
 
-    monkeypatch.setattr(main, "_invitable", look_then_wait)
+    monkeypatch.setattr(main, at, look_then_wait)
     with ThreadPoolExecutor(len(calls)) as pool:
         return [f.result(60) for f in [pool.submit(c) for c in calls]]
 
@@ -1380,10 +1395,12 @@ def _standing(db, group, person):
 
 
 def _everything(db):
-    """Every membership and counted action, to show that nothing changed."""
+    """Every membership, counted action, message and group, to show that
+    nothing changed."""
     db.rollback()
     return [db.execute(table.__table__.select().order_by(table.id)).all()
-            for table in (main.ConnectGroupMember, main.ConnectGroupAction)]
+            for table in (main.ConnectGroupMember, main.ConnectGroupAction,
+                          main.ConnectGroupMessage, main.ConnectGroup)]
 
 
 def _invites_counted(db, person):
@@ -1831,3 +1848,379 @@ def test_invite_answers_the_same_on_postgres(PG, monkeypatch):
         test_invite_that_is_not_open_cannot_be_cancelled(db)
         test_invite_can_be_cancelled_whatever_became_of_the_person(db)
         test_invite_costs_the_same_for_one_and_for_thirty(db)
+
+
+# ── Answering an invitation ──────────────────────────────────────────────────
+
+NO_GROUP = (404, {"detail": "Group not found"})
+
+
+def _answer(person, group, how):
+    """What this person gets for "accept" or "decline"."""
+    return client.post(
+        f"/api/connect/groups/{getattr(group, 'ref', group)}/{how}",
+        headers=_headers(person))
+
+
+def _lines(db, group):
+    """What the server added to the chat: (id, what, about whom)."""
+    db.rollback()
+    msg = main.ConnectGroupMessage
+    return [tuple(row) for row in db.query(msg.id, msg.text, msg.subject_id)
+            .filter_by(group_id=group.id, kind="system").order_by(msg.id)]
+
+
+def test_accept_joins_from_this_moment_on(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _reading_from_the_start(db, asha, key_version=3)
+    before = _say(db, group, asha, "about Ben")
+    _send_invites(asha, group, [ben])
+    was = _standing(db, group, ben)
+    answer = _answer(ben, group, "accept")
+    assert _told(answer) == (200, {
+        "ref": group.ref, "name": "Skye in May", "photo_url": None,
+        "people": 2, "role": "member"})
+
+    ((line, what, whom),) = _lines(db, group)
+    assert (what, whom) == ("joined", ben.id) and line > before
+    row = _standing(db, group, ben)
+    assert row["joined_at"] and row["joined_at"] == row["responded_at"]
+    assert row == {**was, "status": "active", "joined_at": row["joined_at"],
+                   "responded_at": row["joined_at"], "first_message_id": line,
+                   "last_read_id": line, "first_key_version": 3}
+
+    # His own line is all there is, and nothing is waiting for him.
+    told = _list(ben)
+    assert told["invitations"] == []
+    (mine,) = told["groups"]
+    last = mine.pop("last_message")
+    assert mine == {**answer.json(), "muted": False, "unread": 0}
+    assert (last["id"], last["kind"], last["text"], last["sender_name"]) == (
+        line, "system", "joined", "Ben")
+    after = _say(db, group, asha, "welcome")
+    told = _listed(ben)
+    assert (told["last_message"]["id"], told["unread"]) == (after, 1)
+    # With all of that out of the way, still nothing from before he joined.
+    db.query(main.ConnectGroupMessage).filter(
+        main.ConnectGroupMessage.id.in_([line, after])).delete()
+    db.commit()
+    told = _listed(ben)
+    assert (told["last_message"], told["unread"]) == (None, 0)
+
+
+def test_accept_again_gets_the_same_answer_and_changes_nothing(db):
+    """The first answer may never have reached the phone."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _group(db, asha)
+    _send_invites(asha, group, [ben])
+    first = _answer(ben, group, "accept")
+    before = _everything(db)
+    again = _answer(ben, group, "accept")
+    assert (again.status_code, again.content) == (200, first.content)
+    assert _everything(db) == before
+    assert len(_lines(db, group)) == 1
+    # Nor is an admin who asks made a plain member.
+    assert _answer(asha, group, "accept").json()["role"] == "admin"
+    assert _everything(db) == before
+
+
+@pytest.mark.parametrize("how", ["accept", "decline"])
+def test_accept_and_decline_need_an_open_invitation(db, how):
+    """Otherwise the made-up group's answer to the letter, so asking tells
+    nobody whether the group is still there."""
+    asha = _person(db)
+    group, closed = _group(db, asha), _group(db, asha)
+    outside = [(group, _person(db))]
+    for status in ("declined", "left", "removed"):
+        outside.append((group, _person(db)))
+        _join(db, group, outside[-1][1], status=status, role="admin")
+    taken_back = _friend(db, asha)
+    _send_invites(asha, group, [taken_back])
+    assert _cancel(asha, group, taken_back).status_code == 200
+    outside.append((group, taken_back))
+    for status in ("invited", "active"):
+        outside.append((closed, _person(db)))
+        _join(db, closed, outside[-1][1], status=status)
+    db.query(main.ConnectGroup).filter_by(id=closed.id).update(
+        {"closed_at": main._now_str()})
+    db.commit()
+    if how == "decline":
+        outside.append((group, asha))      # in it, so it is too late to say no
+    before = _everything(db)
+    for where, person in outside:
+        refused = _answer(person, where, how)
+        assert _told(refused) == NO_GROUP
+        for made_up in (uuid.uuid4().hex, "a%00b", "%20"):
+            other = _answer(person, made_up, how)
+            assert (refused.status_code, refused.content) == (
+                other.status_code, other.content)
+    assert client.post(
+        f"/api/connect/groups/{group.ref}/{how}").status_code == 401
+    assert _everything(db) == before
+
+
+def test_accept_is_closed_to_somebody_restricted_but_decline_is_not(db):
+    """Joining reaches others; saying no reaches nobody."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _group(db, asha)
+    _send_invites(asha, group, [ben])
+    _restrict(db, ben)
+    before = _everything(db)
+    assert _told(_answer(ben, group, "accept")) == (
+        403, {"detail": main._RESTRICTED_COPY})
+    assert _everything(db) == before
+    assert _told(_answer(ben, group, "decline")) == (200, {"ok": True})
+    assert _standing(db, group, ben)["status"] == "declined"
+
+
+def test_decline_shows_the_inviter_nothing(db):
+    asha = _person(db)
+    ben, cy, dee = (_friend(db, asha) for _ in range(3))
+    group = _reading_from_the_start(db, asha)
+    _say(db, group, asha)
+    _fill(db, group, 47)
+    _send_invites(asha, group, [ben, cy])
+    # A count that was never written down is none.
+    _set_member(db, group, cy, declines=None)
+    seen, was = _list(asha), _standing(db, group, ben)
+    before = _everything(db)
+    assert _send_invites(asha, group, [dee]).status_code == 409   # it is full
+    for person in (ben, cy):
+        assert _told(_answer(person, group, "decline")) == (200, {"ok": True})
+        assert _list(person) == {"groups": [], "invitations": []}
+        assert _standing(db, group, person)["declines"] == 1
+    row = _standing(db, group, ben)
+    assert row["responded_at"]
+    assert row == {**was, "status": "declined", "declines": 1,
+                   "responded_at": row["responded_at"]}
+
+    assert _list(asha) == seen
+    assert _everything(db)[1:] == before[1:]     # the group, and what was said
+    assert db.query(main.ConnectNotification).filter_by(
+        user_email=asha.email).count() == 0
+    # Only the place is free again.
+    assert _send_invites(asha, group, [dee]).status_code == 200
+
+
+def test_decline_a_second_time_is_final(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _group(db, asha)
+    for days in (8, 400):
+        assert _send_invites(asha, group, [ben]).json()["invited"] == [
+            ben.handle]
+        assert _answer(ben, group, "decline").status_code == 200
+        # The same day is too soon, whichever time it was.
+        assert _send_invites(asha, group, [ben]).status_code == 409
+        _set_member(db, group, ben, responded_at=_days_ago(days))
+    assert _standing(db, group, ben)["declines"] == 2
+    assert _told(_send_invites(asha, group, [ben])) == (
+        409, {"detail": main._GROUP_NOT_NOW_COPY})
+
+
+def test_accept_after_coming_back_starts_from_the_new_joining_point(db):
+    """And as a member, even for somebody who was an admin before."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _reading_from_the_start(db, asha)
+    then = _say(db, group, asha, "while he was here")
+    _join(db, group, ben, status="left", role="admin")
+    _set_member(db, group, ben, first_message_id=1, first_key_version=1,
+                last_read_id=then, declines=1, responded_at=_days_ago(30))
+    _say(db, group, asha, "while he was away")
+    db.query(main.ConnectGroup).filter_by(id=group.id).update(
+        {"key_version": 2})
+    db.commit()
+    _send_invites(asha, group, [ben])
+    assert _answer(ben, group, "accept").json()["role"] == "member"
+    ((line, _, _),) = _lines(db, group)
+    row = _standing(db, group, ben)
+    assert (row["role"], row["first_message_id"], row["last_read_id"],
+            row["first_key_version"], row["declines"]) == (
+                "member", line, line, 2, 1)
+    told = _listed(ben)
+    assert (told["last_message"]["id"], told["unread"]) == (line, 0)
+
+
+@pg_only
+@pytest.mark.parametrize("rival", ["cancel", "decline"])
+@pytest.mark.parametrize("first", ["accept", "rival"])
+def test_accept_racing_a_cancel_or_a_decline_lets_one_win(
+        PG, monkeypatch, rival, first):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        group = _group(db, asha)
+        _send_invites(asha, group, [ben])
+        calls = [lambda: _answer(ben, group, "accept"),
+                 lambda: (_cancel(asha, group, ben) if rival == "cancel"
+                          else _answer(ben, group, "decline"))]
+        if first == "rival":
+            calls.reverse()
+        answers = _together(monkeypatch, *calls, at="_group_for")
+        if first == "rival":
+            answers.reverse()
+        joined, other = map(_told, answers)
+        status = _standing(db, group, ben)["status"]
+        if joined[0] == 200:
+            assert other == (NO_INVITATION if rival == "cancel" else NO_GROUP)
+            assert status == "active" and len(_lines(db, group)) == 1
+        else:
+            assert (joined, other[0]) == (NO_GROUP, 200)
+            assert status == {"cancel": "cancelled",
+                              "decline": "declined"}[rival]
+            assert _lines(db, group) == []
+
+
+@pg_only
+def test_accept_twice_at_once_joins_once(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        group = _group(db, asha)
+        _send_invites(asha, group, [ben])
+        answers = _together(monkeypatch, *[
+            lambda: _answer(ben, group, "accept")] * 2, at="_group_for")
+        assert [a.status_code for a in answers] == [200, 200], answers
+        assert answers[0].content == answers[1].content
+        ((line, _, _),) = _lines(db, group)
+        assert _standing(db, group, ben)["first_message_id"] == line
+
+
+def _until_blocking(PG, pid):
+    """Return once some request is waiting for what connection `pid` holds."""
+    deadline = time.time() + 30
+    with PG() as watching:
+        while not watching.execute(text(
+                "SELECT count(*) FROM pg_locks WHERE NOT granted "
+                "AND :pid = ANY(pg_blocking_pids(pid))"), {"pid": pid}).scalar():
+            assert time.time() < deadline, "nobody waited"
+            time.sleep(0.02)
+
+
+def _overtaken_by(PG, change, call):
+    """The answer to `call` when it arrives after `change(session)` was made
+    but before it was committed, and has to wait for it."""
+    with ThreadPoolExecutor(1) as pool, PG() as changing:
+        change(changing)
+        changing.flush()
+        answer = pool.submit(call)
+        _until_blocking(PG, changing.connection().exec_driver_sql(
+            "SELECT pg_backend_pid()").scalar())
+        changing.commit()
+        return answer.result(60)
+
+
+@pg_only
+def test_accept_racing_a_close_leaves_nobody_in_a_closed_group(
+        PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben = _friend(db, asha)
+
+        def close(session):
+            main._lock_group(session, group.id).closed_at = main._now_str()
+
+        def closed_meanwhile():
+            with PG() as other:
+                close(other)
+                other.commit()
+
+        group = _group(db, asha)
+        _send_invites(asha, group, [ben])
+        assert _told(_overtaken_by(
+            PG, close, lambda: _answer(ben, group, "accept"))) == NO_GROUP
+        assert _standing(db, group, ben)["status"] == "invited"
+        assert _lines(db, group) == []
+
+        # And at the same moment, where either may be first.
+        group = _group(db, asha)
+        _send_invites(asha, group, [ben])
+        joined, _ = _together(
+            monkeypatch, lambda: _answer(ben, group, "accept"),
+            closed_meanwhile, at="_group_for")
+        assert joined.status_code in (200, 404)
+        assert len(_lines(db, group)) == (joined.status_code == 200)
+        assert _told(_answer(ben, group, "accept")) == NO_GROUP
+        for person in (asha, ben):
+            assert _list(person) == {"groups": [], "invitations": []}
+
+
+@pg_only
+def test_accept_never_shows_a_message_that_was_already_on_its_way(
+        PG, monkeypatch):
+    """Sent before the newcomer joined, saved after: its number is lower than
+    their line's, so it stays out of sight however late it lands."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        asha = _person(db)
+        ben, cy = _friend(db, asha), _friend(db, asha, "Cy")
+        group = _reading_from_the_start(db, asha)
+        _send_invites(asha, group, [ben, cy])
+
+        # Written and not committed: joining waits for it.
+        assert _overtaken_by(
+            PG, lambda session: session.add(main.ConnectGroupMessage(
+                group_id=group.id, sender_id=asha.id, kind="text",
+                text="about Ben", created_at=main._now_str())),
+            lambda: _answer(ben, group, "accept")).status_code == 200
+        assert _listed(ben)["unread"] == 0
+        assert _listed(ben)["last_message"]["text"] == "joined"
+
+        # Numbered and not yet written: joining cannot know of it.
+        number = db.execute(text("SELECT nextval(pg_get_serial_sequence("
+                                 "'connect_group_messages', 'id'))")).scalar()
+        assert _answer(cy, group, "accept").status_code == 200
+        _say(db, group, asha, "about Cy", id=number)
+        assert number < _standing(db, group, cy)["first_message_id"]
+        assert _listed(cy)["unread"] == 0
+        assert _listed(cy)["last_message"]["text"] == "joined"
+
+
+@pg_only
+def test_accept_misses_nothing_sent_while_it_was_being_saved(PG, monkeypatch):
+    """Sent once the newcomer's line is written but not committed: the message
+    comes after the line, so it is theirs to read and is waiting for them."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    sizes, sent = main._group_sizes, []
+    with PG() as db, ThreadPoolExecutor(1) as pool:
+        asha = _person(db)
+        ben = _friend(db, asha)
+        group = _reading_from_the_start(db, asha)
+        _send_invites(asha, group, [ben])
+
+        def send():
+            with PG() as other:
+                return _say(other, group, asha, "is Ben here yet?")
+
+        def sent_meanwhile(session, *args):
+            monkeypatch.setattr(main, "_group_sizes", sizes)
+            sent.append(pool.submit(send))
+            _until_blocking(PG, session.execute(
+                text("SELECT pg_backend_pid()")).scalar())
+            return sizes(session, *args)
+
+        monkeypatch.setattr(main, "_group_sizes", sent_meanwhile)
+        assert _answer(ben, group, "accept").status_code == 200
+        message = sent[0].result(60)
+        told = _listed(ben)
+        assert (told["last_message"]["id"], told["unread"]) == (message, 1)
+
+
+@pg_only
+def test_accept_and_decline_are_the_same_on_postgres(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        test_accept_joins_from_this_moment_on(db)
+        test_accept_again_gets_the_same_answer_and_changes_nothing(db)
+        for how in ("accept", "decline"):
+            test_accept_and_decline_need_an_open_invitation(db, how)
+        test_decline_shows_the_inviter_nothing(db)
+        test_decline_a_second_time_is_final(db)
+        test_accept_after_coming_back_starts_from_the_new_joining_point(db)
