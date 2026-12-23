@@ -1033,3 +1033,302 @@ def test_create_refuses_the_same_on_postgres(PG, monkeypatch):
                 } == {(400, answers[0].content)}
         assert answers[2].status_code == 400
         assert _rows(db) == before
+
+
+# ── My groups and invitations ────────────────────────────────────────────────
+
+def _list(person):
+    """What this person's phone is told, which never holds an address."""
+    answer = client.get("/api/connect/groups", headers=_headers(person))
+    assert answer.status_code == 200, answer.text
+    assert "@" not in answer.text and BORN not in answer.text
+    return answer.json()
+
+
+def _listed(person):
+    """Their only group."""
+    (group,) = _list(person)["groups"]
+    return group
+
+
+def _say(db, group, sender, text="hello", **columns):
+    """A message from `sender` (None: from nobody any more); returns its id."""
+    row = main.ConnectGroupMessage(**{**dict(
+        group_id=group.id, sender_id=sender and sender.id, kind="text",
+        text=text, encrypted=False, created_at=main._now_str()), **columns})
+    db.add(row)
+    db.commit()
+    return row.id
+
+
+def _reading_from_the_start(db, admin, *members, **columns):
+    """A group whose people joined before anything was said."""
+    group = _group(db, admin, *members, **columns)
+    for person in (admin, *members):
+        _set_member(db, group, person, first_message_id=1)
+    return group
+
+
+def _invite(db, group, person, by=None, at="2026-12-01 10:00:00"):
+    _join(db, group, person, status="invited")
+    _set_member(db, group, person, invited_by_id=by and by.id, invited_at=at)
+
+
+def test_list_is_empty_for_somebody_in_no_group(db):
+    assert _list(_person(db)) == {"groups": [], "invitations": []}
+
+
+def test_list_shows_a_group_just_made_and_its_invitation(db):
+    asha = _person(db)
+    ben = _friend(db, asha)
+    made = _create(asha, [ben]).json()
+    line = db.query(main.ConnectGroupMessage).filter_by(
+        subject_id=asha.id).one()
+    assert _list(asha) == {"invitations": [], "groups": [{
+        **made, "muted": False, "unread": 0, "last_message": {
+            "id": line.id, "kind": "system", "text": "created",
+            "encrypted": False, "key_version": None, "mine": False,
+            "sender_name": "Asha", "created_at": line.created_at,
+            "deleted": False, "hidden": False}}]}
+    invited_at = db.query(main.ConnectGroupMember.invited_at).filter_by(
+        user_id=ben.id).scalar()
+    assert _list(ben) == {"groups": [], "invitations": [{
+        "ref": made["ref"], "name": made["name"], "photo_url": None,
+        "people": 1, "invited_at": invited_at, "has_blocked": False,
+        "invited_by": {"public_id": asha.handle, "name": "Asha",
+                       "photo_url": asha.photo}}]}
+
+
+def test_list_puts_the_latest_activity_first(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    first, second, third = (
+        _reading_from_the_start(db, asha, ben) for _ in range(3))
+    # Nothing said in these two, so by when she joined, below the others.
+    old, new = _group(db, asha), _group(db, asha)
+    _set_member(db, old, asha, joined_at="2026-01-01 10:00:00")
+    _set_member(db, new, asha, joined_at="2026-02-01 10:00:00")
+    for group in (first, second, third, first):
+        _say(db, group, ben)
+    assert [g["ref"] for g in _list(asha)["groups"]] == [
+        g.ref for g in (first, third, second, new, old)]
+
+
+def test_list_puts_the_latest_invitation_first(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    groups = [_group(db, asha) for _ in range(3)]
+    for group, day in zip(groups, ("02", "03", "01")):
+        _invite(db, group, ben, asha, at=f"2026-12-{day} 10:00:00")
+    assert [i["ref"] for i in _list(ben)["invitations"]] == [
+        groups[n].ref for n in (1, 0, 2)]
+
+
+def test_list_never_shows_a_newcomer_an_earlier_message(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha)
+    before = _say(db, group, asha, "about Ben")
+    _join(db, group, ben)
+    _set_member(db, group, ben, first_message_id=before + 1)
+    told = _listed(ben)
+    assert (told["last_message"], told["unread"]) == (None, 0)
+    # Nor one from before, if where he may read from was never written down.
+    _set_member(db, group, ben, first_message_id=None)
+    told = _listed(ben)
+    assert (told["last_message"], told["unread"]) == (None, 0)
+    _set_member(db, group, ben, first_message_id=before + 1)
+    after = _say(db, group, asha, "welcome")
+    told = _listed(ben)
+    assert (told["last_message"]["id"], told["unread"]) == (after, 1)
+
+
+def test_list_counts_only_what_others_said_since_the_last_read(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha, ben)
+    assert _listed(asha)["unread"] == 0
+    first = _say(db, group, ben)
+    _say(db, group, ben)
+    _say(db, group, asha)
+    _say(db, group, ben, deleted_at=main._now_str())
+    _say(db, group, None, "joined", kind="system", subject_id=ben.id)
+    # Nothing opened yet, so everything Ben said that is still there.
+    assert (_listed(asha)["unread"], _listed(ben)["unread"]) == (2, 1)
+    _set_member(db, group, asha, last_read_id=first)
+    assert _listed(asha)["unread"] == 1
+    # One group's count is not another's.
+    _reading_from_the_start(db, asha, ben)
+    assert sorted(g["unread"] for g in _list(asha)["groups"]) == [0, 1]
+
+
+def test_list_sends_sealed_text_out_sealed(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha, ben)
+    said = _say(db, group, ben, "c2VhbGVk", encrypted=True, key_version=3)
+    last = _listed(asha)["last_message"]
+    assert {**last, "created_at": None} == {
+        "id": said, "kind": "text", "text": "c2VhbGVk", "encrypted": True,
+        "key_version": 3, "mine": False, "sender_name": "Ben",
+        "created_at": None, "deleted": False, "hidden": False}
+    assert _listed(ben)["last_message"] == {**last, "mine": True}
+
+
+def test_list_shows_a_deleted_message_without_its_words(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha, ben)
+    _say(db, group, ben, "c2VhbGVk", encrypted=True, key_version=1,
+         deleted_at=main._now_str())
+    last = _listed(asha)["last_message"]
+    # Not marked as sealed: the phone would try to open what is not there.
+    assert (last["text"], last["deleted"], last["encrypted"],
+            last["key_version"]) == (None, True, False, None)
+
+
+def test_list_hides_somebody_the_caller_blocked_from_the_caller_alone(db):
+    asha, ben, cy = _person(db), _person(db, "Ben"), _person(db, "Cy")
+    group = _reading_from_the_start(db, asha, ben, cy)
+    _say(db, group, asha, "from Asha")
+    _say(db, group, ben, "c2VhbGVk", encrypted=True, key_version=1)
+    before = {p.id: _listed(p) for p in (asha, ben, cy)}
+    assert before[asha.id]["unread"] == before[ben.id]["unread"] == 1
+    # Written in capitals, as an address in an older row can be.
+    db.add(main.ConnectBlock(blocker_email=asha.email.upper(),
+                             blocked_email=ben.email.upper()))
+    db.commit()
+    told = _listed(asha)
+    assert told == {**before[asha.id], "unread": 0, "last_message": {
+        **before[asha.id]["last_message"], "text": None, "hidden": True,
+        "sender_name": None, "encrypted": False, "key_version": None}}
+    # Ben's own answer would otherwise tell him he was blocked.
+    assert _listed(ben) == before[ben.id]
+    assert _listed(cy) == before[cy.id]
+    # And what she says next still reaches him, with her name on it.
+    _say(db, group, asha, "more from Asha")
+    last = _listed(ben)["last_message"]
+    assert (last["text"], last["sender_name"], last["hidden"]) == (
+        "more from Asha", "Asha", False)
+
+
+def test_list_names_nobody_who_is_gone(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha, ben)
+    _say(db, group, ben, "still here")
+    assert (_listed(asha)["people"], _listed(asha)["unread"]) == (2, 1)
+    db.query(main.User).filter_by(id=ben.id).update({"status": "Deleted"})
+    db.commit()
+    told = _listed(asha)
+    assert (told["people"], told["last_message"]["sender_name"],
+            told["last_message"]["text"]) == (1, None, "still here")
+    # Erased: the message is no longer anybody's.
+    _say(db, group, None, "from nobody")
+    told = _listed(asha)
+    assert (told["last_message"]["sender_name"], told["unread"]) == (None, 2)
+    for subject, name in ((ben.id, None), (None, None), (asha.id, "Asha")):
+        _say(db, group, None, "left", kind="system", subject_id=subject)
+        last = _listed(asha)["last_message"]
+        assert (last["text"], last["sender_name"]) == ("left", name)
+
+
+def test_list_leaves_out_every_group_the_caller_is_not_in(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    for status in ("declined", "cancelled", "left", "removed", "banished"):
+        _join(db, _group(db, asha), ben, status=status, role="admin")
+    for status in ("active", "invited"):
+        _join(db, _group(db, asha, closed_at=main._now_str()), ben,
+              status=status)
+    _group(db, asha)
+    assert _list(ben) == {"groups": [], "invitations": []}
+
+
+def test_list_of_invitations_shows_no_messages_members_or_role(db):
+    asha, ben, cy = _person(db), _person(db, "Ben"), _person(db, "Cy")
+    group = _reading_from_the_start(db, asha, cy, photo_url="/uploads/g.jpg")
+    _say(db, group, asha, "a secret plan")
+    _invite(db, group, ben, asha)
+    answer = client.get("/api/connect/groups", headers=_headers(ben))
+    assert "secret" not in answer.text and "Cy" not in answer.text
+    (told,) = _list(ben)["invitations"]
+    assert set(told) == {"ref", "name", "photo_url", "people", "invited_at",
+                         "invited_by", "has_blocked"}
+    assert (told["photo_url"], told["people"]) == ("/uploads/g.jpg", 2)
+    db.query(main.User).filter_by(id=asha.id).update({"status": "Suspended"})
+    db.commit()
+    (told,) = _list(ben)["invitations"]
+    assert (told["invited_by"], told["people"]) == (None, 1)
+
+
+def test_list_says_when_somebody_the_caller_blocked_is_in_the_group(db):
+    asha, ben, cy, dee = (_person(db, n) for n in ("Asha", "Ben", "Cy", "Dee"))
+    group = _group(db, asha, cy)
+    _join(db, group, dee, status="left")
+    _invite(db, group, ben, asha)
+
+    def warned():
+        (told,) = _list(ben)["invitations"]
+        return told["has_blocked"]
+
+    # Being blocked by somebody in it is never told, nor is a block of
+    # somebody who is not in it any more.
+    _block(db, cy, ben)
+    _block(db, asha, ben)
+    _block(db, ben, dee)
+    assert warned() is False
+    _block(db, ben, cy)
+    assert warned() is True
+    # The inviter counts even after leaving.
+    db.query(main.ConnectBlock).filter_by(blocker_email=ben.email).delete()
+    _set_member(db, group, asha, status="left")
+    assert warned() is False
+    _block(db, ben, asha)
+    assert warned() is True
+
+
+def test_list_says_whether_a_group_is_muted_now(db):
+    asha = _person(db)
+    group = _group(db, asha)
+    hour = timedelta(hours=1)
+    now = datetime.now()
+    for muted, until, shown in (
+            (False, None, False), (None, None, False), (True, None, True),
+            (True, (now + hour).isoformat(), True),
+            (True, (now - hour).isoformat(), False),
+            (False, (now + hour).isoformat(), False)):
+        _set_member(db, group, asha, muted=muted, muted_until=until)
+        assert _listed(asha)["muted"] is shown, (muted, until)
+
+
+def test_list_is_for_adults_with_a_card_even_if_restricted(db):
+    assert client.get("/api/connect/groups").status_code == 401
+    teen = _person(db, dob=f"{time.localtime().tm_year - 15}-01-01")
+    for person, status in ((teen, 403), (_person(db, card=False), 404)):
+        assert client.get("/api/connect/groups",
+                          headers=_headers(person)).status_code == status
+    held = _person(db)
+    group = _group(db, held)
+    db.add(main.ModerationAction(subject_email=held.email,
+                                 kind="connect_restricted",
+                                 created_at=main._iso_now()))
+    db.commit()
+    assert _listed(held)["ref"] == group.ref
+
+
+def test_list_copes_with_a_card_that_has_no_handle_yet(db):
+    """Giving it one commits, in the middle of building the answer."""
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha, ben)
+    _say(db, group, ben)
+    _invite(db, _group(db, ben), asha, ben)
+    db.query(main.ConnectProfile).filter_by(user_id=ben.id).update(
+        {"public_id": None})
+    db.commit()
+    told = _list(asha)
+    assert told["groups"][0]["last_message"]["sender_name"] == "Ben"
+    assert told["invitations"][0]["invited_by"]["public_id"]
+
+
+@pg_only
+def test_list_is_the_same_on_postgres(PG, monkeypatch):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as db:
+        test_list_never_shows_a_newcomer_an_earlier_message(db)
+        test_list_counts_only_what_others_said_since_the_last_read(db)
+        test_list_hides_somebody_the_caller_blocked_from_the_caller_alone(db)
+        test_list_says_when_somebody_the_caller_blocked_is_in_the_group(db)
+        test_list_puts_the_latest_activity_first(db)

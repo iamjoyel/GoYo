@@ -151,6 +151,52 @@ def test_more_people_cost_no_more_queries(S, read):
             main.ConnectProfile.public_id.is_(None)).count() == 0
 
 
+def _groups(S, count):
+    """`count` more groups ME is in and as many invitations, each from somebody new
+    who said two things in it."""
+    with S() as db:
+        if not db.query(main.User).filter(main.User.email == ME).first():
+            _traveller(db, ME)
+        db.flush()
+        me = db.query(main.User.id).filter(main.User.email == ME).scalar()
+        for status in ("active", "invited") * count:
+            n = next(_seq)
+            _traveller(db, f"g{n}@growth.test")
+            db.flush()
+            other = db.query(main.User.id).filter(
+                main.User.email == f"g{n}@growth.test").scalar()
+            group = main.ConnectGroup(ref=f"g{n}", name="Skye", created_by_id=other)
+            db.add(group)
+            db.flush()
+            for uid, standing in ((other, "active"), (me, status)):
+                db.add(main.ConnectGroupMember(
+                    group_id=group.id, user_id=uid, role="member", status=standing,
+                    invited_by_id=other, first_message_id=1))
+            for t in ("hello", "again"):
+                db.add(main.ConnectGroupMessage(group_id=group.id, sender_id=other,
+                                                kind="text", text=t))
+        db.commit()
+        return me
+
+
+def test_more_groups_cost_no_more_queries(S, monkeypatch):
+    me = _groups(S, 1)
+    monkeypatch.setattr(main, "_group_caller", lambda request, db: (ME, me))
+    read = lambda db: main.connect_groups(None, db=db)  # noqa: E731
+    _queries(S, read)            # every card gets its handle the first time it is seen
+    before, few = _queries(S, read)
+    _groups(S, 19)
+    first, _ = _queries(S, read)               # 38 cards with no handle yet
+    after, many = _queries(S, read)
+
+    for out, count in ((few, 1), (many, 20)):
+        assert [g["unread"] for g in out["groups"]] == [2] * count
+        assert all(g["last_message"]["sender_name"] for g in out["groups"])
+        assert len([i for i in out["invitations"] if i["invited_by"]]) == count
+    assert after == before
+    assert first <= before + 45                # one write each, and no re-reading
+
+
 def test_a_chat_shows_its_newest_message_and_its_own_unread_count(S):
     _people(S, 2)
     with S() as db:

@@ -20364,12 +20364,16 @@ def _group_sizes(db: Session, group_ids) -> dict:
                           User.status == "Active")
                   .group_by(ConnectGroupMember.group_id).all())
 
-def _group_out(group: "ConnectGroup", mine: "ConnectGroupMember",
+def _group_out(group: "ConnectGroup", mine: Optional["ConnectGroupMember"],
                people: int) -> dict:
-    """A group as its own member `mine` is shown it. No row ids and no
-    addresses. `people` comes from _group_sizes, so a list asks once."""
-    return {"ref": group.ref, "name": group.name, "photo_url": group.photo_url,
-            "people": people, "role": mine.role}
+    """A group as its own member `mine` is shown it, or, with None, as somebody
+    only invited is: they have no role yet. No row ids and no addresses.
+    `people` comes from _group_sizes, so a list asks once."""
+    out = {"ref": group.ref, "name": group.name, "photo_url": group.photo_url,
+           "people": people}
+    if mine is not None:
+        out["role"] = mine.role
+    return out
 
 def _group_made_with(db: Session, uid: int, client_id: str) -> Optional[dict]:
     """The answer for the group this account already made with `client_id`, or
@@ -20455,6 +20459,127 @@ def connect_group_create(data: GroupCreateSchema, request: Request,
             raise HTTPException(status_code=409, detail="Please try again.")
         return made
     return answer
+
+# ── Groups: my groups and invitations ────────────────────────────────────────
+
+def _blocked_ids(db: Session, email: str) -> set:
+    """The account ids `email` (the caller, lower-case) blocked. Theirs alone,
+    never who blocked them: inside a group a block changes only what the
+    blocker sees, so the group cannot tell anybody that they were blocked."""
+    # lower(trim()) is USERS_EMAIL_INDEX's own expression.
+    theirs = select(func.lower(func.trim(ConnectBlock.blocked_email))).where(
+        func.lower(ConnectBlock.blocker_email) == email)
+    return {uid for (uid,) in db.query(User.id).filter(
+        func.lower(func.trim(User.email)).in_(theirs))}
+
+def _group_muted(mine: "ConnectGroupMember") -> bool:
+    """Whether this member's phone is silent for the group now: ConnectMute's
+    rule, so no end means until unmuted, and one that has passed means no."""
+    return bool(mine.muted) and (
+        mine.muted_until is None
+        or mine.muted_until > datetime.now().isoformat())
+
+def _group_unread(db: Session, uid: int, group_ids, blocked: set) -> dict:
+    """{group id: messages waiting for this member}: what others wrote after
+    the last one they read. Not lines the server added, nor anything deleted,
+    from before they joined, or by somebody in `blocked`. A group with none is
+    missing."""
+    msg, mine = ConnectGroupMessage, ConnectGroupMember
+    return dict(db.query(msg.group_id, func.count(msg.id))
+                  .join(mine, and_(mine.group_id == msg.group_id,
+                                   mine.user_id == uid))
+                  .filter(msg.group_id.in_(group_ids),
+                          msg.id >= mine.first_message_id,
+                          or_(mine.last_read_id.is_(None),
+                              msg.id > mine.last_read_id),
+                          msg.deleted_at.is_(None), msg.kind != "system",
+                          # An erased sender is NULL, which NOT IN would drop.
+                          func.coalesce(msg.sender_id, 0).notin_(
+                              {uid, *blocked}))
+                  .group_by(msg.group_id).all())
+
+def _group_last_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
+                    people: dict) -> dict:
+    """A group's newest message as its line in the chat list. `people` is
+    _people's answer for whoever wrote it, or whom a system line is about."""
+    hidden, deleted = msg.sender_id in blocked, bool(msg.deleted_at)
+    text = None if hidden or deleted else msg.text
+    # As in connect_matches: words that are not sent are not called sealed, or
+    # the phone would try to open them.
+    sealed = bool(msg.encrypted) and text is not None
+    who = msg.subject_id if msg.kind == "system" else msg.sender_id
+    return {"id": msg.id, "kind": msg.kind, "text": text, "encrypted": sealed,
+            "key_version": msg.key_version if sealed else None,
+            "mine": msg.sender_id == uid,
+            "sender_name": (None if hidden
+                            else people.get(who, {}).get("name")),
+            "created_at": msg.created_at, "deleted": deleted, "hidden": hidden}
+
+@app.get("/api/connect/groups")
+def connect_groups(request: Request, db: Session = Depends(get_db)):
+    """The groups the caller is in, latest activity first, and the invitations
+    waiting for them, newest first. The number of queries does not grow with
+    either. Open to somebody restricted: they may read, just not act."""
+    caller, uid = _group_caller(request, db)
+    msg, mine = ConnectGroupMessage, ConnectGroupMember
+    # The newest message this member may see, found from the end of the chat and
+    # not by reading all of it. With no first_message_id there is none, rather
+    # than all of them.
+    newest = (select(func.max(msg.id))
+              .where(msg.group_id == mine.group_id,
+                     msg.id >= mine.first_message_id)
+              .correlate(mine).scalar_subquery().label("last_id"))
+    # Columns, not whole rows, here and for the messages: _people may commit,
+    # and each row in hand would then be read again on its own.
+    rows = (db.query(ConnectGroup.id, ConnectGroup.ref, ConnectGroup.name,
+                     ConnectGroup.photo_url, mine.role, mine.status, mine.muted,
+                     mine.muted_until, mine.joined_at, mine.invited_at,
+                     mine.invited_by_id, newest)
+              .join(mine, mine.group_id == ConnectGroup.id)
+              .filter(mine.user_id == uid, ConnectGroup.closed_at.is_(None),
+                      mine.status.in_([social_groups.ACTIVE,
+                                       social_groups.INVITED])).all())
+    groups = sorted((r for r in rows if r.status == social_groups.ACTIVE),
+                    key=lambda r: (r.last_id or 0, r.joined_at or "", r.id),
+                    reverse=True)
+    invitations = sorted((r for r in rows if r.status == social_groups.INVITED),
+                         key=lambda r: (r.invited_at or "", r.id), reverse=True)
+
+    blocked = _blocked_ids(db, caller)
+    sizes = _group_sizes(db, [r.id for r in rows])
+    unread = _group_unread(db, uid, [r.id for r in groups], blocked)
+    last = {m.id: m for m in db.query(
+        msg.id, msg.kind, msg.text, msg.encrypted, msg.key_version,
+        msg.sender_id, msg.subject_id, msg.created_at, msg.deleted_at)
+        .filter(msg.id.in_([r.last_id for r in groups if r.last_id]))}
+    # Groups holding somebody the caller blocked, counted as _group_sizes does.
+    with_blocked = {g for (g,) in db.query(mine.group_id)
+                    .join(User, User.id == mine.user_id)
+                    .filter(mine.group_id.in_([r.id for r in invitations]),
+                            mine.user_id.in_(blocked),
+                            mine.status == social_groups.ACTIVE,
+                            User.status == "Active").distinct()}
+    people = _people(db, {m.sender_id for m in last.values()}
+                     | {m.subject_id for m in last.values()}
+                     | {r.invited_by_id for r in invitations})
+    return {
+        "groups": [{
+            # At least the caller, as in _group_made_with.
+            **_group_out(r, r, sizes.get(r.id, 1)),
+            "muted": _group_muted(r),
+            "unread": unread.get(r.id, 0),
+            "last_message": (_group_last_out(last[r.last_id], uid, blocked,
+                                             people)
+                             if r.last_id in last else None),
+        } for r in groups],
+        "invitations": [{
+            **_group_out(r, None, sizes.get(r.id, 0)),
+            "invited_at": r.invited_at,
+            "invited_by": people.get(r.invited_by_id),
+            # That there is somebody, and never who.
+            "has_blocked": r.id in with_blocked or r.invited_by_id in blocked,
+        } for r in invitations],
+    }
 
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
