@@ -17357,7 +17357,9 @@ class SafetyEvidence(Base):
     __tablename__ = "safety_evidence"
     id = Column(Integer, primary_key=True, index=True)
     report_id = Column(Integer, index=True)
-    kind = Column(String)          # message | request | legacy_text | quote
+    # message | request | accept | legacy_text | quote | group_message |
+    # group_message_unopened | group_name | group_photo
+    kind = Column(String)
     wrapped = Column(Text)
     sig_valid = Column(Boolean, default=False)
     recipient_bound = Column(Boolean, default=False)
@@ -22057,6 +22059,112 @@ def connect_group_message_like(ref: str, message_id: int,
         _group_notify_message(db, group_id, ref, message_id, changed=True)
     return {"liked": liked, "likes": likes}
 
+# ── Groups: reports ──────────────────────────────────────────────────────────
+# Open to somebody restricted, as reporting is in a one-to-one chat. Both
+# answer "received" and no more, and nobody in the group is told.
+#
+# Unlike there, a report moves no trust score and leaves no ConnectReport. The
+# people of a group could otherwise hide one of them from Discover between
+# them: four reports are enough (_has_interacted). The Safety queue is the only
+# place these are kept, and a person decides.
+
+# What stands for the words of a message that would not open.
+_GROUP_UNOPENED = "This message could not be opened."
+
+class GroupMessageReportSchema(BaseModel):
+    reason: str
+    note: Optional[str] = None
+
+class GroupReportSchema(GroupMessageReportSchema):
+    about: Literal["name", "photo"]
+
+def _file_group_report(db: Session, caller: str, uid: int, group_id: int,
+                       about_id: Optional[int], data: GroupMessageReportSchema,
+                       *, what: str, action: str, quote: str, quote_kind: str,
+                       sent_at: Optional[str] = None) -> None:
+    """Put a report into the Safety queue and COMMIT; raises when it could not
+    be saved. It is about the account `about_id`, or about nobody by name when
+    that was erased. `what` is a key of GROUP_REPORT_CONTEXTS. `quote` is what
+    the server itself has stored, never anything the reporter sent."""
+    if about_id == uid:
+        raise HTTPException(status_code=400, detail="Cannot report yourself")
+    if not _report_rate_ok(caller):
+        return                           # and say nothing, as connect_report
+    # Cut as the other routes cut it. A half of a surrogate pair, which a
+    # request can hold, could not be stored.
+    note, reason = (sanitize_text(text or "").encode("utf-8", "replace")
+                    .decode().strip()[:500]
+                    for text in (data.note, data.reason))
+    try:
+        reported = db.query(User.email).filter(User.id == about_id).scalar()
+        _feed_safety_queue(
+            db, source="connect", reporter=caller, reason=reason,
+            reported_email=reported, group_id=group_id,
+            # The queue has a few words for reasons, and calls the rest
+            # "other". With no note, what the app called it says more.
+            note=note or reason, context=GROUP_REPORT_CONTEXTS[what],
+            quote=quote, quote_kind=quote_kind, sent_at=sent_at)
+    except Exception:
+        # Not counted, or a phone that tries again and again would in the end
+        # be told "received" for a report that was never saved.
+        (_report_hits.get(caller) or [0]).pop()
+        raise
+    # The queue's word for the reason, not the reporter's own: those could
+    # quote the message.
+    _audit("system", action, target=reported, detail=_reason_word(reason),
+           severity="warning")
+
+@app.post("/api/connect/groups/{ref}/messages/{message_id}/report")
+def connect_group_message_report(ref: str, message_id: int,
+                                 data: GroupMessageReportSchema,
+                                 request: Request,
+                                 db: Session = Depends(get_db)):
+    """Report a message the caller can see. One that is hidden because they
+    blocked its author counts: people often block first, and the answer says
+    nothing about it.
+
+    The server opens the message itself, so nobody can put words in another
+    person's mouth, and the evidence stays when the message is changed or
+    deleted. The words are for the evidence alone: never log or repeat them."""
+    caller, uid = _group_caller(request, db)
+    group, mine = _group_for(db, uid, ref)
+    msg = _group_message_or_404(db, group, mine, message_id)
+    group_id, version = group.id, msg.key_version
+    words, key_at_fault = msg.text, False
+    if msg.encrypted:
+        key = _group_key(db, group, version)
+        key_at_fault = key is None
+        words = None if key is None else key_service.open_message(key, msg.text)
+    opened = words is not None
+    _file_group_report(
+        db, caller, uid, group_id, msg.sender_id, data, what="message",
+        action="group_message_report",
+        quote=words if opened else _GROUP_UNOPENED,
+        # A kind of its own, since anybody could write those words themselves.
+        quote_kind="group_message" if opened else "group_message_unopened",
+        sent_at=msg.created_at)
+    if key_at_fault:
+        _report_group_key(db, group_id, [version])
+    return {"status": "received"}
+
+@app.post("/api/connect/groups/{ref}/report")
+def connect_group_report(ref: str, data: GroupReportSchema, request: Request,
+                         db: Session = Depends(get_db)):
+    """Report the group's name or photo, which is about whoever set the one
+    showing now. Open to somebody invited as well: the invitation shows both."""
+    caller, uid = _group_caller(request, db)
+    group, _ = _group_for(db, uid, ref, need="joining")
+    shown, set_by = ((group.name, group.name_set_by_id)
+                     if data.about == "name"
+                     else (group.photo_url, group.photo_set_by_id))
+    if not shown:
+        raise HTTPException(status_code=404,
+                            detail=f"{data.about.capitalize()} not found")
+    _file_group_report(db, caller, uid, group.id, set_by, data,
+                       what=data.about, action="group_report", quote=shown,
+                       quote_kind=f"group_{data.about}")
+    return {"status": "received"}
+
 # ── Reports & automated moderation ───────────────────────────────────────────
 class ReportSchema(BaseModel):
     reporter_email: str
@@ -23083,6 +23191,10 @@ def connect_unmute(match_id: int, request: Request,
 REPORT_REASONS = ("harassment", "spam", "impersonation", "suspicious",
                   "threats", "other")
 REPORT_CONTEXTS = ("request", "chat", "profile")
+# What a report about a group is about. Apart from the ones above, which are
+# what a phone may say in a Nearby report: only the server files these.
+GROUP_REPORT_CONTEXTS = {"message": "group_message", "name": "group_name",
+                         "photo": "group_photo"}
 REPORT_STATUSES = ("Open", "Under review", "Actioned", "Dismissed")
 _OPEN_STATUSES = ("Open", "Under review")
 NEARBY_REPORTS_PER_DAY = 10
@@ -23149,23 +23261,43 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
                        note: Optional[str] = None,
                        context: Optional[str] = None,
                        quote: Optional[str] = None,
-                       quote_kind: str = "quote") -> None:
-    """Put a report from one of the older routes into the review queue.
+                       quote_kind: str = "quote",
+                       sent_at: Optional[str] = None,
+                       group_id: Optional[int] = None) -> None:
+    """Put a report from one of the older routes, or about a group, into the
+    review queue.
 
     Those routes keep their own tables and answers (older builds depend on
     both); this adds the queue row moderators work from. A second report on
     the same person while the first is still open adds its quote to it
     rather than a new case, the same rule those routes follow.
+
+    One about a group (`group_id`) only ever joins another about that group.
+    Its quote is what the server has stored, so the same one again is a retry
+    and is not added twice.
     """
     # Lower-case like every other Nearby/safety row: the Connect routes pass
     # addresses as the match or profile row spells them.
     reported_email = (reported_email or "").lower() or None
     q = db.query(SafetyReport).filter(SafetyReport.source == source,
                                       SafetyReport.reporter_email == reporter,
+                                      SafetyReport.group_id == group_id,
                                       SafetyReport.status.in_(_OPEN_STATUSES))
-    q = (q.filter(SafetyReport.reported_email == reported_email)
-         if reported_email else
-         q.filter(SafetyReport.reported_key == reported_key))
+    # The reports that hold this very quote already. The time is part of it:
+    # the same words said twice are two things.
+    holding = db.query(SafetyEvidence.report_id).filter(
+        SafetyEvidence.kind == quote_kind, SafetyEvidence.sent_at == sent_at,
+        SafetyEvidence.sha256
+        == hashlib.sha256((quote or "").encode("utf-8")).hexdigest())
+    if reported_email:
+        q = q.filter(SafetyReport.reported_email == reported_email)
+    elif group_id is None:
+        q = q.filter(SafetyReport.reported_key == reported_key)
+    else:
+        # About an account that was erased. Another such report could be about
+        # somebody else, so only the same quote makes it the same report.
+        q = q.filter(SafetyReport.reported_email.is_(None),
+                     SafetyReport.id.in_(holding))
     report = q.first()
     if report is None:
         report = SafetyReport(
@@ -23174,11 +23306,15 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
             reported_key=reported_key, reason=_reason_word(reason),
             note=(note or None), context=context, captured_at=_iso_now(),
             created_at=_iso_now(), status="Open", evidence_count=0,
-            evidence_verified=False)
+            evidence_verified=False, group_id=group_id)
         db.add(report)
         db.flush()
-    if quote and (report.evidence_count or 0) < EVIDENCE_PER_REPORT_CAP:
-        _add_evidence(db, report, quote.encode("utf-8"), quote_kind)
+    retried = group_id is not None and holding.filter(
+        SafetyEvidence.report_id == report.id).first() is not None
+    if (quote and not retried
+            and (report.evidence_count or 0) < EVIDENCE_PER_REPORT_CAP):
+        _add_evidence(db, report, quote.encode("utf-8"), quote_kind,
+                      sent_at=sent_at)
     db.commit()
 
 
