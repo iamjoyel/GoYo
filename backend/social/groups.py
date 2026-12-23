@@ -199,8 +199,11 @@ def as_read(name: str) -> str:
     """The name without the parts that draw nothing by themselves, for checking
     its words: a joiner kept for a spelling can also split a rude word in two.
     Never stored or shown, since a real spelling may need them."""
-    return "".join(ch for ch in name if ch.isspace() or _visible(ch)
-                   and unicodedata.category(ch) not in _UNSEEN)
+    # Cn: not defined yet, so nothing knows how to draw it. Some control
+    # characters count as spaces, but only these three are ever typed.
+    return "".join(ch for ch in name if ch in "\t\n\r" or (
+        unicodedata.category(ch) not in _UNSEEN | {"Cn"}
+        and (ch.isspace() or _visible(ch))))
 
 
 def clean_name(raw) -> Optional[str]:

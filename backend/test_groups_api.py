@@ -4319,7 +4319,8 @@ def test_send_refuses_rude_words_though_they_are_sealed(db, monkeypatch):
     monkeypatch.setattr(main, "_lock_group",
                         lambda *a: (took.append(a), lock(*a))[1])
     for rude in ("well, shit", "SH1T!", "sh\u200dit", "s\u200ch\u200ci\u200ct",
-                 "sh\u00adit", "sh\u2060it"):
+                 "sh\u00adit", "sh\u2060it",
+                 "sh\x1cit", "sh\x1fit", "sh\x85it", "sh\u2065it"):
         assert _told(_talk(asha, group, rude)) == RUDE, ascii(rude)
     assert _said(db, group) == [] and took == []
     # The joiners that a spelling needs are no reason to refuse.
@@ -4347,6 +4348,39 @@ def test_send_refuses_what_nobody_in_the_group_could_read(db):
                  _seal(keys["2"], "hello!") + "=well,shit"):
         assert _told(_send(asha, group, junk, version)) == UNREADABLE, junk
     assert _said(db, group) == []
+
+
+def test_send_refuses_what_opens_here_but_on_no_phone(db):
+    """connect_crypto.dart is stricter than Python about the shape of a sealed
+    message, and one that only the server can open is no message."""
+    asha = _person(db)
+    group = _made_by(db, asha)
+    key = _keys(asha, group)[1]["1"]
+    b64, unb64 = main.key_service.b64, main.key_service.unb64
+    good = unb64(_seal(key, "hello"))
+    nonce, tag, words = good[1:13], good[14:30], good[30:]
+
+    def shaped(size):
+        """The tag cut short or long, with what is over or missing beside it."""
+        rest = words + tag
+        cut = len(rest) - size
+        return b64(bytes([12]) + nonce + bytes([size]) + rest[cut:]
+                   + rest[:cut])
+
+    # "hello!" fills its base64 exactly, "hello" leaves spare bits in the end.
+    full, spare = _seal(key, "hello!"), _seal(key, "hello")
+    assert spare.endswith("=") and not full.endswith("=")
+    ends = spare.rstrip("=")
+    letters = ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+               "0123456789+/")
+    sloppy = (ends[:-1] + letters[letters.index(ends[-1]) + 1]
+              + "=" * (len(spare) - len(ends)))
+    for odd in (shaped(0), shaped(8), shaped(20), full + "=", full + "==",
+                sloppy):
+        assert main.key_service.open_message(unb64(key), odd), odd
+        assert _told(_send(asha, group, odd)) == UNREADABLE, odd
+    assert _said(db, group) == []
+    _sent(_send(asha, group, shaped(16)))
 
 
 def test_send_with_a_key_that_is_not_the_current_one_writes_nothing(db):
@@ -4906,6 +4940,29 @@ def test_page_and_read_are_for_members_and_nobody_else_learns_of_it(db):
     assert _told(_mark_read(asha, group, said)) == _marked(said, 0)
 
 
+def test_page_does_not_say_what_a_deleted_or_hidden_message_answered(db):
+    asha, ben = _person(db), _person(db, "Ben")
+    group = _reading_from_the_start(db, asha, ben)
+    quoted = _say(db, group, asha, "quoted")
+    _say(db, group, ben, "an answer", reply_to_id=quoted)
+    end = f"?after={quoted}"
+    told = _page(asha, group, end)
+    assert set(told["replies"]) == {str(quoted)}
+    for change in ("hidden", "deleted"):
+        if change == "hidden":
+            _block(db, asha, ben)
+        else:
+            db.query(main.ConnectBlock).delete()
+            db.query(main.ConnectGroupMessage).filter_by(
+                group_id=group.id, sender_id=ben.id).update(
+                    {"deleted_at": main._now_str()})
+            db.commit()
+        told = _page(asha, group, end)
+        assert told["messages"][0][change] is True
+        assert told["messages"][0]["reply_to_id"] is None
+        assert told["replies"] == {}
+
+
 def test_page_hides_somebody_the_caller_blocked_from_the_caller_alone(db):
     asha, ben, cy = _person(db), _person(db, "Ben"), _person(db, "Cy")
     group = _reading_from_the_start(db, asha, ben, cy)
@@ -4928,7 +4985,9 @@ def test_page_hides_somebody_the_caller_blocked_from_the_caller_alone(db):
     told, was = _page(asha, group), json.loads(before[asha.id][0])
     assert _ids(told) == _ids(was)
     for now, then in zip(told["messages"], was["messages"]):
-        assert now == ({**then, **NOTHING, "sender": None, "hidden": True}
+        # Not even what they were answering.
+        assert now == ({**then, **NOTHING, "sender": None, "hidden": True,
+                        "reply_to_id": None}
                        if now["id"] in (first, second) else then)
     # Nor is he shown by being quoted.
     answer = _ask_page(asha, group, f"?after={first}")

@@ -21337,7 +21337,6 @@ def connect_group_key(ref: str, request: Request,
 _GROUP_WORDS_MAX = 2000
 _GROUP_SEALED_MAX = 12000
 _GROUP_TOO_LONG_COPY = f"Message too long ({_GROUP_WORDS_MAX} chars max)"
-_BASE64_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 
 class GroupMessageSchema(BaseModel):
     # What the route insists on is optional here for the reason
@@ -21353,6 +21352,19 @@ def _group_key_changed() -> HTTPException:
     sentence, because nobody is to read it: the phone fetches the key and sends
     the message again."""
     return HTTPException(status_code=409, detail={"code": "key_changed"})
+
+def _opens_on_a_phone(sealed: str) -> bool:
+    """Whether this has exactly the shape connect_crypto.dart gives a sealed
+    message: strict base64 of a 12-byte nonce, a 16-byte tag and the rest, each
+    of the first two after its length. Python is easier to please: it skips
+    what is not base64 and stops at the padding, so words nobody checked could
+    be stored around a message that opens here and on no phone."""
+    try:
+        blob = base64.b64decode(sealed)
+    except ValueError:
+        return False
+    return (len(blob) >= 30 and blob[0] == 12 and blob[13] == 16
+            and base64.b64encode(blob).decode() == sealed)
 
 def _group_text(db: Session, group: "ConnectGroup",
                 data: GroupMessageSchema) -> str:
@@ -21382,10 +21394,8 @@ def _group_text(db: Session, group: "ConnectGroup",
         _report_group_key(db, group.id, [version])
         raise HTTPException(status_code=500,
                             detail="Encryption keys are unavailable")
-    # Nothing but base64: Python skips what is not and stops at the padding, so
-    # words nobody checked could be stored around a message that opens.
     words = (key_service.open_message(keys[version], text)
-             if _BASE64_RE.fullmatch(text) else None)
+             if _opens_on_a_phone(text) else None)
     if words is None:
         raise HTTPException(
             status_code=400,
@@ -21426,6 +21436,19 @@ def _group_likes(db: Session, uid: int, message_ids) -> dict:
             .filter(like.message_id.in_(message_ids))
             .group_by(like.message_id)}
 
+def _group_quotes(msg: "ConnectGroupMessage", first: Optional[int],
+                  blocked: set) -> Optional[int]:
+    """The number of the message this one answers, as far as a member whose
+    first_message_id is `first` is told. None when it is from before they
+    joined, so that nobody learns there was anything to answer; and when they
+    are shown nothing of this one, which was deleted or is by somebody they
+    blocked."""
+    shown = _group_text_out(msg, blocked)
+    if (msg.reply_to_id is None or first is None or msg.reply_to_id < first
+            or shown["deleted"] or shown["hidden"]):
+        return None
+    return msg.reply_to_id
+
 def _group_message_out(msg: "ConnectGroupMessage", uid: int,
                        first: Optional[int], blocked: set, people: dict,
                        likes: Optional[dict] = None) -> dict:
@@ -21436,10 +21459,6 @@ def _group_message_out(msg: "ConnectGroupMessage", uid: int,
     each once. `msg` may be a row of its columns."""
     shown, mine = _group_text_out(msg, blocked), msg.sender_id == uid
     count, liked = (likes or {}).get(msg.id, (0, False))
-    # A reply to something from before they joined is shown as an ordinary
-    # message, so that nobody learns there was anything to reply to.
-    quotes = (msg.reply_to_id if msg.reply_to_id is not None
-              and first is not None and msg.reply_to_id >= first else None)
     return {"id": msg.id, "kind": msg.kind, "mine": mine,
             "sender": (None if shown["hidden"]
                        else people.get(msg.sender_id)),
@@ -21448,7 +21467,8 @@ def _group_message_out(msg: "ConnectGroupMessage", uid: int,
             **shown,
             # For the phone to know its own message by, and nobody else's.
             "client_id": msg.client_id if mine else None,
-            "reply_to_id": quotes, "created_at": msg.created_at,
+            "reply_to_id": _group_quotes(msg, first, blocked),
+            "created_at": msg.created_at,
             "edited_at": msg.edited_at, "likes": count, "liked": liked}
 
 def _group_message_sent(db: Session, group_id: int, uid: int,
@@ -21585,13 +21605,13 @@ def connect_group_messages(ref: str, request: Request,
     rows = sorted(rows[:limit], key=lambda m: m.id)
 
     here = {m.id for m in rows}
+    blocked = _blocked_ids(db, caller)
     msg = ConnectGroupMessage
     quoted = db.query(*msg.__table__.columns).filter(
         msg.group_id == group_id,
-        msg.id.in_({m.reply_to_id for m in rows if m.reply_to_id is not None
-                    and m.reply_to_id >= first} - here)).all()
+        msg.id.in_({_group_quotes(m, first, blocked) for m in rows}
+                   - here - {None})).all()
     shown = rows + quoted
-    blocked = _blocked_ids(db, caller)
     likes = _group_likes(db, uid, [m.id for m in shown])
     people = _people(db, {m.sender_id for m in shown}
                      | {m.subject_id for m in shown})
