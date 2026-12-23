@@ -739,6 +739,60 @@ def test_share_again_shows_nothing_of_a_chat_that_has_closed(anywhere, told):
         {**entry, "message": None} for entry in first["sent"]]}
 
 
+def test_share_again_after_the_message_was_deleted_shows_none(db, told):
+    """Without words and not marked, it would look like one that is empty."""
+    asha = _person(db)
+    ben, chat = _pair(db, asha)
+    client_id = uuid.uuid4().hex
+    first = _shared(_share(asha, _to_chat(asha, chat), client_id=client_id))
+    assert client.delete(
+        f"/api/connect/chat/{chat}/messages/{first['sent'][0]['message']['id']}",
+        headers=_headers(asha), params={"email": asha.email}).status_code == 200
+    again = _shared(_share(asha, client_id=client_id))
+    assert again["sent"] == [{**first["sent"][0], "message": None}]
+
+
+def test_share_can_be_asked_about_again_only_so_often(db, told, monkeypatch):
+    monkeypatch.setattr(main, "_TRIP_TRIES_PER_HOUR", 3)
+    asha = _person(db)
+    target = {"match_id": _pair(db, asha)[1], "text": "A trip"}
+    first = uuid.uuid4().hex
+    for _ in range(3):
+        _shared(_share(asha, target, client_id=first))
+    assert _share(asha, target, client_id=first).status_code == 429
+
+
+def test_share_stops_at_a_block_however_the_address_is_spelled(db, told):
+    """An old account can have capitals in its address, and a block has none."""
+    asha = _person(db)
+    ben, chat = _pair(db, asha)
+    spelled = ben.email.upper()
+    db.query(main.User).filter_by(id=ben.id).update({"email": spelled})
+    db.query(main.ConnectProfile).filter_by(user_email=ben.email).update(
+        {"user_email": spelled})
+    for side in ("user_a", "user_b"):
+        db.query(main.ConnectMatch).filter(
+            main.ConnectMatch.id == chat,
+            getattr(main.ConnectMatch, side) == ben.email).update({side: spelled})
+    db.add(main.ConnectBlock(blocker_email=ben.email, blocked_email=asha.email))
+    db.commit()
+    try:
+        answer = _nothing(db, told, lambda: _share(
+            asha, {"match_id": chat, "text": "A trip"}))
+        assert (answer.status_code, answer.json()["detail"]) == (
+            403, "This conversation is unavailable")
+    finally:
+        for model, field in ((main.User, "email"),
+                             (main.ConnectProfile, "user_email")):
+            db.query(model).filter(getattr(model, field) == spelled).update(
+                {field: ben.email})
+        for side in ("user_a", "user_b"):
+            db.query(main.ConnectMatch).filter(
+                getattr(main.ConnectMatch, side) == spelled).update(
+                {side: ben.email})
+        db.commit()
+
+
 def test_share_that_loses_a_race_with_its_own_retry_returns_that_share(
         db, told, monkeypatch):
     """SQLite has no row lock, so there the unique rule settles it."""
@@ -814,11 +868,27 @@ def test_share_by_two_people_into_the_same_chats_both_go_through(
             return [_to_group(person, g) for g in order] + [
                 _to_chat(person, chat)]
 
-        mine, theirs = of(asha, groups), of(ben, groups[::-1])[::-1]
-        for _ in range(3):
-            answers = _together(monkeypatch, lambda: _share(asha, *mine),
-                                lambda: _share(ben, *theirs), at="_trip_copy")
-            assert [a.status_code for a in answers] == [200, 200], answers
+        mine, theirs = of(asha, groups), of(ben, groups[::-1])
+        # Each waits with its first group locked until the other has one too, or
+        # has had time to. Were they taken as named, both would hold what the
+        # other waits for.
+        lock, both = main._lock_group, threading.Barrier(2)
+        first = threading.local()
+
+        def holds_one(session, group_id):
+            group = lock(session, group_id)
+            if not getattr(first, "had", False):
+                first.had = True
+                try:
+                    both.wait(timeout=0.5)
+                except threading.BrokenBarrierError:
+                    pass
+            return group
+
+        monkeypatch.setattr(main, "_lock_group", holds_one)
+        answers = _together(monkeypatch, lambda: _share(asha, *mine),
+                            lambda: _share(ben, *theirs), at="_trip_copy")
+        assert [a.status_code for a in answers] == [200, 200], answers
         _clean(db)
 
 
@@ -826,7 +896,7 @@ def test_share_by_two_people_into_the_same_chats_both_go_through(
 
 @pytest.mark.parametrize("change", [
     "blocked", "blocked by them", "match gone", "left", "new key", "restricted",
-    "deleted"])
+    "deleted", "renamed"])
 def test_share_asks_again_after_the_copy_is_made(anywhere, told, monkeypatch,
                                                  change):
     db = anywhere
@@ -855,6 +925,12 @@ def test_share_asks_again_after_the_copy_is_made(anywhere, told, monkeypatch,
             assert _leave(cy, group).status_code == 200
         elif change == "restricted":
             _restrict(db, asha)
+        elif change == "renamed":
+            user = db.query(main.User).filter_by(id=asha.id).one()
+            new = f"new-{asha.email}"
+            main._move_account_email(db, user, asha.email, new)
+            user.email = new
+            db.commit()
         else:
             db.query(main.User).filter_by(id=asha.id).update(
                 {"status": "Deleted"})
@@ -874,6 +950,7 @@ def test_share_asks_again_after_the_copy_is_made(anywhere, told, monkeypatch,
         "left": (404, "Group not found"),
         "new key": (409, {"code": "key_changed"}),
         "restricted": (403, main._RESTRICTED_COPY),
+        "renamed": (409, "Please try again in a moment."),
         "deleted": (401, "Please sign in again to continue"),
     }[change]
 

@@ -19585,7 +19585,11 @@ def _match_or_403(db: Session, match_id: int, email: str) -> "ConnectMatch":
     # Every chat read and write funnels through here, so blocking one pair
     # closes the whole conversation for both sides in one place.
     other = match.user_b if match.user_a == email else match.user_a
-    if other in _blocked_emails(db, email):
+    blocked = _blocked_emails(db, email)
+    if email != email.lower():
+        # A block is stored in lower case, and an old account may not be.
+        blocked |= _blocked_emails(db, email.lower())
+    if other in blocked or other.lower() in blocked:
         raise HTTPException(status_code=403,
                             detail="This conversation is unavailable")
     return match
@@ -21687,8 +21691,9 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
     stays so until the caller's commit. Erasing cannot end up in a circle of
     requests that wait for each other:
     - Two of these take their groups in the same order.
-    - Every other route holds one group and then waits for no lock that an
-      erasure takes, but one: a line about this account, say that it was
+    - Every other route holds one group, or takes its groups in this order too
+      (connect_trip_share, after the matches), and then waits for no lock that
+      an erasure takes, but one: a line about this account, say that it was
       removed, needs its users row to stay for that moment. So the caller must
       not have touched that row yet, and deletes it after this.
     - A request of the account's own could hold that row and wait for a group
@@ -22772,6 +22777,9 @@ _TRIP_TITLE_MAX = 80
 # server's time and can store 512 KB, so this is what bounds both: 10 MB. Nobody
 # is likely to share more than a few trips, a few times each, in an hour.
 _TRIP_SHARES_PER_HOUR = 20
+# Every request counts here, one that only asks again for the answer too: that
+# reads a few rows for each chat.
+_TRIP_TRIES_PER_HOUR = 120
 
 class TripChatSchema(GroupWordsSchema):
     """One chat to send the trip to: a one-to-one chat or a group, not both.
@@ -22829,9 +22837,11 @@ def _trip_shared(db: Session, uid: int, email: str,
                 _match_or_403(db, match_id, email)
                 msg = db.query(ConnectMessage).filter(
                     ConnectMessage.id == message_id).first()
-                message = msg and _with_trip(
+                # A deleted one has no words, and this answer no way to say so.
+                message = _with_trip(
                     _chat_message_sent(msg), _trip_cards(
-                        db, [msg], SharedTripTarget.match_id).get(msg.id))
+                        db, [msg], SharedTripTarget.match_id).get(msg.id)
+                    ) if msg and not msg.deleted_at else None
             else:
                 group, mine = _group_for(db, uid, ref)
                 message = _group_message_sent(
@@ -22915,6 +22925,8 @@ def connect_trip_share(data: TripShareSchema, request: Request,
     client_id = (data.client_id or "").strip()
     if not _CLIENT_REF_RE.fullmatch(client_id):
         raise HTTPException(status_code=400, detail="Invalid request key")
+    _ration("trip_share_try", request, _TRIP_TRIES_PER_HOUR,
+            _TRIP_TRIES_PER_HOUR, 3600.0)
     # As the account spells it, which is how the app names itself to
     # connect_chat_send and how a match can have been stored.
     email = _caller_account(request, db).email
