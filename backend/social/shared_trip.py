@@ -66,12 +66,22 @@ class SharedTrip:
     text: str
 
 
-def build_copy(plan, payload, *, include_stay, unfit=None) -> SharedTrip:
+def spot_ids(plan) -> set[int]:
+    """The place ids in a plan, for build_copy's `known`; or TripError."""
+    return {found for _, legs in _days(plan) for _, leg in legs
+            if (found := _whole(leg.get("place_id"), 1, _MAX_ID))}
+
+
+def build_copy(plan, payload, *, include_stay, known=None, unfit=None) -> SharedTrip:
     """The part of a trip that may be shared, or TripError.
 
     `payload` is the request the plan was built from, None or empty when the
     phone has none. The stay is hidden unless `include_stay` is exactly True:
     a "false" that arrived as text must not show it.
+
+    `known` is what GoYo has of its places today, {id: (name, lat, lon)}. The
+    plan can be old, and whoever opens the trip is given the place as it is, so
+    a hidden stay is looked for in both.
 
     `unfit` says of a name whether it must not be shown, and one that must not
     is left out. The trip is not refused for it: the phone fills the names in,
@@ -81,7 +91,7 @@ def build_copy(plan, payload, *, include_stay, unfit=None) -> SharedTrip:
         payload = {}
     if not isinstance(payload, dict):
         raise TripError("The request behind this trip cannot be read.")
-    stay = None if include_stay is True else _Stay(days, payload)
+    stay = None if include_stay is True else _Stay(days, payload, known)
 
     dates = _dates(days)
     out_days = []
@@ -339,8 +349,8 @@ def _leg(kind: str, leg: dict, stay: Optional[_Stay]) -> dict:
             found["duration_minutes"] = max(1, round(minutes / _ROUND_MINUTES)) * _ROUND_MINUTES
         # Its id or its place on the map would tell anybody the name that was
         # left out, and a name that is missing altogether cannot be judged.
-        if found["name"] is None:
-            found["place_id"] = found["lat"] = found["lon"] = None
+        if found["name"] is None or stay.is_named_by(found["place_id"]):
+            found["name"] = found["place_id"] = found["lat"] = found["lon"] = None
     if kind == "travel":
         found["distance_km"] = _number(leg.get("distance_km"), 0, 50_000)
         found["mode"] = _mode(leg.get("mode"))
@@ -431,7 +441,8 @@ class _Stay:
     copy. A trip can have several: each day may start and end somewhere else.
     Its end point counts as one too, because the plan stores it as a stay."""
 
-    def __init__(self, days, payload: dict):
+    def __init__(self, days, payload: dict, known=None):
+        self._known = known or {}
         self.names: set[str] = set()
         self.points: set[tuple] = set()
         self.ids: set[int] = set()
@@ -505,6 +516,10 @@ class _Stay:
         return any(int(float(number) * 1000) in self._figures
                    for number in re.findall(r"[0-9]{1,3}\.[0-9]{3,}", text))
 
+    def is_named_by(self, place_id: Optional[int]) -> bool:
+        name = self._known.get(place_id, (None,))[0]
+        return isinstance(name, str) and self.in_text(_clean(name))
+
     def is_near(self, point: tuple) -> bool:
         lat, lon = point
         for a, b in self.points:
@@ -521,7 +536,11 @@ class _Stay:
         points = _points(leg)
         if any(map(self.is_near, points)):
             return True
-        if _whole(leg.get("place_id"), 1, _MAX_ID) in self.ids:
+        place_id = _whole(leg.get("place_id"), 1, _MAX_ID)
+        if place_id in self.ids:
+            return True
+        now = place_id in self._known and _point(*self._known[place_id][1:])
+        if now and self.is_near(now):
             return True
         name = leg.get("name")
         if not isinstance(name, str):

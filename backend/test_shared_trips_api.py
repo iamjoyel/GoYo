@@ -814,6 +814,63 @@ def test_share_never_says_where_they_stay_unless_asked_to(db, told):
 
 # ── Sharing: again, and at once ──────────────────────────────────────────────
 
+def test_share_judges_a_spot_by_what_goyo_calls_it_now(db, told):
+    """The phone's plan can be old, and whoever opens the trip is given the
+    spot as it is today: its name now, and its place on the map."""
+    asha = _person(db)
+    target = {"match_id": _pair(db, asha)[1], "text": "A trip"}
+    renamed, inside, other = (_place(db) for _ in range(3))
+    db.query(main.Place).filter_by(id=renamed).update(
+        {"place_name": f"{STAY} Clock Tower"})
+    db.query(main.Place).filter_by(id=inside).update(
+        {"latitude": 55.95281, "longitude": -3.18959})
+    db.commit()
+    plan = _plan("Clock Tower", "Palm Court", "Calton Hill",
+                 ids=(renamed, inside, other))
+    trip = _shared(_share(asha, target, plan=plan))["trip"]
+    row = db.query(main.SharedTrip).filter_by(ref=trip["ref"]).one()
+    assert row.cover_place_id == other
+    spots = [leg for leg in json.loads(row.copy_json)["plan"]["days"][0]["legs"]
+             if leg["kind"] == "spot"]
+    assert spots[:2] == [{"kind": "spot"}] * 2
+    assert (spots[2]["name"], spots[2]["place_id"]) == ("Calton Hill", other)
+    opened = client.get(f"/api/connect/trips/{trip['ref']}",
+                        headers=_headers(asha))
+    assert STAY not in opened.text and "Clock Tower" not in opened.text
+    assert [p["id"] for p in opened.json()["places"]] == [other]
+    # With the stay in it there is nothing to hide.
+    trip = _shared(_share(asha, target, plan=plan, include_stay=True))["trip"]
+    row = db.query(main.SharedTrip).filter_by(ref=trip["ref"]).one()
+    assert row.copy_json.count('"place_id"') == 3
+
+
+def test_stop_by_deleting_takes_its_rows_in_the_order_an_erasure_does(
+        anywhere, told):
+    """Likes, message, target. The other way round, each could hold what the
+    other waits for, and the erasure or the delete was undone."""
+    db = anywhere
+    asha = _person(db)
+    ben, chat = _pair(db, asha)
+    sent = _shared(_share(asha, _to_chat(asha, chat)))["sent"][0]["message"]
+    written, engine = [], db.get_bind()
+
+    def note(conn, cursor, statement, *rest):
+        words = statement.split()
+        if words[0] in ("UPDATE", "DELETE"):
+            written.append(words[1 if words[0] == "UPDATE" else 2])
+
+    event.listen(engine, "before_cursor_execute", note)
+    try:
+        assert client.delete(
+            f"/api/connect/chat/{chat}/messages/{sent['id']}",
+            headers=_headers(asha), params={"email": asha.email}
+        ).status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", note)
+    assert written == ["connect_message_likes", "connect_messages",
+                       "shared_trip_targets"]
+
+
 def test_share_again_answers_the_same_and_adds_nothing(anywhere, told):
     db = anywhere
     asha = _person(db)
@@ -1019,8 +1076,8 @@ def test_share_asks_again_after_the_copy_is_made(anywhere, told, monkeypatch,
     targets = [target, _to_group(asha, group)]
     make, seen = main._trip_copy, []
 
-    def meanwhile(data):
-        copy = make(data)
+    def meanwhile(*args):
+        copy = make(*args)
         if change == "blocked":
             _block(db, asha, ben)
         elif change == "blocked by them":
@@ -1157,9 +1214,9 @@ def test_share_holds_no_connection_while_the_copy_is_made(anywhere, told,
     make, held = main._trip_copy, []
     pool = db.get_bind().pool
 
-    def look(data):
+    def look(*args):
         held.append(pool.checkedout())
-        return make(data)
+        return make(*args)
 
     monkeypatch.setattr(main, "_trip_copy", look)
     db.rollback()                                # this test's own

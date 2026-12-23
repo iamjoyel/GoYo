@@ -19934,10 +19934,13 @@ def connect_delete_message(match_id: int, message_id: int, email: str,
     msg.text = ""
     msg.encrypted = False
     msg.deleted_at = _now_str()
-    if msg.shared_trip_id is not None:
-        _stop_trip(db, SharedTripTarget.match_id, match_id, message_id)
     db.query(MessageLike).filter(
         MessageLike.message_id == message_id).delete(synchronize_session=False)
+    if msg.shared_trip_id is not None:
+        # In the order purge_personal_data takes these rows: the message is
+        # written first, or it would wait for the commit.
+        db.flush()
+        _stop_trip(db, SharedTripTarget.match_id, match_id, message_id)
     other_email = match.user_b if match.user_a == email else match.user_a
     db.commit()
     _chat_notify_changed(other_email, match_id, message_id)
@@ -22930,11 +22933,23 @@ def _trip_chat(db: Session, uid: int, email: str, target: TripChatSchema,
     ref = target.group_ref if target.group_ref.isascii() else None
     return None, _group_for(db, uid, ref, lock=lock)[0]
 
-def _trip_copy(data: TripShareSchema) -> Tuple[Any, str, Optional[str]]:
+def _trip_places(db: Session, data: TripShareSchema) -> dict:
+    """shared_trip.build_copy's `known`: {id: (name, lat, lon)} of the places in
+    this trip, or the 400 to send."""
+    try:
+        ids = shared_trip.spot_ids(data.plan)
+    except shared_trip.TripError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {row.id: tuple(row[1:]) for row in db.query(
+        Place.id, Place.place_name, Place.latitude, Place.longitude)
+        .filter(Place.id.in_(ids))}
+
+def _trip_copy(data: TripShareSchema,
+               known: dict) -> Tuple[Any, str, Optional[str]]:
     """(shared_trip.build_copy's answer, title, destination), all fit to store,
-    or the 400 to send, which never repeats what was typed or planned. Slow: a
-    trip made to be can take some seconds. So call it with no lock and no
-    database connection held."""
+    or the 400 to send, which never repeats what was typed or planned. `known`
+    is _trip_places'. Slow: a trip made to be can take some seconds. So call it
+    with no lock and no database connection held."""
     title = _fit_to_show(data.title, _TRIP_TITLE_MAX)
     if title is None:
         raise HTTPException(
@@ -22952,7 +22967,7 @@ def _trip_copy(data: TripShareSchema) -> Tuple[Any, str, Optional[str]]:
     try:
         copy = shared_trip.build_copy(data.plan, data.payload,
                                       include_stay=data.include_stay,
-                                      unfit=_says_banned_words)
+                                      known=known, unfit=_says_banned_words)
         hidden = data.include_stay is not True
         if hidden and shared_trip.reveals_stay(title, data.plan, data.payload):
             raise HTTPException(
@@ -23016,8 +23031,9 @@ def connect_trip_share(data: TripShareSchema, request: Request,
             _ration_group_message(request)
             texts.append(_group_text(db, group, target))
 
+    known = _trip_places(db, data)
     db.rollback()                        # hold no connection while that works
-    copy, title, destination = _trip_copy(data)
+    copy, title, destination = _trip_copy(data, known)
     # Approved, so anybody may see it, the sender too (_place_visible).
     approved = {i for (i,) in db.query(Place.id).filter(
         Place.id.in_(copy.place_ids), Place.status == "approved")}
@@ -23113,9 +23129,9 @@ def connect_trip_share(data: TripShareSchema, request: Request,
 
 # ── Shared trips: opening and stopping ───────────────────────────────────────
 
-# For one account, in an hour. An answer can be 512 KB and more, but is mostly a
-# few: enough to look at a trip again and again while planning, and 60 MB or so
-# at worst. A ref that finds nothing counts as well.
+# For one account, in an hour. An answer is mostly a few KB, and 2 MB at worst,
+# with what is known of 1,800 spots: enough to look at a trip again and again
+# while planning, and 240 MB. A ref that finds nothing counts as well.
 _TRIP_OPENS_PER_HOUR = 120
 
 def _trip_not_found() -> HTTPException:
