@@ -220,6 +220,75 @@ def test_only_a_super_admin_may_lift_a_suspension():
         db.close()
 
 
+GROUP_ACTIONS = ("reset-name", "reset-photo", "close")
+
+
+@pytest.fixture
+def _reported_group():
+    """(a group's id, the id of a report about it), and nobody in the group."""
+    db = main.SessionLocal()
+    group = main.ConnectGroup(ref="roles-group", name="Bad taste",
+                              created_at=main._now_str())
+    db.add(group)
+    db.flush()
+    report = main.SafetyReport(source="connect", reporter_email=TRAVELLER,
+                               reason="spam", status="Open",
+                               group_id=group.id, created_at=main._iso_now())
+    db.add(report)
+    db.commit()
+    ids = group.id, report.id
+    yield ids
+    db.rollback()
+    for column in (main.ConnectGroupMessage.group_id, main.ConnectGroup.id,
+                   main.SafetyReport.group_id):
+        db.query(column.class_).filter(column == ids[0]).delete()
+    db.commit()
+    db.close()
+
+
+@pytest.mark.parametrize("email", [AGENT, RO, TRAVELLER, None])
+def test_acting_on_a_group_is_not_for(email, _reported_group):
+    group, report = _reported_group
+    for action in GROUP_ACTIONS:
+        r = client.post(f"/api/admin/safety/groups/{group}/{action}",
+                        json={"report_id": report,
+                              "reason": "The name insults people."},
+                        headers=_h(email) if email else {})
+        assert r.status_code == (403 if email in (AGENT, RO) else 401)
+    db = main.SessionLocal()
+    try:
+        row = db.get(main.ConnectGroup, group)
+        assert (row.name, row.closed_at) == ("Bad taste", None)
+        assert db.query(main.ConnectGroupMessage).filter_by(
+            group_id=group).count() == 0
+    finally:
+        db.close()
+    for action in ("group_name_reset", "group_photo_reset", "group_close"):
+        assert _audits(action) == []
+
+
+@pytest.mark.parametrize("email", [MOD, SUPER])
+def test_a_moderator_may_act_on_a_group(email, _reported_group):
+    group, report = _reported_group
+    for action, audited in (("reset-name", "group_name_reset"),
+                            ("close", "group_close")):
+        r = client.post(f"/api/admin/safety/groups/{group}/{action}",
+                        json={"report_id": report,
+                              "reason": "The name insults people."},
+                        headers=_h(email))
+        assert r.status_code == 200, r.text
+        assert _audits(audited) == [(email, f"group:{group}")]
+
+
+def test_acting_on_a_group_takes_the_permission_to_restrict():
+    """The area is open to moderators alone today; the route has to say so for
+    itself, in case another role is let in to read the queue."""
+    found = {path.rsplit("/", 1)[-1]: _declared_perms(route)
+             for method, path, route in _admin_routes()
+             if "/safety/groups/" in path}
+    assert found == dict.fromkeys(GROUP_ACTIONS, {"account.restrict"})
+
+
 # ── who am I ─────────────────────────────────────────────────────────────────
 
 def test_me_reports_the_effective_role_and_its_permissions():

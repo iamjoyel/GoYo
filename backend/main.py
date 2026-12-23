@@ -17024,7 +17024,9 @@ class ConnectGroupMessage(Base):
     kind = Column(String, nullable=False)        # text | system
     # Ciphertext when `encrypted` is set, sealed with the group key of
     # `key_version`. For a system line, the event code instead: created |
-    # joined | left | removed | made_admin | unmade_admin | renamed | photo
+    # joined | left | removed | made_admin | unmade_admin | renamed | photo |
+    # and, about nobody, what GoYo itself did: goyo_renamed |
+    # goyo_photo_removed | goyo_closed (_moderate_group)
     text = Column(String)
     encrypted = Column(Boolean, default=False)
     key_version = Column(Integer, nullable=True)
@@ -22056,6 +22058,18 @@ def connect_group_rename(ref: str, data: GroupNameSchema, request: Request,
         _group_event(group_id, answer["ref"])
     return answer
 
+def _change_group_photo(db: Session, group: "ConnectGroup",
+                        url: Optional[str], uid: Optional[int], line: str):
+    """Show `url` for the group, or no photo, with `line` in the chat, about
+    the account `uid`. Returns the job that deletes the one let go of, to run
+    after the commit. Only under _lock_group; does not commit."""
+    old, group.photo_url = group.photo_url, url
+    group.photo_set_by_id = uid if url else None
+    db.add(ConnectGroupMessage(group_id=group.id, kind="system",
+                               text=line, subject_id=uid,
+                               created_at=_now_str()))
+    return enqueue_media_deletion(db, [old], reason="group_photo_replaced")
+
 @_one_at_a_time
 def _set_group_photo(db: Session, uid: int, ref: str,
                      url: Optional[str]) -> Tuple[dict, Optional[int]]:
@@ -22069,12 +22083,7 @@ def _set_group_photo(db: Session, uid: int, ref: str,
     group, mine = _group_for(db, uid, ref, need="admin", lock=True)
     job, group_id, changes = None, group.id, url != group.photo_url
     if changes:                          # else there was none to take off
-        old, group.photo_url = group.photo_url, url
-        group.photo_set_by_id = uid if url else None
-        db.add(ConnectGroupMessage(group_id=group.id, kind="system",
-                                   text="photo", subject_id=uid,
-                                   created_at=_now_str()))
-        job = enqueue_media_deletion(db, [old], reason="group_photo_replaced")
+        job = _change_group_photo(db, group, url, uid, "photo")
     # Both before the commit, after which every row would be read again.
     answer = _group_out(group, mine,
                         _group_sizes(db, [group.id]).get(group.id, 1))
@@ -22152,6 +22161,15 @@ def connect_group_unmute(ref: str, request: Request,
                          db: Session = Depends(get_db)):
     return _set_group_mute(request, db, ref, False, None)
 
+def _close_group(db: Session, group: "ConnectGroup") -> set:
+    """Close the group. Returns who has to hear of it and lose their bell rows
+    about it, for _group_event after the commit. Only under _lock_group; does
+    not commit."""
+    # Its people, messages, keys and photo stay as they are, out of everybody's
+    # reach, until erase_closed_groups.
+    group.closed_at = _now_str()
+    return _group_everybody(db, group.id)
+
 @app.delete("/api/connect/groups/{ref}")
 @_one_at_a_time
 def connect_group_close(ref: str, request: Request,
@@ -22160,11 +22178,8 @@ def connect_group_close(ref: str, request: Request,
     back: from now on _group_for answers as if it had never been."""
     _, uid = _group_caller(request, db)
     group, _ = _group_for(db, uid, ref, need="admin", lock=True)
-    # Its people, messages, keys and photo stay as they are, out of everybody's
-    # reach, until erase_closed_groups.
-    group.closed_at = _now_str()
     group_id, ref = group.id, group.ref
-    everybody = _group_everybody(db, group_id)
+    everybody = _close_group(db, group)
     db.commit()
     _group_event(group_id, ref, also=everybody, clear=everybody)
     return {"ok": True}
@@ -25165,8 +25180,22 @@ def _report_item(r: "SafetyReport") -> dict:
             "reporter": _mask_email(r.reporter_email),
             "reported_email": r.reported_email,
             "reported_key": r.reported_key,
+            # Set when it is about a group chat, or something said in one.
+            "group_id": r.group_id,
             "evidence_count": r.evidence_count or 0,
             "evidence_verified": bool(r.evidence_verified)}
+
+
+def _moderated_group_out(db: Session, group: Optional["ConnectGroup"]) -> dict:
+    """A group as a moderator is shown it: as it is now, and nothing of who is
+    in it. With None, for one that is erased, nothing is known of it any more,
+    which is not the same as nobody being in it."""
+    if group is None:
+        return {"name": None, "photo_url": None, "people": None,
+                "closed": None, "erased": True}
+    return {"name": group.name, "photo_url": group.photo_url,
+            "people": _group_sizes(db, [group.id]).get(group.id, 0),
+            "closed": group.closed_at is not None, "erased": False}
 
 
 def _action_item(a: "ModerationAction") -> dict:
@@ -25300,7 +25329,10 @@ def admin_safety_report(report_id: int, db: Session = Depends(get_db)):
                           "sig_valid": bool(e.sig_valid),
                           "recipient_bound": bool(e.recipient_bound)}
                          for e in evidence],
-            "subject": _subject_summary(db, r)}
+            "subject": _subject_summary(db, r),
+            "group": None if r.group_id is None else _moderated_group_out(
+                db, db.query(ConnectGroup).filter(
+                    ConnectGroup.id == r.group_id).first())}
 
 
 def _schedule_evidence(db: Session, report: "SafetyReport") -> None:
@@ -25601,6 +25633,110 @@ def admin_revoke_action(action_id: int, data: RevokeSchema, request: Request,
         _audit(actor, "moderation_action_revoke", target=f"action:{action.id}",
                detail=why[:300], severity="warning")
     return {"action": _action_item(action)}
+
+
+# ── Admin: a reported group ─────────────────────────────────────────────────
+# What a moderator can do to a group, given a report about it: the same things
+# its own admins can. The group reads that GoYo did it, never who, why, or that
+# there was a report: in a small group that would give the reporter away. The
+# report itself stays as it is, for the moderator to settle.
+
+# What a group is called until one of its admins names it again.
+GROUP_RESET_NAME = "Group"
+
+
+class GroupModerationSchema(BaseModel):
+    report_id: int = Field(ge=1, le=2**31 - 1)      # what the column can hold
+    reason: str
+
+
+@_one_at_a_time
+def _moderate_group(db: Session, group_id: int, report_id: int,
+                    action: str) -> Tuple[dict, Optional[int]]:
+    """Do `action` (a route's last word) to the group and COMMIT. Returns the
+    answer to send, and what to give _run_media_job_now. Nothing is written
+    when there is nothing left to change."""
+    about = db.query(SafetyReport.group_id).filter(
+        SafetyReport.id == report_id).scalar()
+    if about is None or about != group_id:
+        raise HTTPException(status_code=422,
+                            detail="That report isn't about this group.")
+    group = _lock_group(db, group_id)
+    if group is None:
+        raise HTTPException(status_code=404,
+                            detail="This group no longer exists.")
+    if group.closed_at is not None and action != "close":
+        raise HTTPException(status_code=409,
+                            detail="This group is already closed.")
+    job, everybody, ref, changed = None, set(), group.ref, True
+    if action == "reset-name" and group.name != GROUP_RESET_NAME:
+        # Nobody chose it, so a report about it would be about nobody.
+        group.name, group.name_set_by_id = GROUP_RESET_NAME, None
+        db.add(ConnectGroupMessage(group_id=group_id, kind="system",
+                                   text="goyo_renamed", created_at=_now_str()))
+    elif action == "reset-photo" and group.photo_url:
+        job = _change_group_photo(db, group, None, None, "goyo_photo_removed")
+    elif action == "close" and group.closed_at is None:
+        everybody = _close_group(db, group)
+        db.add(ConnectGroupMessage(group_id=group_id, kind="system",
+                                   text="goyo_closed", created_at=_now_str()))
+    else:
+        changed = False
+    # Both before the commit, after which every row would be read again.
+    answer = {"changed": changed, "group": _moderated_group_out(db, group)}
+    job_id = job.id if job else None
+    db.commit()
+    if changed:
+        _group_event(group_id, ref, also=everybody, clear=everybody)
+    return answer, job_id
+
+
+def _act_on_group(db: Session, actor: str, group_id: int,
+                  data: GroupModerationSchema, action: str,
+                  audited: str) -> dict:
+    """One of the three routes below, which differ in what they do and what the
+    audit log calls it."""
+    # Half of a surrogate pair, which a request can hold, could not be stored:
+    # the audit row would be lost, and nothing would say so.
+    reason = (sanitize_text(data.reason).encode("utf-8", "replace")
+              .decode().strip())
+    if not 10 <= len(reason) <= 1000:
+        raise HTTPException(
+            status_code=422,
+            detail="Write a reason of 10 to 1000 characters.")
+    answer, job_id = _moderate_group(db, group_id, data.report_id, action)
+    if answer["changed"]:
+        _audit(actor, audited, target=f"group:{group_id}",
+               detail=f"report:{data.report_id} {reason}", severity="warning")
+    # Out here as in connect_group_leave.
+    _run_media_job_now(job_id)
+    return answer
+
+
+@app.post("/api/admin/safety/groups/{group_id}/reset-name")
+def admin_reset_group_name(group_id: int, data: GroupModerationSchema,
+                           actor: str = Depends(require_perm("account.restrict")),
+                           db: Session = Depends(get_db)):
+    """Give the group a name that says nothing. Its admins may change it."""
+    return _act_on_group(db, actor, group_id, data, "reset-name",
+                         "group_name_reset")
+
+
+@app.post("/api/admin/safety/groups/{group_id}/reset-photo")
+def admin_reset_group_photo(group_id: int, data: GroupModerationSchema,
+                            actor: str = Depends(require_perm("account.restrict")),
+                            db: Session = Depends(get_db)):
+    """Take the group's photo off and delete the file."""
+    return _act_on_group(db, actor, group_id, data, "reset-photo",
+                         "group_photo_reset")
+
+
+@app.post("/api/admin/safety/groups/{group_id}/close")
+def admin_close_group(group_id: int, data: GroupModerationSchema,
+                      actor: str = Depends(require_perm("account.restrict")),
+                      db: Session = Depends(get_db)):
+    """Close the group for good, as connect_group_close does."""
+    return _act_on_group(db, actor, group_id, data, "close", "group_close")
 
 
 # ── Admin: appeals ──────────────────────────────────────────────────────────
