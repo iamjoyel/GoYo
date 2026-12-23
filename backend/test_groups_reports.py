@@ -490,6 +490,28 @@ def test_what_one_person_did_in_one_group_is_one_report(db):
         ("group_name", "Skye in May")]
 
 
+def test_a_second_report_that_joins_the_first_keeps_what_it_says(db):
+    """Nothing else holds it: a threat reported after some spam must not be
+    read as spam."""
+    asha = _person(db)
+    ben = _friend(db, asha)
+    group = _made_by(db, ben, asha)
+    one, two = (_sent(_talk(ben, group, words)) for words in ("one", "two"))
+    first = lambda: _report(asha, group, one["id"], "Spam", note="Adverts")
+    second = lambda: _report(asha, group, two["id"], "Threats",
+                             note="He says he will find me")
+    for call in (first, second, second, first):          # and retries of both
+        assert _told(call()) == RECEIVED
+    report = _only(db, asha)
+    assert report.reason == "spam"
+    assert report.note == "Adverts\nthreats: He says he will find me"
+    # The same message again, for another reason.
+    assert _told(_report(asha, group, one["id"], "Impersonation")) == RECEIVED
+    report = _only(db, asha)
+    assert report.note.endswith("\nimpersonation: Impersonation")
+    assert len(_evidence(db, report)) == 2
+
+
 def test_a_group_and_a_one_to_one_chat_are_two_reports(db):
     asha, ben = _person(db), _person(db, "Ben")
     match_id = _match(db, asha, ben)

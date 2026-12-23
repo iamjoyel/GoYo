@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -224,7 +225,7 @@ def test_message_is_not_for_somebody_who_joined_after_it(db, told):
     assert _answer(c.dee, c.group, "accept").status_code == 200
     told.clear()
     # As if Dee had joined after it was saved and before anybody was told.
-    main._group_notify_message(db, c.group.id, c.group.ref, early)
+    main._group_notify_message(c.group.id, c.group.ref, early)
     assert told.heard("group_message") == _of(*c.inside)
     assert c.dee.email not in told.pushed("group_message")
     assert _bells(db, c.dee, "group_message") == []
@@ -477,7 +478,7 @@ def test_bell_has_nothing_from_a_group_closed_or_left_meanwhile(db, told):
         assert change().status_code == 200
         told.clear()
         main._GROUP_PUSHED.clear()
-        main._group_notify_message(db, c.group.id, c.group.ref, said)
+        main._group_notify_message(c.group.id, c.group.ref, said)
         assert _bells(db, c.ben) == []
         assert c.ben.email not in (told.heard("group_message")
                                    + told.pushed("group_message"))
@@ -784,12 +785,73 @@ def test_failure_to_tell_costs_nobody_what_they_did(
     assert "@" not in "".join(noted)
 
 
-def test_failure_to_tell_leaves_the_session_usable(db, told, monkeypatch):
+def test_failure_to_tell_does_not_stop_the_next_notice(db, told, monkeypatch):
     c = _everybody(db, told)
-    _breaks_in_the_database(monkeypatch)
-    main._group_event(db, c.group.id, c.group.ref)
-    assert db.query(main.ConnectGroup.ref).filter_by(
-        id=c.group.id).scalar() == c.group.ref
+    with ThreadPoolExecutor(1) as pool:
+        monkeypatch.setattr(main, "_GROUP_NOTICE_POOLS", [pool])
+        with monkeypatch.context() as broken:
+            _breaks_in_the_database(broken)
+            main._group_event(c.group.id, c.group.ref)
+            pool.submit(int).result(30)          # it has had its turn
+        assert told.live == []
+        main._group_event(c.group.id, c.group.ref)
+    assert told.heard("group_changed") == _of(*c.inside)
+
+
+def test_a_server_that_is_stopping_still_answers(db, told, monkeypatch, caplog):
+    c = _everybody(db, told)
+    pool = ThreadPoolExecutor(1)
+    pool.shutdown()
+    monkeypatch.setattr(main, "_GROUP_NOTICE_POOLS", [pool])
+    assert _talk(c.asha, c.group).status_code == 200
+    assert "_group_notify_message: RuntimeError" in caplog.text
+
+
+# ── After the answer ─────────────────────────────────────────────────────────
+
+def test_nobody_waits_for_the_others_to_be_told(db, told, monkeypatch):
+    """However long it takes: neither whoever did something, nor anybody else
+    whose request needs the lock that all of Connect shares."""
+    c = _everybody(db, told)
+    free, tell = threading.Event(), main._group_told
+
+    def slow(*args):
+        assert free.wait(60)
+        return tell(*args)
+
+    monkeypatch.setattr(main, "_group_told", slow)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            monkeypatch.setattr(main, "_GROUP_NOTICE_POOLS", [pool])
+            said = _sent(_talk(c.asha, c.group))["id"]
+            for call in (lambda: _answer(c.dee, c.group, "accept"),
+                         lambda: _rename(c.asha, c.group, "Harris"),
+                         lambda: _like(c.ben, c.group, said),
+                         lambda: _remove(c.asha, c.group, c.cy)):
+                assert call().status_code == 200
+                assert not main._PAIR_LOCK.locked()
+            assert told.live == []
+            free.set()
+    finally:
+        free.set()
+    # All of it, and in the order it happened.
+    seen = [e["type"] for who, e in told.live if who == c.asha.email]
+    assert seen == ["group_message", "group_changed", "group_changed",
+                    "group_message_changed", "group_changed"]
+    assert len(_bells(db, c.ben)) == 1
+    # Cy's row about the message was written and went with him.
+    assert _bells(db, c.cy) == []
+
+
+def test_each_groups_notices_keep_to_one_thread(monkeypatch):
+    """What puts them in order. Groups share the threads out among them."""
+    taken = []
+    monkeypatch.setattr(main, "_GROUP_NOTICE_POOLS", [
+        SimpleNamespace(submit=lambda *a, n=n: taken.append(n))
+        for n in range(2)])
+    for group_id in (4, 5, 4, 5, 7):
+        main._group_event(group_id, "ref")
+    assert taken == [0, 1, 0, 1, 1]
 
 
 # ── What it costs ────────────────────────────────────────────────────────────
@@ -849,7 +911,7 @@ def test_telling_is_the_same_on_postgres(PG, told, storage, monkeypatch, caplog)
             main._RATE_STORES.clear()
         test_group_change_reaches_the_people_who_would_see_it(db, told, storage)
         with monkeypatch.context() as broken:
-            test_failure_to_tell_leaves_the_session_usable(db, told, broken)
+            test_failure_to_tell_does_not_stop_the_next_notice(db, told, broken)
         caplog.clear()
         with monkeypatch.context() as broken:
             test_failure_to_tell_costs_nobody_what_they_did(
@@ -860,7 +922,7 @@ def test_telling_is_the_same_on_postgres(PG, told, storage, monkeypatch, caplog)
 def test_telling_waits_for_the_commit_and_holds_neither_lock_nor_connection(
         PG, told, storage, monkeypatch):
     """At every event somebody else can lock the group and finds the change
-    saved, and the request holds one connection at most."""
+    saved, and telling people takes one connection."""
     monkeypatch.setattr(main, "SessionLocal", PG)
     pool = PG.kw["bind"].pool
     moments = []
@@ -880,18 +942,22 @@ def test_telling_waits_for_the_commit_and_holds_neither_lock_nor_connection(
         answers = _every_action(db, storage)
     assert {a.status_code for a in answers} == {200}
     assert len(told.live) > 20
-    # One of them is this test's own session, or none.
-    assert max(moments) <= 2
+    # The notice's own, and at most one each for this test's session and for the
+    # request, which in production is over by then.
+    assert max(moments) <= 3
 
 
 @pg_only
 def test_two_messages_at_once_leave_one_row_each_and_one_push(
         PG, told, monkeypatch):
     monkeypatch.setattr(main, "SessionLocal", PG)
-    with PG() as db:
+    with PG() as db, ThreadPoolExecutor(1) as notices:
+        # One thread, as in production: it is what keeps them apart.
+        monkeypatch.setattr(main, "_GROUP_NOTICE_POOLS", [notices])
         c = _everybody(db, told)
         key = _keys(c.asha, c.group)[1]["1"]
         for _ in range(3):
+            notices.submit(int).result(60)       # all told so far
             db.query(main.ConnectNotification).delete()
             db.commit()
             main._GROUP_PUSHED.clear()
@@ -901,6 +967,7 @@ def test_two_messages_at_once_leave_one_row_each_and_one_push(
                     _send, c.asha, c.group, _seal(key, "hello"))
                     for _ in range(6)]]
             assert {a.status_code for a in sent} == {200}
+            notices.submit(int).result(60)
             for person in (c.ben, c.cy):
                 assert len(_bells(db, person)) == 1
             assert told.pushed("group_message") == _of(c.ben, c.cy)

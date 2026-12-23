@@ -17099,7 +17099,12 @@ def _stop_push_pool():
     """A deploy restart must not wait on FCM. The pool's threads are not
     daemons, so without this a notice fanning out while FCM hangs would hold
     the worker's exit for a 10 s timeout per phone. What is still queued is
-    dropped -- the bell rows are committed, only the buzz is lost."""
+    dropped -- the bell rows are committed, only the buzz is lost.
+
+    Group notices are finished first: they write the bell rows, and take a few
+    queries each and no FCM."""
+    for pool in _GROUP_NOTICE_POOLS:
+        pool.shutdown(wait=True)
     _PUSH_POOL.shutdown(wait=False, cancel_futures=True)
 # Addresses per token query. A team notice to everyone is one IN list holding
 # every active account, and SQLite caps the parameters in one statement.
@@ -20250,33 +20255,45 @@ def _people(db: Session, uids) -> dict:
 # messages only, and say that there is one: never in which group, from whom, or
 # what it says.
 
-# One group's notices go out one at a time. Otherwise two messages at once
-# could each leave somebody a bell row, a phone could hear of two changes in the
-# wrong order, and a row could be written for somebody just after leaving had
-# cleared theirs. A few locks shared out among the groups, so that a busy one
-# holds up few others. They hold inside one process, which is what production
-# runs; with a second, those are what could happen, and rarely.
-_GROUP_NOTICE_LOCKS = [threading.Lock() for _ in range(16)]
+# It happens after the answer has gone out, so nobody waits for up to 49 others to
+# be told, least of all while holding the lock that all of Connect shares. One
+# group's notices keep to one thread, which takes them in order. Otherwise two
+# messages at once could each leave somebody a bell row, a phone could hear of
+# two changes in the wrong order, and a row could be written for somebody just
+# after leaving had cleared theirs. That holds inside one process, which is what
+# production runs; with a second, those are what could happen, and rarely.
+#
+# So one worker EACH: the order depends on it. Two of them, so that a busy group
+# holds up half of the others at most, and with that two connections at most.
+_GROUP_NOTICE_POOLS = [ThreadPoolExecutor(max_workers=1,
+                                          thread_name_prefix="group-notice")
+                       for _ in range(2)]
 
 def _group_notice(notice):
     """For a helper (db, group_id, ...) that tells people what a route has just
-    committed. Never raises: what the person did has succeeded and stays so,
-    whatever becomes of telling the others. Ends the transaction on both sides
-    of it, so read no row afterwards that would have to be read again."""
-    @functools.wraps(notice)
-    def run(db: Session, group_id: int, *args, **how) -> None:
+    committed. The route calls it without `db`: it is only queued, and runs in a
+    session of its own once those before it are done. So hand it values and not
+    rows. Never raises: what the person did has succeeded and stays so, whatever
+    becomes of telling the others."""
+    def failed(exc: Exception) -> None:
+        # The type only: a database error quotes the addresses it was sent.
+        log.error("[groups] %s: %s", notice.__name__, type(exc).__name__)
+
+    def run(group_id: int, args: tuple, how: dict) -> None:
         try:
-            db.rollback()                # so as to wait without a connection
-            with _GROUP_NOTICE_LOCKS[group_id % len(_GROUP_NOTICE_LOCKS)]:
+            with SessionLocal() as db:
                 notice(db, group_id, *args, **how)
         except Exception as exc:  # noqa: BLE001 -- see above
-            # The type only: a database error quotes the addresses it was sent.
-            log.error("[groups] %s: %s", notice.__name__, type(exc).__name__)
+            failed(exc)
+
+    @functools.wraps(notice)
+    def later(group_id: int, *args, **how) -> None:
         try:
-            db.rollback()                # a failed statement would block the rest
-        except Exception:  # noqa: BLE001
-            pass
-    return run
+            _GROUP_NOTICE_POOLS[group_id % len(_GROUP_NOTICE_POOLS)].submit(
+                run, group_id, args, how)
+        except Exception as exc:  # noqa: BLE001 -- the server is stopping
+            failed(exc)
+    return later
 
 def _socket_key(email: str) -> str:
     """What connect_websocket keeps this account's open apps under."""
@@ -20702,8 +20719,8 @@ def connect_group_create(data: GroupCreateSchema, request: Request,
             # Or an invited account was erased in between.
             raise HTTPException(status_code=409, detail="Please try again.")
         return made
-    _group_event(db, group_id, answer["ref"])
-    _group_notify_invited(db, group_id, answer["ref"], invitees)
+    _group_event(group_id, answer["ref"])
+    _group_notify_invited(group_id, answer["ref"], invitees)
     return answer
 
 # ── Groups: my groups and invitations ────────────────────────────────────────
@@ -20970,8 +20987,8 @@ def connect_group_invite(ref: str, data: GroupInviteSchema, request: Request,
         db.rollback()
         raise HTTPException(status_code=409, detail="Please try again.")
     if invitees:
-        _group_event(db, group_id, ref, admins_only=True)
-        _group_notify_invited(db, group_id, ref, invitees)
+        _group_event(group_id, ref, admins_only=True)
+        _group_notify_invited(group_id, ref, invitees)
     return answer
 
 @app.delete("/api/connect/groups/{ref}/invites/{public_id}")
@@ -20995,7 +21012,7 @@ def connect_group_invite_cancel(ref: str, public_id: str, request: Request,
         raise HTTPException(status_code=404, detail="Invitation not found")
     answer = {"ok": True, "open_invitations": _open_invitations(db, group.id)}
     db.commit()
-    _group_event(db, group_id, ref, admins_only=True, also=[invited],
+    _group_event(group_id, ref, admins_only=True, also=[invited],
                  clear=[invited])
     return answer
 
@@ -21056,7 +21073,7 @@ def connect_group_accept(ref: str, request: Request,
                         _group_sizes(db, [group.id]).get(group.id, 1))
     db.commit()
     if joins:
-        _group_event(db, group_id, answer["ref"], clear=[uid],
+        _group_event(group_id, answer["ref"], clear=[uid],
                      kinds=["group_invite"])
     return answer
 
@@ -21072,7 +21089,7 @@ def connect_group_decline(ref: str, request: Request,
     group_id, ref = group.id, group.ref
     _answer_invitation(mine, social_groups.DECLINED)
     db.commit()
-    _group_event(db, group_id, ref, admins_only=True, also=[uid], clear=[uid])
+    _group_event(group_id, ref, admins_only=True, also=[uid], clear=[uid])
     return {"ok": True}
 
 # ── Groups: leaving, removing, roles ─────────────────────────────────────────
@@ -21205,7 +21222,7 @@ def _leave_group(request: Request, db: Session, ref: str,
         invited = _group_everybody(db, group_id) - {uid}
         job_id = _erase_group(db, group)
     db.commit()
-    _group_event(db, group_id, ref, also=[uid, *invited],
+    _group_event(group_id, ref, also=[uid, *invited],
                  clear=[uid, *invited])
     return job_id
 
@@ -21252,7 +21269,7 @@ def connect_group_member_remove(ref: str, public_id: str, request: Request,
     answer = {"ok": True,
               "people": _group_sizes(db, [group.id]).get(group.id, 1)}
     db.commit()
-    _group_event(db, group_id, ref, also=[gone], clear=[gone])
+    _group_event(group_id, ref, also=[gone], clear=[gone])
     return answer
 
 @app.put("/api/connect/groups/{ref}/members/{public_id}/role")
@@ -21282,7 +21299,7 @@ def connect_group_member_role(ref: str, public_id: str, data: GroupRoleSchema,
         _give_group_role(db, member, data.role)
     db.commit()
     if changes:
-        _group_event(db, group_id, ref)
+        _group_event(group_id, ref)
     return {"ok": True, "role": data.role}
 
 # ── Groups: details, name, photo, mute, close ────────────────────────────────
@@ -21371,7 +21388,7 @@ def connect_group_rename(ref: str, data: GroupNameSchema, request: Request,
                         _group_sizes(db, [group.id]).get(group.id, 1))
     db.commit()
     if changes:
-        _group_event(db, group_id, answer["ref"])
+        _group_event(group_id, answer["ref"])
     return answer
 
 @_one_at_a_time
@@ -21399,7 +21416,7 @@ def _set_group_photo(db: Session, uid: int, ref: str,
     job_id = job.id if job else None
     db.commit()
     if changes:
-        _group_event(db, group_id, answer["ref"])
+        _group_event(group_id, answer["ref"])
     return answer, job_id
 
 @app.post("/api/connect/groups/{ref}/photo")
@@ -21484,7 +21501,7 @@ def connect_group_close(ref: str, request: Request,
     group_id, ref = group.id, group.ref
     everybody = _group_everybody(db, group_id)
     db.commit()
-    _group_event(db, group_id, ref, also=everybody, clear=everybody)
+    _group_event(group_id, ref, also=everybody, clear=everybody)
     return {"ok": True}
 
 # ── Groups: keys ─────────────────────────────────────────────────────────────
@@ -21805,7 +21822,7 @@ def connect_group_send(ref: str, data: GroupMessageSchema, request: Request,
             # Or the caller's account was erased in between.
             raise HTTPException(status_code=409, detail="Please try again.")
         return answer
-    _group_notify_message(db, group_id, ref, answer["id"], people)
+    _group_notify_message(group_id, ref, answer["id"], people)
     return answer
 
 _GROUP_PAGE_MAX = 100
@@ -21983,7 +22000,7 @@ def connect_group_message_edit(ref: str, message_id: int,
     answer = _group_message_out(msg, uid, mine.first_message_id, set(), people,
                                 _group_likes(db, uid, [msg.id]))
     db.commit()
-    _group_notify_message(db, group_id, ref, message_id, people, changed=True)
+    _group_notify_message(group_id, ref, message_id, people, changed=True)
     return answer
 
 @app.delete("/api/connect/groups/{ref}/messages/{message_id}")
@@ -22009,7 +22026,7 @@ def connect_group_message_delete(ref: str, message_id: int, request: Request,
         ConnectGroupMessageLike.message_id == msg.id).delete(
             synchronize_session=False)
     db.commit()
-    _group_notify_message(db, group_id, ref, message_id, changed=True)
+    _group_notify_message(group_id, ref, message_id, changed=True)
     return {"ok": True}
 
 class GroupLikeSchema(BaseModel):
@@ -22056,7 +22073,7 @@ def connect_group_message_like(ref: str, message_id: int,
     likes, liked = _group_likes(db, uid, [message_id]).get(message_id,
                                                            (0, False))
     if changes:
-        _group_notify_message(db, group_id, ref, message_id, changed=True)
+        _group_notify_message(group_id, ref, message_id, changed=True)
     return {"liked": liked, "likes": likes}
 
 # ── Groups: reports ──────────────────────────────────────────────────────────
@@ -23309,6 +23326,13 @@ def _feed_safety_queue(db: Session, *, source: str, reporter: str,
             evidence_verified=False, group_id=group_id)
         db.add(report)
         db.flush()
+    elif group_id is not None:
+        # Nothing but this row holds what a report about a group says, so what
+        # a second one adds is kept: a threat after some spam is not spam.
+        word, held = _reason_word(reason), report.note or ""
+        said = (note or "") if word == report.reason else f"{word}: {note or ''}"
+        if said not in held and len(held) + len(said) < 4000:
+            report.note = f"{held}\n{said}".strip()
     retried = group_id is not None and holding.filter(
         SafetyEvidence.report_id == report.id).first() is not None
     if (quote and not retried
