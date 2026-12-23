@@ -143,8 +143,9 @@ New tables only, owned by `users.id`, plus nullable columns. No backfill and no 
 | `connect_groups` | opaque `ref`, name, photo, who set each, key version, created, closed |
 | `connect_group_members` | group, user, role, status, inviter, dates, declines, first readable message, last read, muted until; one row per person per group |
 | `connect_group_keys` | group, version, wrapped key |
-| `connect_group_messages` | group, sender, kind, sealed text, key version, reply, trip, client id (a retry never posts twice), edited, deleted |
+| `connect_group_messages` | group, sender (or, for a system line, the account it is about, so an erased name is not left behind), kind, sealed text, key version, reply, trip, client id (a retry never posts twice), edited, deleted |
 | `connect_group_message_likes` | message, user |
+| `connect_group_actions` | account, "create" or "invite", when; the daily limits count these, because a group erased by its last member takes its own rows with it (added while building) |
 | `shared_trips` | opaque `ref`, owner, title, destination, dates, days, cover place, the filtered trip copy |
 | `shared_trip_targets` | trip, the chat or group, the message, revoked date |
 
