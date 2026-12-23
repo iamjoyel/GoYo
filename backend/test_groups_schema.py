@@ -535,26 +535,30 @@ def test_a_database_from_before_groups_is_upgraded_in_place(engine, capsys):
     def shape():
         insp = inspect(engine)
         return ({c["name"] for c in insp.get_columns("safety_reports")},
-                {ix["name"] for ix in insp.get_indexes("safety_reports")})
+                {ix["name"] for ix in insp.get_indexes("safety_reports")},
+                {c["name"] for c in insp.get_columns("connect_messages")})
 
     fresh = shape()
-    assert "group_id" in fresh[0]
+    assert "group_id" in fresh[0] and "shared_trip_id" in fresh[2]
     with engine.connect() as conn:
         for table in reversed(GROUP_TABLES + TRIP_TABLES):
             conn.execute(text(f"DROP TABLE {table}"))
         conn.execute(text("ALTER TABLE safety_reports DROP COLUMN group_id"))
+        conn.execute(text(
+            "ALTER TABLE connect_messages DROP COLUMN shared_trip_id"))
         conn.execute(text("INSERT INTO safety_reports (source, reason) "
                           "VALUES ('connect', 'spam')"))
         conn.commit()
-    assert "group_id" not in shape()[0]
-    assert not set(GROUP_TABLES) & set(inspect(engine).get_table_names())
+    assert "group_id" not in shape()[0] and "shared_trip_id" not in shape()[2]
+    assert not set(GROUP_TABLES + TRIP_TABLES) & set(inspect(engine).get_table_names())
 
     for _start in range(2):
         _start_up(engine)
         # Its indexes too: one only a new database had would leave production
         # scanning the table while every test here ran on the index.
         assert shape() == fresh
-        assert set(GROUP_TABLES) <= set(inspect(engine).get_table_names())
+        assert set(GROUP_TABLES + TRIP_TABLES) <= set(
+            inspect(engine).get_table_names())
         with engine.connect() as conn:
             assert conn.execute(text("SELECT reason, group_id FROM safety_reports")
                                 ).all() == [("spam", None)]
