@@ -62,6 +62,9 @@ class _AtOnce:
     def submit(self, call, *args):
         call(*args)
 
+    def shutdown(self, **_):
+        """An app that is started and stopped within one test stops its pools."""
+
 
 @pytest.fixture(autouse=True)
 def _groups_are_told_at_once():
