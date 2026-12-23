@@ -990,6 +990,53 @@ void main() {
         await tester.pumpWidget(const SizedBox());
       });
 
+      testWidgets('a lone spot a filter hides never shows darker than it '
+          'will', (tester) async {
+        // Its own pin at 11 as at 12: 200 px from the six, and no castle.
+        final lone = ClusterPoint(
+          5021,
+          here.latitude,
+          here.longitude - 200 * px,
+        );
+        rows = [...rows, row(lone, 'Lone')];
+        serveCastles((id) => id.isEven);
+        await openAt(tester, 11, active: true);
+        await tester.tap(castleChip);
+        await pumpFor(tester, 500);
+        controllerOf(tester).move(here, 12);
+        await tester.pump();
+
+        double opacityOf(String layer) => tester
+            .widgetList<Opacity>(
+              find.ancestor(
+                of: find.descendant(
+                  of: find.descendant(
+                    of: layerOf(layer),
+                    matching: find.byKey(const ValueKey(5021)),
+                  ),
+                  matching: find.byType(DecoratedBox),
+                ),
+                matching: find.byType(Opacity),
+              ),
+            )
+            .fold(1.0, (all, o) => all * o.opacity);
+        var both = 0;
+        for (var i = 0; i < 18; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (layerOf('spot-groups').evaluate().isEmpty) break;
+          final under = opacityOf('spot-groups');
+          final over = opacityOf('spot-pins-faded');
+          expect(
+            1 - (1 - under) * (1 - over),
+            lessThanOrEqualTo(kClusterDimmedOpacity + 1e-9),
+          );
+          both++;
+        }
+        expect(both, greaterThan(5));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      });
+
       testWidgets('with less motion asked for they fade where they stand', (
         tester,
       ) async {

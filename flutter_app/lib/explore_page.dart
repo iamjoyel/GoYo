@@ -1457,6 +1457,9 @@ class _ExplorePageState extends State<ExplorePage>
   /// lone pins of a level that gathers, or every place's pin from
   /// [kClusterReveal] in. Both are held only while one turns into the other.
   List<Marker> _groupMarkers = const [];
+
+  /// How many of [_groupMarkers], from the first, a filter hides.
+  int _groupsFaded = 0;
   _PinLayer _brightPins = _noPins, _fadedPins = _noPins;
   static const _PinLayer _noPins = (markers: [], nodes: [], index: null);
 
@@ -1555,6 +1558,7 @@ class _ExplorePageState extends State<ExplorePage>
 
     final rest = pair.rest;
     if (rest != null) add(rest, dimmed: true);
+    _groupsFaded = markers.length;
     add(pair.match, dimmed: false);
     return markers;
   }
@@ -1586,7 +1590,8 @@ class _ExplorePageState extends State<ExplorePage>
   /// the same way. It is the pins' map points that move, so a frame of it
   /// costs what a frame of a pan does. A spot that stood alone already has
   /// nowhere to go: its two pins lie on each other, and the one underneath
-  /// is never faded, so it never blinks.
+  /// stays as it is, so it never blinks. One a filter hides is see-through,
+  /// and two of those would show darker, so its lower pin does fade.
   Widget _spotLayers() {
     _chooseMarkers();
     final t = _reveal.value;
@@ -1613,8 +1618,8 @@ class _ExplorePageState extends State<ExplorePage>
               markers: fade == 0
                   ? _groupMarkers
                   : [
-                      for (final m in _groupMarkers)
-                        m.child is ClusterBubble
+                      for (final (i, m) in _groupMarkers.indexed)
+                        i < _groupsFaded || m.child is ClusterBubble
                             ? _copyOf(m,
                                 child: Opacity(
                                     opacity: 1 - fade, child: m.child))
