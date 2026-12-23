@@ -500,7 +500,8 @@ export interface SafetyReportDetail {
 }
 
 /** A reported group as it is now, not as it was reported. Once it is `erased`
- *  nothing else is known of it, and the rest is null. */
+ *  nothing else is known of it, and the rest is null. Otherwise a null name
+ *  means that the name and photo are kept from this admin's role. */
 export interface SafetyGroup {
   name: string | null;
   photo_url: string | null;
@@ -1860,9 +1861,12 @@ export const api = {
   revokeAction: (id: number, reason: string) =>
     axios.post<{ action: ModerationAction }>(`${ADMIN}/safety/actions/${id}/revoke`, { reason })
       .then(res => res.data.action),
-  // Always for a report about that very group. `changed` is false when there
-  // was nothing left to do.
-  moderateGroup: (groupId: number, action: GroupAction, body: { report_id: number; reason: string }) =>
+  // Always for a report about that very group. `shown` is the name or photo_url
+  // that goes, as it was on the screen: the server refuses if it is another by
+  // now. `changed` is false when there was nothing left to do.
+  moderateGroup: (
+    groupId: number, action: GroupAction, body: { report_id: number; reason: string; shown?: string },
+  ) =>
     axios.post<{ changed: boolean; group: SafetyGroup }>(`${ADMIN}/safety/groups/${groupId}/${action}`, body)
       .then(res => res.data),
   appeals: (query: { status?: string; page?: number; page_size?: number } = {}) =>

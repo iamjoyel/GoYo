@@ -305,6 +305,8 @@ describe('a report about a group', () => {
     ['Reset photo…', 'Reset photo', 'reset-photo', { ...GROUP, photo_url: null }, 'Photo reset'],
     ['Close group…', 'Close group', 'close', { ...GROUP, closed: true }, 'Group closed'],
   ])('%s asks for a reason, sends it and shows the answer', async (name, confirm, action, now, said) => {
+    // What was on the screen goes along, so nothing else is taken off.
+    const shown = { 'reset-name': GROUP.name, 'reset-photo': PHOTO }[action];
     mocks.moderateGroup.mockResolvedValue({ changed: true, group: now });
     const press = await open();
     await press.click(button(name));
@@ -316,7 +318,8 @@ describe('a report about a group', () => {
     await press.click(go);
 
     expect(await screen.findByText(said)).toBeInTheDocument();
-    expect(mocks.moderateGroup.mock.calls).toEqual([[7, action, { report_id: 12, reason: WHY }]]);
+    expect(mocks.moderateGroup.mock.calls).toEqual([
+      [7, action, { report_id: 12, reason: WHY, ...(shown ? { shown } : {}) }]]);
     expect(screen.queryByRole('dialog', { name: /\?$/ })).not.toBeInTheDocument();
     expect(button(name)).toBeDisabled();
     // The button that was pressed can no longer take the focus back.
@@ -356,6 +359,90 @@ describe('a report about a group', () => {
     expect(block().getByText(/no longer exists/)).toBeInTheDocument();
     expect(block().queryByRole('button')).not.toBeInTheDocument();
     expect(block().queryByText(/people|null/)).not.toBeInTheDocument();
+  });
+
+  it('says that a name and photo are kept from an admin who may not see them', async () => {
+    await open({ group: { ...GROUP, name: null, photo_url: null } }, ['case.view']);
+    expect(block().getByText(/^Its name and photo are only shown to admins who may view evidence/))
+      .toBeInTheDocument();
+    expect(block().getByText(/3 people/)).toBeInTheDocument();
+    expect(block().queryByText(/no longer exists|no photo|null/)).not.toBeInTheDocument();
+  });
+
+  it('sends what was on the screen when the dialog opened, and not what came since', async () => {
+    const press = await open();
+    mocks.moderateGroup.mockRejectedValue(refusal(409, 'This was changed just now. Please look again.'));
+    mocks.safetyReport.mockResolvedValue({
+      ...DETAIL, report: ABOUT_GROUP, group: { ...GROUP, name: 'Skye trip' },
+    });
+    await take(press, 'Reset name…', 'Reset name');
+    expect(await block().findByText('Skye trip')).toBeInTheDocument();
+    // Nobody has looked at the new name yet: the dialog is over it.
+    await press.click(asked().getByRole('button', { name: 'Reset name' }));
+    expect(mocks.moderateGroup.mock.calls.map(call => call[2].shown)).toEqual(['Bad taste', 'Bad taste']);
+  });
+
+  it('does not carry a reason from one action into the next', async () => {
+    const press = await open();
+    await press.click(button('Reset name…'));
+    await press.type(reasonBox(), WHY);
+    await press.click(asked().getByRole('button', { name: 'Cancel' }));
+    await press.click(button('Close group…'));
+    expect(reasonBox()).toHaveValue('');
+    expect(asked().getByRole('button', { name: 'Close group' })).toBeDisabled();
+  });
+
+  it('closes the dialog alone on Escape, whatever was loaded meanwhile', async () => {
+    let late: (value: SafetyReportList) => void = () => {};
+    mocks.updateSafetyReport.mockResolvedValue(ABOUT_GROUP);
+    const press = await open();
+    mocks.safetyReports.mockReturnValue(new Promise(done => { late = done; }));
+    await press.selectOptions(screen.getByLabelText('Status'), 'Under review');
+    await waitFor(() => expect(mocks.safetyReports).toHaveBeenCalledTimes(2));
+    await press.click(button('Close group…'));
+    const listeners = vi.spyOn(window, 'addEventListener');
+    await act(async () => late({ ...LIST, total: 2 }));
+    // Only the dialog listens anew. Had the report done so too, it would come
+    // after the dialog, and in a browser find itself on top once that is gone.
+    expect(listeners.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(1);
+    listeners.mockRestore();
+    await press.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: /\?$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Report #12' })).toBeInTheDocument();
+  });
+
+  it('keeps the dialog and its refusal when the report cannot be loaded again', async () => {
+    let fail: (err: unknown) => void = () => {};
+    mocks.updateSafetyReport.mockResolvedValue(ABOUT_GROUP);
+    mocks.moderateGroup.mockRejectedValue(refusal(403, 'Not with your role.'));
+    const press = await open();
+    mocks.safetyReport.mockReturnValueOnce(new Promise((_, no) => { fail = no; }));
+    await press.selectOptions(screen.getByLabelText('Status'), 'Under review');
+    await waitFor(() => expect(mocks.safetyReport).toHaveBeenCalledTimes(2));
+    await press.click(button('Reset name…'));
+    await press.type(reasonBox(), WHY);
+    await act(async () => fail(refusal(500, 'Down')));
+    expect(reasonBox()).toHaveValue(WHY);
+    expect(screen.getByText('Down')).toBeInTheDocument();
+    await press.click(asked().getByRole('button', { name: 'Reset name' }));
+    expect(await asked().findByRole('alert')).toHaveTextContent('Not with your role.');
+  });
+
+  it('shows what a save changed, though looking at the group again failed', async () => {
+    let late: (value: SafetyReportDetail) => void = () => {};
+    mocks.updateSafetyReport.mockResolvedValue(ABOUT_GROUP);
+    mocks.moderateGroup.mockRejectedValue(refusal(500, 'Down'));
+    const press = await open();
+    mocks.safetyReport.mockReturnValueOnce(new Promise(done => { late = done; }))
+      .mockRejectedValue(refusal(500, 'Down'));
+    await press.selectOptions(screen.getByLabelText('Status'), 'Under review');
+    await waitFor(() => expect(mocks.safetyReport).toHaveBeenCalledTimes(2));
+    await take(press, 'Reset name…', 'Reset name');
+    await waitFor(() => expect(mocks.safetyReport).toHaveBeenCalledTimes(3));
+    await act(async () => late({
+      ...DETAIL, report: { ...ABOUT_GROUP, status: 'Under review' }, group: GROUP,
+    }));
+    expect(screen.getByLabelText('Status')).toHaveValue('Under review');
   });
 
   it('offers nothing to an admin who may not restrict', async () => {
@@ -457,7 +544,6 @@ describe('a report about a group', () => {
   it.each([
     ['group_message', 'Group message'],
     ['group_message_edited', 'Group message, as last edited'],
-    ['group_message_unopened', 'Group message that could not be opened'],
     ['group_name', 'Group name'],
     ['group_photo', 'Group photo'],
     ['shared_trip', 'Shared trip'],
@@ -471,6 +557,22 @@ describe('a report about a group', () => {
     expect(await screen.findByText(/read by the server itself/)).toHaveTextContent(label);
     expect(document.body).not.toHaveTextContent(kind);
     expect(screen.queryByText(/reporter's own copy/)).not.toBeInTheDocument();
+  });
+
+  it('does not say that the server read what it could not open', async () => {
+    await view(evidence('group_message_unopened', 'GoYo could not open this message.'));
+    expect(screen.getByText('Could not be opened', { selector: '.badge' })).toBeInTheDocument();
+    expect(screen.getByText(/the server could not open it/)).toHaveTextContent(
+      'Group message that could not be opened');
+    expect(document.body).not.toHaveTextContent(/read by the server/i);
+  });
+
+  it('shows a word it does not know as it came', async () => {
+    await open({
+      report: { ...ABOUT_GROUP, context: 'group_poll' }, evidence: [evidence('group_poll_text')],
+    });
+    expect(screen.getByText('Allegation').nextElementSibling).toHaveTextContent(/group_poll$/);
+    expect(screen.getByText('group_poll_text')).toBeInTheDocument();
   });
 
   /** Open the evidence, and only then find it on the page. */
@@ -514,8 +616,20 @@ describe('a report about a group', () => {
     await open({ report: { ...ABOUT_GROUP, reported_email: null, reported_key, context } });
     expect(screen.getByText(said)).toBeInTheDocument();
     const cannot = screen.getByText(/so no action can be taken/);
+    // With neither there is nobody whose reports could be counted.
+    expect(screen.queryAllByText('This person, so far')).toHaveLength(reported_key ? 1 : 0);
     if (reported_key) expect(cannot).toHaveTextContent(/linked to this key/);
     else expect(cannot).not.toHaveTextContent(/key/);
+  });
+
+  it('does not call unverified in the queue what the server read itself', async () => {
+    mocks.safetyReports.mockResolvedValue({
+      ...LIST, total: 2,
+      items: [{ ...ABOUT_GROUP, evidence_count: 2 }, { ...REPORT, id: 13, evidence_count: 1 }],
+    });
+    await open();
+    expect(screen.getByText('2 from the server')).toBeInTheDocument();
+    expect(screen.getByText('1 unverified')).toBeInTheDocument();
   });
 
   it('does not write of a key in the queue when there is none', async () => {
