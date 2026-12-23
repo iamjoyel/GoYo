@@ -680,11 +680,10 @@ def test_create_makes_the_group_its_admin_its_invitations_and_a_line(db):
         row = members[friend.id]
         assert (row.role, row.status, row.invited_by_id) == (
             "member", "invited", asha.id)
-        assert row.invited_at
-        # Not in it yet, so nothing says from where they may read; and no
-        # notice has gone out.
-        assert (row.joined_at, row.first_message_id, row.first_key_version,
-                row.notified_at) == (None, None, None, None)
+        assert row.invited_at and row.notified_at
+        # Not in it yet, so nothing says from where they may read.
+        assert (row.joined_at, row.first_message_id,
+                row.first_key_version) == (None, None, None)
 
     kinds = [a.kind for a in db.query(main.ConnectGroupAction)
              .filter_by(user_id=asha.id)]
@@ -1467,11 +1466,12 @@ def test_invite_adds_friends_who_then_see_the_invitation(db):
     for friend in (ben, cy):
         row = _standing(db, group, friend)
         assert row.pop("invited_at") and row.pop("id")
+        assert row.pop("notified_at")
         assert row == {
             "group_id": group.id, "user_id": friend.id, "role": "member",
             "status": "invited", "invited_by_id": asha.id, "declines": 0,
             "muted": False, **dict.fromkeys((
-                "notified_at", "responded_at", "joined_at", "first_message_id",
+                "responded_at", "joined_at", "first_message_id",
                 "first_key_version", "last_read_id", "left_at",
                 "muted_until"))}
         assert _list(friend)["invitations"][0]["ref"] == group.ref
@@ -1653,7 +1653,8 @@ def test_invite_cancelled_and_sent_again_counts_twice(db):
     ben = _friend(db, asha)
     group = _group(db, asha)
     _join(db, group, ben, status="declined")
-    answered, notified = _days_ago(9), _days_ago(9, 60)
+    # A notice went out today, so none does now.
+    answered, notified = _days_ago(9), _days_ago(0, 60)
     _set_member(db, group, ben, declines=1, responded_at=answered,
                 notified_at=notified)
     kept = {"declines": 1, "responded_at": answered, "notified_at": notified}
@@ -1681,7 +1682,8 @@ def test_invite_gives_somebody_coming_back_a_fresh_start(db):
             invited_by_id=cy.id, invited_at=_days_ago(30), joined_at=_days_ago(30),
             first_message_id=3, first_key_version=1, last_read_id=9,
             left_at=_days_ago(1), muted=True, muted_until=_days_ago(-1),
-            declines=1, responded_at=_days_ago(30), notified_at=_days_ago(30))
+            declines=1, responded_at=_days_ago(30),
+            notified_at=_days_ago(0, 60))        # today, so none goes out now
         _set_member(db, group, ben, **before)
         was = _standing(db, group, ben)
         # Together with somebody new.

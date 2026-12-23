@@ -59,7 +59,7 @@ import threading
 import time
 import unicodedata
 from array import array
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 import urllib.request
@@ -20241,6 +20241,224 @@ def _people(db: Session, uids) -> dict:
                        "photo_url": images["dp"] or images["main"]}
     return people
 
+# ── Groups: telling people ───────────────────────────────────────────────────
+# What a route calls once its change is committed. There are three ways to be
+# told. An open app hears of everything at once, under names that an older app
+# does not know and ignores. The bell and a push are for invitations and new
+# messages only, and say that there is one: never in which group, from whom, or
+# what it says.
+
+# One group's notices go out one at a time. Otherwise two messages at once
+# could each leave somebody a bell row, a phone could hear of two changes in the
+# wrong order, and a row could be written for somebody just after leaving had
+# cleared theirs. A few locks shared out among the groups, so that a busy one
+# holds up few others. They hold inside one process, which is what production
+# runs; with a second, those are what could happen, and rarely.
+_GROUP_NOTICE_LOCKS = [threading.Lock() for _ in range(16)]
+
+def _group_notice(notice):
+    """For a helper (db, group_id, ...) that tells people what a route has just
+    committed. Never raises: what the person did has succeeded and stays so,
+    whatever becomes of telling the others. Ends the transaction on both sides
+    of it, so read no row afterwards that would have to be read again."""
+    @functools.wraps(notice)
+    def run(db: Session, group_id: int, *args, **how) -> None:
+        try:
+            db.rollback()                # so as to wait without a connection
+            with _GROUP_NOTICE_LOCKS[group_id % len(_GROUP_NOTICE_LOCKS)]:
+                notice(db, group_id, *args, **how)
+        except Exception as exc:  # noqa: BLE001 -- see above
+            # The type only: a database error quotes the addresses it was sent.
+            log.error("[groups] %s: %s", notice.__name__, type(exc).__name__)
+        try:
+            db.rollback()                # a failed statement would block the rest
+        except Exception:  # noqa: BLE001
+            pass
+    return run
+
+def _socket_key(email: str) -> str:
+    """What connect_websocket keeps this account's open apps under."""
+    return email.strip().lower()
+
+def _group_told(db: Session, group_id: int, status: str) -> list:
+    """Everybody of this status in the group whose account is Active, with what
+    decides how they are told. Nobody when the group is closed or gone."""
+    member = ConnectGroupMember
+    return (db.query(User.id, User.email, User.notif_in_app, member.role,
+                     member.first_message_id, member.last_read_id,
+                     member.muted, member.muted_until)
+              .join(member, member.user_id == User.id)
+              .join(ConnectGroup, ConnectGroup.id == member.group_id)
+              .filter(member.group_id == group_id, member.status == status,
+                      ConnectGroup.closed_at.is_(None),
+                      User.status == "Active").all())
+
+def _group_bells(ref: str, emails, kinds):
+    """The condition for the bell rows of these kinds about this group. Theirs
+    is the address as the account spells it: the app reads the bell with that
+    (connect_notifications), as it was told it at sign-in."""
+    row = ConnectNotification
+    return and_(row.user_email.in_(emails), row.type == "admin",
+                row.payload.contains(f'"ref": "{ref}"', autoescape=True),
+                or_(*[row.payload.contains(f'"kind": "{kind}"', autoescape=True)
+                      for kind in kinds]))
+
+def _group_bell(db: Session, kind: str, ref: str, people) -> None:
+    """Leave each of `people` (_group_told's rows) who wants the bell a row
+    saying what the push of this kind says: one that is still unseen is brought
+    up to date, not repeated, as in _support_bell. Does not commit."""
+    row, now = ConnectNotification, _now_str()
+    emails = [p.email for p in people if p.notif_in_app is not False]
+    title, _, _ = push_service.notification_copy(kind, None)
+    payload = pyjson.dumps({"title": title, "body": "Update GoYo to see it.",
+                            "kind": kind, "ref": ref})
+    waiting = set(db.execute(
+        row.__table__.update()
+        .where(_group_bells(ref, emails, [kind]), row.seen == False)  # noqa: E712
+        .values(payload=payload, created_at=now)
+        .returning(row.user_email)).scalars())
+    db.bulk_insert_mappings(row, [
+        dict(user_email=email, type="admin", payload=payload, created_at=now,
+             seen=False, pinned=False)
+        for email in emails if email not in waiting])
+
+# _PUSH_POOL's two threads serve the whole app, and a push about a group always
+# says the same, so a second one adds nothing while the first is unread. In
+# memory: a restart, or a second worker, costs somebody one push too many.
+_GROUP_PUSH_QUIET_S = 60.0
+_GROUP_PUSHED_MAX = 5000
+# {(group id, account id): (when, for which message)}, the oldest first.
+_GROUP_PUSHED: OrderedDict = OrderedDict()
+_GROUP_PUSHED_LOCK = threading.Lock()
+
+def _group_push_due(group_id: int, people, message_id: int) -> list:
+    """The addresses of those of `people` (_group_told's rows) to send a push
+    about this message, taken as sent: not whoever was sent one for the group
+    less than a minute ago and has not read as far as the message it was for."""
+    now, due = time.monotonic(), []
+    with _GROUP_PUSHED_LOCK:
+        while _GROUP_PUSHED and (now - next(iter(_GROUP_PUSHED.values()))[0]
+                                 >= _GROUP_PUSH_QUIET_S):
+            _GROUP_PUSHED.popitem(last=False)
+        for person in people:
+            key = (group_id, person.id)
+            last = _GROUP_PUSHED.get(key)
+            if last is None or (person.last_read_id or 0) >= last[1]:
+                _GROUP_PUSHED[key] = (now, message_id)
+                _GROUP_PUSHED.move_to_end(key)
+                due.append(person.email)
+        while len(_GROUP_PUSHED) > _GROUP_PUSHED_MAX:
+            _GROUP_PUSHED.popitem(last=False)
+    return due
+
+@_group_notice
+def _group_notify_message(db: Session, group_id: int, ref: str,
+                          message_id: int, people: Optional[dict] = None,
+                          changed: bool = False) -> None:
+    """Tell the group of a new message or, with `changed`, that one was edited,
+    deleted or liked, which only open apps hear. Everybody who may read it is
+    sent it as their own page of the chat would show it. `people` is _people's
+    answer for whoever wrote it, when the route has it. The number of queries
+    does not grow with the group.
+
+    Whoever blocked the sender gets neither a bell row nor a push, and the
+    sender is not told so by anything here."""
+    msg = db.query(*ConnectGroupMessage.__table__.columns).filter_by(
+        id=message_id).first()
+    if msg is None:
+        return                           # the group was erased meanwhile
+    if people is None:
+        people = _people(db, {msg.sender_id})
+    # Not somebody who joined after it, as in _group_messages_seen.
+    readers = [r for r in _group_told(db, group_id, social_groups.ACTIVE)
+               if r.first_message_id is not None
+               and r.first_message_id <= message_id]
+    # Everybody who blocked the sender, matched as _blocked_ids does.
+    sender = (select(func.lower(func.trim(User.email)))
+              .where(User.id == msg.sender_id).scalar_subquery())
+    blockers = {email for (email,) in
+                db.query(func.lower(ConnectBlock.blocker_email)).filter(
+                    func.lower(func.trim(ConnectBlock.blocked_email)) == sender)}
+    likes = _group_likes(db, 0, [message_id]) if changed else None
+    others = []
+    for reader in readers:
+        address = _socket_key(reader.email)
+        blocked = {msg.sender_id} if address in blockers else set()
+        shown = _group_message_out(msg, reader.id, reader.first_message_id,
+                                   blocked, people, likes)
+        if changed:
+            # Whether they like it themselves is not looked up for each: their
+            # phone knows.
+            del shown["liked"]
+        _connect_ws.push(address, {
+            "type": "group_message_changed" if changed else "group_message",
+            "ref": ref, "message": shown})
+        if reader.id != msg.sender_id and not blocked:
+            others.append(reader)
+    if changed or msg.deleted_at:
+        return
+    _group_bell(db, "group_message", ref, others)
+    db.commit()
+    _push_to_devices(
+        db, _group_push_due(group_id, [r for r in others if not _group_muted(r)],
+                            message_id), "group_message", {"ref": ref})
+
+@_group_notice
+def _group_notify_invited(db: Session, group_id: int, ref: str,
+                          invited) -> None:
+    """Tell these accounts that they were invited: their open apps each time,
+    the bell and a push once a day for each group, however often the invitation
+    is taken back and sent again. notified_at remembers when; it is on the
+    membership row, which outlives both."""
+    people = [p for p in _group_told(db, group_id, social_groups.INVITED)
+              if p.id in invited]
+    for person in people:
+        _connect_ws.push(_socket_key(person.email),
+                         {"type": "group_invite", "ref": ref})
+    # Written as _now_str writes, since the column is compared as text.
+    since = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    row = ConnectGroupMember
+    due = set(db.execute(
+        row.__table__.update()
+        .where(row.group_id == group_id, row.status == social_groups.INVITED,
+               row.user_id.in_([p.id for p in people]),
+               or_(row.notified_at.is_(None), row.notified_at <= since))
+        .values(notified_at=_now_str()).returning(row.user_id)).scalars())
+    people = [p for p in people if p.id in due]
+    _group_bell(db, "group_invite", ref, people)
+    db.commit()
+    _push_to_devices(db, [p.email for p in people], "group_invite",
+                     {"ref": ref})
+
+@_group_notice
+def _group_event(db: Session, group_id: int, ref: str, *,
+                 admins_only: bool = False, also=(), clear=(),
+                 kinds=("group_invite", "group_message")) -> None:
+    """Have the open apps of everybody in the group read it again, or those of
+    its admins, for what only they are shown. `also`: accounts no longer in it
+    whose list has to drop it. `clear`: accounts whose bell rows of these kinds
+    about it go, seen or not."""
+    told = [p.email for p in _group_told(db, group_id, social_groups.ACTIVE)
+            if p.role == social_groups.ADMIN or not admins_only]
+    others = db.query(User.id, User.email, User.status).filter(
+        User.id.in_({*also, *clear})).all()
+    told += [p.email for p in others if p.id in also and p.status == "Active"]
+    for address in {_socket_key(email) for email in told}:
+        _connect_ws.push(address, {"type": "group_changed", "ref": ref})
+    db.query(ConnectNotification).filter(
+        _group_bells(ref, [p.email for p in others if p.id in clear], kinds)
+        ).delete(synchronize_session=False)
+    db.commit()
+
+def _group_everybody(db: Session, group_id: int) -> set:
+    """The account ids of whoever is in the group or invited to it, whatever
+    became of the account: whom to tell, and whose bell rows go, when the group
+    itself is about to."""
+    return {uid for (uid,) in db.query(ConnectGroupMember.user_id).filter(
+        ConnectGroupMember.group_id == group_id,
+        ConnectGroupMember.status.in_([social_groups.ACTIVE,
+                                       social_groups.INVITED]))}
+
 # ── Groups: making one ───────────────────────────────────────────────────────
 
 class GroupCreateSchema(BaseModel):
@@ -20471,6 +20689,7 @@ def connect_group_create(data: GroupCreateSchema, request: Request,
         _count_group_actions(db, uid, "invite", len(invitees))
         # Before the commit, after which every row would be read again.
         answer = _group_out(group, mine, 1)
+        group_id = group.id
         db.commit()
     except IntegrityError:
         # The same attempt got in first on another request.
@@ -20480,6 +20699,8 @@ def connect_group_create(data: GroupCreateSchema, request: Request,
             # Or an invited account was erased in between.
             raise HTTPException(status_code=409, detail="Please try again.")
         return made
+    _group_event(db, group_id, answer["ref"])
+    _group_notify_invited(db, group_id, answer["ref"], invitees)
     return answer
 
 # ── Groups: my groups and invitations ────────────────────────────────────────
@@ -20675,6 +20896,7 @@ def connect_group_invite(ref: str, data: GroupInviteSchema, request: Request,
     # what the other is waiting for. Nothing commits until all is written.
     _lock_account(db, uid)
     group, _ = _group_for(db, uid, ref, need="admin", lock=True)
+    group_id, ref = group.id, group.ref
 
     found = _invitable(db, caller, uid, handles)
     if len(found) < len(handles):
@@ -20744,6 +20966,9 @@ def connect_group_invite(ref: str, data: GroupInviteSchema, request: Request,
         # taken here. The next try finds it gone.
         db.rollback()
         raise HTTPException(status_code=409, detail="Please try again.")
+    if invitees:
+        _group_event(db, group_id, ref, admins_only=True)
+        _group_notify_invited(db, group_id, ref, invitees)
     return answer
 
 @app.delete("/api/connect/groups/{ref}/invites/{public_id}")
@@ -20755,16 +20980,20 @@ def connect_group_invite_cancel(ref: str, public_id: str, request: Request,
     is one 404, so it does not say who answered, or how."""
     _, uid = _group_caller(request, db)
     group, _ = _group_for(db, uid, ref, need="admin", lock=True)
+    group_id, ref = group.id, group.ref
+    invited = _account_behind(db, public_id)
     # Only an open invitation can become a cancelled one (social/groups.py).
     cancelled = db.query(ConnectGroupMember).filter(
         ConnectGroupMember.group_id == group.id,
-        ConnectGroupMember.user_id == _account_behind(db, public_id),
+        ConnectGroupMember.user_id == invited,
         ConnectGroupMember.status == social_groups.INVITED).update(
             {"status": social_groups.CANCELLED}, synchronize_session=False)
     if not cancelled:
         raise HTTPException(status_code=404, detail="Invitation not found")
     answer = {"ok": True, "open_invitations": _open_invitations(db, group.id)}
     db.commit()
+    _group_event(db, group_id, ref, admins_only=True, also=[invited],
+                 clear=[invited])
     return answer
 
 # ── Groups: answering an invitation ──────────────────────────────────────────
@@ -20795,7 +21024,8 @@ def connect_group_accept(ref: str, request: Request,
     caller, uid = _group_caller(request, db)
     _refuse_if_restricted(db, caller)
     group, mine = _group_for(db, uid, ref, need="joining", lock=True)
-    if _answer_invitation(mine, social_groups.ACTIVE):
+    group_id, joins = group.id, _answer_invitation(mine, social_groups.ACTIVE)
+    if joins:
         line = ConnectGroupMessage(group_id=group.id, kind="system",
                                    text="joined", subject_id=uid,
                                    created_at=mine.responded_at)
@@ -20822,6 +21052,9 @@ def connect_group_accept(ref: str, request: Request,
     answer = _group_out(group, mine,
                         _group_sizes(db, [group.id]).get(group.id, 1))
     db.commit()
+    if joins:
+        _group_event(db, group_id, answer["ref"], clear=[uid],
+                     kinds=["group_invite"])
     return answer
 
 @app.post("/api/connect/groups/{ref}/decline")
@@ -20829,12 +21062,14 @@ def connect_group_accept(ref: str, request: Request,
 def connect_group_decline(ref: str, request: Request,
                           db: Session = Depends(get_db)):
     """Say no to an invitation. Open to somebody restricted: it reaches no one.
-    Nothing tells the group or whoever invited them, who can only see that they
-    are not in it."""
+    Nobody is told that they did: the admins' open apps read the group again, as
+    after a cancelled invitation, and can only see that they are not in it."""
     _, uid = _group_caller(request, db)
-    _, mine = _group_for(db, uid, ref, need="invited", lock=True)
+    group, mine = _group_for(db, uid, ref, need="invited", lock=True)
+    group_id, ref = group.id, group.ref
     _answer_invitation(mine, social_groups.DECLINED)
     db.commit()
+    _group_event(db, group_id, ref, admins_only=True, clear=[uid])
     return {"ok": True}
 
 # ── Groups: leaving, removing, roles ─────────────────────────────────────────
@@ -20942,9 +21177,10 @@ def _erase_group(db: Session, group: "ConnectGroup") -> Optional[int]:
 @_one_at_a_time
 def _leave_group(request: Request, db: Session, ref: str,
                  successor_id: Optional[str]) -> Optional[int]:
-    """connect_group_leave up to its commit; returns _erase_group's answer."""
+    """connect_group_leave but for the file; returns _erase_group's answer."""
     _, uid = _group_caller(request, db)
     group, mine = _group_for(db, uid, ref, lock=True)
+    group_id, ref = group.id, group.ref
     others = [p for p in _group_standing(db, group.id) if p.user_id != uid]
     successor = None
     if (successor_id is not None and mine.role == social_groups.ADMIN
@@ -20957,13 +21193,16 @@ def _leave_group(request: Request, db: Session, ref: str,
             raise HTTPException(
                 status_code=409,
                 detail="Choose someone who is in the group to be its admin.")
-    job_id = None
+    job_id, invited = None, set()
     if others:
         _end_membership(db, group, mine, social_groups.LEFT)
         _ensure_admin(db, group, successor)
     else:
+        # The invitations go with it, so whoever has one has to hear.
+        invited = _group_everybody(db, group_id) - {uid}
         job_id = _erase_group(db, group)
     db.commit()
+    _group_event(db, group_id, ref, also=invited, clear=[uid, *invited])
     return job_id
 
 @app.post("/api/connect/groups/{ref}/leave")
@@ -21003,11 +21242,13 @@ def connect_group_member_remove(ref: str, public_id: str, request: Request,
     if member.user_id == uid:
         raise HTTPException(status_code=400,
                             detail="To go yourself, leave the group instead.")
+    group_id, ref, gone = group.id, group.ref, member.user_id
     _end_membership(db, group, member, social_groups.REMOVED)
     db.flush()                           # so that they are not counted below
     answer = {"ok": True,
               "people": _group_sizes(db, [group.id]).get(group.id, 1)}
     db.commit()
+    _group_event(db, group_id, ref, also=[gone], clear=[gone])
     return answer
 
 @app.put("/api/connect/groups/{ref}/members/{public_id}/role")
@@ -21026,7 +21267,8 @@ def connect_group_member_role(ref: str, public_id: str, data: GroupRoleSchema,
     if member.user_id not in live:
         # Nobody can run a group, or stop, while their account is deleted.
         raise HTTPException(status_code=404, detail="Member not found")
-    if member.role != data.role:
+    group_id, ref, changes = group.id, group.ref, member.role != data.role
+    if changes:
         # The caller is an admin, so the only one can only be the caller.
         if (data.role == social_groups.MEMBER
                 and list(live.values()).count(social_groups.ADMIN) == 1):
@@ -21035,6 +21277,8 @@ def connect_group_member_role(ref: str, public_id: str, data: GroupRoleSchema,
                 detail="The group needs an admin. Make someone else one first.")
         _give_group_role(db, member, data.role)
     db.commit()
+    if changes:
+        _group_event(db, group_id, ref)
     return {"ok": True, "role": data.role}
 
 # ── Groups: details, name, photo, mute, close ────────────────────────────────
@@ -21111,7 +21355,8 @@ def connect_group_rename(ref: str, data: GroupNameSchema, request: Request,
     _refuse_if_restricted(db, caller)
     name = _group_name(data.name)
     group, mine = _group_for(db, uid, ref, need="admin", lock=True)
-    if name != group.name:
+    group_id, changes = group.id, name != group.name
+    if changes:
         _ration_group_look(request)
         group.name, group.name_set_by_id = name, uid
         db.add(ConnectGroupMessage(group_id=group.id, kind="system",
@@ -21121,6 +21366,8 @@ def connect_group_rename(ref: str, data: GroupNameSchema, request: Request,
     answer = _group_out(group, mine,
                         _group_sizes(db, [group.id]).get(group.id, 1))
     db.commit()
+    if changes:
+        _group_event(db, group_id, answer["ref"])
     return answer
 
 @_one_at_a_time
@@ -21134,8 +21381,8 @@ def _set_group_photo(db: Session, uid: int, ref: str,
     lock everybody shares, and must not hold a connection meanwhile. Requests
     waiting with one each could take them all."""
     group, mine = _group_for(db, uid, ref, need="admin", lock=True)
-    job = None
-    if url != group.photo_url:           # else there was none to take off
+    job, group_id, changes = None, group.id, url != group.photo_url
+    if changes:                          # else there was none to take off
         old, group.photo_url = group.photo_url, url
         group.photo_set_by_id = uid if url else None
         db.add(ConnectGroupMessage(group_id=group.id, kind="system",
@@ -21147,6 +21394,8 @@ def _set_group_photo(db: Session, uid: int, ref: str,
                         _group_sizes(db, [group.id]).get(group.id, 1))
     job_id = job.id if job else None
     db.commit()
+    if changes:
+        _group_event(db, group_id, answer["ref"])
     return answer, job_id
 
 @app.post("/api/connect/groups/{ref}/photo")
@@ -21228,7 +21477,10 @@ def connect_group_close(ref: str, request: Request,
     # Its people, messages, keys and photo stay as they are for now, out of
     # everybody's reach: how long to keep them is for the owner to decide.
     group.closed_at = _now_str()
+    group_id, ref = group.id, group.ref
+    everybody = _group_everybody(db, group_id)
     db.commit()
+    _group_event(db, group_id, ref, also=everybody, clear=everybody)
     return {"ok": True}
 
 # ── Groups: keys ─────────────────────────────────────────────────────────────
@@ -21522,7 +21774,7 @@ def connect_group_send(ref: str, data: GroupMessageSchema, request: Request,
     # newer one: the message would be numbered after their line, so theirs to
     # read, and they could never open it (connect_group_accept).
     group, mine = _group_for(db, uid, ref, lock=True)
-    first = mine.first_message_id
+    first, ref = mine.first_message_id, group.ref
     if data.key_version != group.key_version:
         raise _group_key_changed()
     if (data.reply_to_id is not None and _group_message_here(
@@ -21548,6 +21800,8 @@ def connect_group_send(ref: str, data: GroupMessageSchema, request: Request,
         if answer is None:
             # Or the caller's account was erased in between.
             raise HTTPException(status_code=409, detail="Please try again.")
+        return answer
+    _group_notify_message(db, group_id, ref, answer["id"], people)
     return answer
 
 _GROUP_PAGE_MAX = 100
@@ -21720,10 +21974,12 @@ def connect_group_message_edit(ref: str, message_id: int,
         raise _group_key_changed()
     msg.text, msg.key_version = text, data.key_version
     msg.edited_at = _now_str()
+    group_id, ref = group.id, group.ref
     # Before the commit, after which the row would be read again.
     answer = _group_message_out(msg, uid, mine.first_message_id, set(), people,
                                 _group_likes(db, uid, [msg.id]))
     db.commit()
+    _group_notify_message(db, group_id, ref, message_id, people, changed=True)
     return answer
 
 @app.delete("/api/connect/groups/{ref}/messages/{message_id}")
@@ -21744,10 +22000,12 @@ def connect_group_message_delete(ref: str, message_id: int, request: Request,
     # not post it a second time.
     msg.text, msg.encrypted, msg.key_version = None, False, None
     msg.edited_at, msg.deleted_at = None, _now_str()
+    group_id, ref = group.id, group.ref
     db.query(ConnectGroupMessageLike).filter(
         ConnectGroupMessageLike.message_id == msg.id).delete(
             synchronize_session=False)
     db.commit()
+    _group_notify_message(db, group_id, ref, message_id, changed=True)
     return {"ok": True}
 
 class GroupLikeSchema(BaseModel):
@@ -21772,11 +22030,14 @@ def connect_group_message_like(ref: str, message_id: int,
     if msg.sender_id in blocked:
         # They are shown nothing of it, so there is nothing to like.
         raise HTTPException(status_code=404, detail="Message not found")
+    group_id, ref = group.id, group.ref
     own = db.query(ConnectGroupMessageLike).filter_by(message_id=message_id,
                                                       user_id=uid)
+    changes = False
     if not data.liked:
-        own.delete(synchronize_session=False)
+        changes = bool(own.delete(synchronize_session=False))
     elif own.first() is None:
+        changes = True
         db.add(ConnectGroupMessageLike(message_id=message_id, user_id=uid,
                                        created_at=_now_str()))
     try:
@@ -21784,10 +22045,13 @@ def connect_group_message_like(ref: str, message_id: int,
     except IntegrityError:
         # The same like got in first on another request, so it is there.
         db.rollback()
+        changes = False
     # What is stored now. It counts the likes of people the caller blocked, or
     # the number would differ from what everybody else sees.
     likes, liked = _group_likes(db, uid, [message_id]).get(message_id,
                                                            (0, False))
+    if changes:
+        _group_notify_message(db, group_id, ref, message_id, changed=True)
     return {"liked": liked, "likes": likes}
 
 # ── Reports & automated moderation ───────────────────────────────────────────
