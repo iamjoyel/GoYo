@@ -192,8 +192,8 @@ case from before cases can still reach its owner; the owner's purge passes
 
 ### Group chat (social-travel PR 1, 2026-12-23)
 
-Server only so far; the app, the admin panel and trip sharing follow in their
-own PRs. Design and plan: `.claude/workflow/social-travel/`. In `main.py` every
+Server only so far; the app and the admin panel follow in their own PRs, and trip
+sharing is below. Design and plan: `.claude/workflow/social-travel/`. In `main.py` every
 part is a section headed `# ── Groups: …`; find them by that, not by line.
 
 | Section | What is there |
@@ -223,7 +223,37 @@ part is a section headed `# ── Groups: …`; find them by that, not by line.
   `group_message_changed`, `group_changed`, `group_invite`, never `message`.
 - In tests, `conftest.py` runs the notices inline.
 
-### Tables (63)
+### Shared trips (social-travel PR 2, 2026-12-23)
+
+Server only so far. A trip is shared as a copy that never changes, into one-to-one
+chats and groups, and can be taken back from each. Every part in `main.py` is a
+section headed `# ── Shared trips: …`; the lines are of the commit that added this.
+
+| Lines | Section | What is there |
+|---|---|---|
+| 17085–17152 | tables | `SharedTrip` (owner, card columns, `copy_json` up to 256 KB), `SharedTripTarget` (one per chat or group it went to; `revoked_at` = stopped there). `shared_trip_id` on both kinds of message: a plain number, which may outlive the trip |
+| 22870–22938 | the card in chat | `_open_trips` is the one rule for "can be opened from here"; `_trip_cards` (one query a page), `_with_trip` adds the `trip` key to a message |
+| 22939–23242 | sharing | `POST /api/connect/trips`: 1 to 10 chats, all or none, safe to retry by `client_id`. Each chat gets an ordinary message through its own send route's checks. `_lock_matches`, `_trip_copy` (slow: no lock and no connection held) |
+| 23243–23399 | opening and stopping | `GET /api/connect/trips/{ref}`; `DELETE /api/connect/trips/{ref}/targets/{chat\|group}/{message_id}` (needs the session only). Deleting the message stops it too (`_stop_trip`) |
+| 23400–23440 | what a report holds | `_trip_evidence`: title, destination, day themes and the names of the stops, read from the trip and not from its card, so stopping first is no way out. Stored by `_feed_safety_queue(trip=)` as evidence of kind `shared_trip`, beside the words. `POST /api/connect/report-message` takes an optional `message_id` for it |
+| 23441–23536 | erasing | `_erase_trip_targets` (a chat or group goes), `_erase_trips_of` (the account goes, inside `purge_personal_data`), `erase_unshared_trips` (daily sweep: sent nowhere any more, or stopped everywhere 30 days ago; `shared_trips_erased`) |
+| 20788 | groups: telling people | `_connect_notify_request`: the nameless notice of a like that is no match yet, one open bell row and one push in 6 hours (`connect_profiles.request_pushed_at`). `_waiting_likes` (19093) decides who counts |
+| 20297, 20340 | one-to-one chat | `_chat_notify_message` (new) and `_chat_notify_changed` (edited, deleted, liked, trip stopped) |
+
+- `backend/social/shared_trip.py` is pure and builds the copy from a list of
+  allowed fields, so what the planner adds later stays private. The stay is
+  hidden unless the sender includes it.
+- **Locks, in this order:** address, account, matches, groups; rows of a chat
+  or group only under its lock, except by the sweep. That takes none of the first four, and passes
+  over a target that somebody else holds.
+- **Older apps:** a trip's push and bell row are `message` plus `kind: "trip"`; a
+  like's push is `type: "intro"` and its bell row `type: "admin"`, both plus
+  `kind: "connection_request"`; the live event `message_changed` is new, and
+  carries numbers only.
+- Tests: `test_shared_trips_api.py`, `test_connect_request_notice.py`,
+  `social/test_shared_trip.py`.
+
+### Tables (79)
 
 Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
 
@@ -241,6 +271,7 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
   `connect_blocks` `connect_reports` `connect_image_hashes` `mesh_reports`
   `connect_groups` `connect_group_members` `connect_group_keys`
   `connect_group_messages` `connect_group_message_likes` `connect_group_actions`
+  `shared_trips` `shared_trip_targets`
 - **Secure Nearby & safety** `nearby_device_keys` `nearby_key_challenges`
   `nearby_preferences` `nearby_blocks` `connect_mutes` `nearby_link_consents`
   `safety_reports` (allegations) `safety_evidence` (wrapped at rest, `purge_after`)

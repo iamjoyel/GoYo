@@ -164,7 +164,7 @@ Every new route takes the account from the token (`_caller`, then the account's 
 
 ### Task 20 — What may be shared, as a pure module
 - **Files:** new `backend/social/shared_trip.py`, `backend/social/test_shared_trip.py`
-- **Change:** `build_copy(plan, payload, *, include_stay) -> SharedTrip` from allowed fields only: days, dates, themes, leg type, name, position, times, durations, place id, meal kind, travel mode; for a rebuild only area, dates, daily windows, pace, travel mode and `include_meals`. A hidden stay loses its name and position, and the travel legs beside it lose distance and time. Limits: 30 days, 60 legs a day, 512 KB, clipped strings, finite numbers.
+- **Change:** `build_copy(plan, payload, *, include_stay) -> SharedTrip` from allowed fields only: days, dates, themes, leg type, name, position, times, durations, place id, meal kind, travel mode; for a rebuild only area, dates, daily windows, pace, travel mode and `include_meals`. A hidden stay loses its name and position, the travel legs beside it lose distance and time, and the copy loses its clock times and daily windows. Limits: 30 days, 60 legs a day, 512 KB, clipped strings, finite numbers.
 - **Verify:** BE `social/`: a plan stuffed with needs, diet, party, budget, reasons, warnings and unknown keys comes out with none of them; both plan shapes; NaN refused; the stay's position appears nowhere in the output text
 - **Done when:** an unknown field can never pass through
 
@@ -176,7 +176,7 @@ Every new route takes the account from the token (`_caller`, then the account's 
 
 ### Task 22 — Share a trip
 - **Files:** same two
-- **Change:** `POST /api/connect/trips` `{client_id, title, destination, plan, payload, include_stay, targets:[{match_id|group_ref, text, encrypted, key_version}]}`, 1–10 targets. All targets are checked first; then one copy, and one message with one target row per chat, in one commit. Title and place names get the word check.
+- **Change:** `POST /api/connect/trips` `{client_id, title, destination, plan, payload, include_stay, targets:[{match_id|group_ref, text, encrypted, key_version}]}`, 1–10 targets. All targets are checked first; then one copy, and one message with one target row per chat, in one commit. The title gets the word check; a place name, theme or destination that fails it is left out, because real places fail it too ("Dickens Museum").
 - **Verify:** BE `-k share`: someone else's chat, a blocked pair and a group they left are refused with nothing sent; repeated `client_id` sends once
 - **Done when:** a refusal leaves zero rows
 
@@ -256,7 +256,7 @@ Every new route takes the account from the token (`_caller`, then the account's 
 
 ### Task 34 — Where taps go
 - **Files:** `lib/services/app_routing.dart`, `push_service.dart`, `lib/main.dart` (~420), `lib/home_page.dart` (`_describeNotification` ~1045), `test/app_routing_test.dart`, `test/home_bell_test.dart`
-- **Change:** `openGroupRef` intent, consumed once and cleared on sign-out; `kind` read before `type`; bell wording and icons for `group_invite`, `group_message`, `trip` and `connect_request`
+- **Change:** `openGroupRef` intent, consumed once and cleared on sign-out; `kind` read before `type`; bell wording and icons for `group_invite`, `group_message`, `trip` and `connection_request`
 - **Verify:** APP both tests, cold start included
 - **Done when:** each row of the design's notification table opens its screen, and unknown kinds still stay put
 

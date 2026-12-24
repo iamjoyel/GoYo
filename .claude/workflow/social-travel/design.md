@@ -34,7 +34,9 @@ Rejected: a **live link**, because the source row disappears by itself, device-o
 
 **What is never sent:** travel needs, diet, party, budget, interests, avoided places, completed days, planner warnings, reasons and meal notes. The server builds the copy from a list of allowed fields, so a new field is private until someone adds it.
 
-**The stay is hidden unless the sender turns it on.** When hidden, its name and coordinates go, and so do the distance and time of the travel legs that touch it, since those help locate it.
+**The stay is hidden unless the sender turns it on.** When hidden, its name and coordinates go, and so do the distance and time of the travel legs that touch it, since those help locate it. The clock times of every day go too, and visits and meals are given to the nearest quarter of an hour: a review showed that the exact hours of a few days place the stay to within 40 metres. The order, the visit lengths and the journeys between the spots stay. The area is passed on for planning again only when it is a mapped region at least 2 km across, because an area search can also be for the hotel itself.
+
+A walking trip for somebody who cannot walk far has transit legs that no other walking trip has. It is shared as a transit trip, so that the need is not given away.
 
 Spot photos and links are looked up when the trip is opened, not stored, so a spot that was removed or is still private to its submitter never leaks a photo. The cover is the first approved spot's photo, with category art when there is none.
 

@@ -500,6 +500,7 @@ _TRUSTED_RESOLVER_CALLERS = _ADDRESS_KEYED_HELPERS | {
     "purge_personal_data",
     "_guard_address_writes",     # the flush listener: rows being written
     "connect_profile_details",   # a SUBJECT's stored ConnectProfile address
+    "_connect_notify_request",   # the same, of the card that was liked
     # A spelling the guard or require_self has already bound to the caller,
     # resolved exact-first so it never guesses between case twins:
     "_too_young_for_connect",
