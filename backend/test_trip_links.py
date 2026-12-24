@@ -741,11 +741,17 @@ def test_a_report_reaches_the_admins_with_what_it_was_about(db, told):
     assert "Trip opened by a link" in seen
     assert "shared_trip" in seen
     token = main.create_session_token("admin@reports.test", amr="otp")
-    inbox = client.get("/api/admin/inbox", params={"view": "reports"},
-                       headers={"authorization": f"Bearer {token}"})
-    assert inbox.status_code == 200, inbox.text
-    assert [i for i in inbox.json()["items"]
-            if (i["kind"], i["id"]) == ("report", report.id)], inbox.text
+    found, page, pages = [], 0, 1
+    while page < pages:                  # other tests' reports are there too
+        page += 1
+        inbox = client.get(
+            "/api/admin/inbox", params={"view": "reports", "page": page},
+            headers={"authorization": f"Bearer {token}"})
+        assert inbox.status_code == 200, inbox.text
+        body = inbox.json()
+        pages = -(-body["total"] // body["page_size"])
+        found += [(i["kind"], i["id"]) for i in body["items"]]
+    assert ("report", report.id) in found
 
 
 def test_a_report_counts_against_somebody_spelled_with_capitals(db, told):
