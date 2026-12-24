@@ -1278,6 +1278,22 @@ def test_erase_costs_the_same_for_two_groups_and_for_twenty(db):
     assert queries(2) == queries(20)
 
 
+def test_erase_costs_the_same_for_two_kept_chats_and_for_twenty(db):
+    """Groups that everybody left, which somebody else kept too."""
+    def queries(groups):
+        zeb, asha = _numbered(db), _person(db, "Asha")
+        for _ in range(groups):
+            group = _group_of(db, asha, zeb)
+            db.query(main.ConnectGroupMember).filter_by(
+                group_id=group.id).update({"status": "left", "last_message_id": 1})
+            db.query(main.ConnectGroup).filter_by(id=group.id).update(
+                {"emptied_at": main._now_str()})
+        db.commit()
+        return _queries(db, lambda: main._erase_from_groups(db, zeb.id))
+
+    assert queries(2) == queries(20)
+
+
 @pg_only
 @pytest.mark.parametrize("first", ["erase", "other"])
 @pytest.mark.parametrize("other", ["remove", "leave", "send", "last to leave"])

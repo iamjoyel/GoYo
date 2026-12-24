@@ -10,8 +10,10 @@ The people, groups and requests are made with the helpers of test_groups_api.py.
 Same DB hazard as test_app_security.py: import `main` only after
 GOYO_DATABASE_URL points at a scratch file.
 """
+import contextlib
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -38,13 +40,13 @@ import main  # noqa: E402
 from test_groups_api import (  # noqa: E402,F401
     NO_GROUP, PG, _answer, _block, _cancel, _close, _delete, _details, _drop_photo,
     _ask_key, _ask_page, _friend, _idle_maintenance, _in_group, _keys, _leave, _like, _list,
-    _made_by, _mark_read, _match, _mute, _page, _person, _pg_factory, 
-    _remove, _rename, _send_invites, _sent, _set_photo, _set_role, _standing,
+    _made_by, _mark_read, _match, _mute, _page, _person, _pg_factory,
+    _remove, _rename, _reword, _send_invites, _sent, _set_photo, _set_role, _standing,
     _talk, _together, _told, _unmute, client, db, pg_only, storage)
 from test_groups_deletion import (  # noqa: E402,F401
     _ask_deletion, _emptied_for, _erase, _rows_of, anywhere)
 from test_groups_notify import _bells, told  # noqa: E402,F401
-from test_groups_reports import _report, _report_group  # noqa: E402
+from test_groups_reports import _moderate, _report, _report_group  # noqa: E402
 
 
 def teardown_module(module):
@@ -424,8 +426,42 @@ def test_erasing_whoever_kept_the_last_copy_erases_the_group(db, storage):
 def test_somebody_they_blocked_is_hidden_in_it_as_in_any_chat(db):
     c = _left(db)
     _block(db, c.ben, c.asha)
+    assert _reword(c.asha, c.group, c.hers["id"]).status_code == 200
     hers = _page(c.ben, c.group)["messages"][1]
     assert hers["hidden"] and hers["text"] is None and hers["sender"] is None
+    # Nor when she last touched it, which was after they left.
+    assert hers["edited_at"] is None
+
+
+def test_a_bad_name_goes_from_kept_chats_though_the_group_has_another(db):
+    c = _left(db)
+    assert _report_group(c.cy, c.group).status_code == 200
+    report = db.query(main.SafetyReport.id).filter_by(
+        group_id=c.group.id).scalar()
+    for name in ("Worse taste", "Group"):
+        assert _rename(c.asha, c.group, name).status_code == 200
+    lines = len(_page(c.asha, c.group)["messages"])
+    answer = _moderate(c.group, "reset-name", report)
+    assert answer.status_code == 200 and answer.json()["changed"], answer.text
+    assert _kept(c.ben)[0]["name"] == "Group"
+    # The group's own name was not touched, so nothing is said there.
+    assert len(_page(c.asha, c.group)["messages"]) == lines
+    assert not _moderate(c.group, "reset-name", report).json()["changed"]
+
+
+def test_somebody_who_came_back_reads_on_whatever_an_older_release_left(db):
+    """One from before chats were kept lets them back in and leaves the end of
+    their old copy standing."""
+    c = _left(db)
+    end = _standing(db, c.group, c.ben)["last_message_id"]
+    assert _send_invites(c.asha, c.group, [c.ben]).status_code == 200
+    assert _answer(c.ben, c.group, "accept").status_code == 200
+    db.query(main.ConnectGroupMember).filter_by(
+        group_id=c.group.id, user_id=c.ben.id).update({"last_message_id": end})
+    db.commit()
+    said = _sent(_talk(c.asha, c.group, "welcome back"))
+    assert _page(c.ben, c.group)["messages"][-1]["id"] == said["id"]
+    assert _like(c.ben, c.group, said["id"]).status_code == 200
 
 
 # ── At the same moment ───────────────────────────────────────────────────────
@@ -454,3 +490,40 @@ def test_what_is_sent_as_they_leave_opens_or_is_not_theirs(PG, monkeypatch):
                 session, group, ben)["last_message_id"]
             assert all(m["kind"] == "system" or str(m["key_version"]) in keys
                        for m in messages)
+
+
+@pg_only
+@pytest.mark.parametrize("other", ["the other copy", "an erasure", "the sweep"])
+@pytest.mark.parametrize("first", ["copy", "other"])
+def test_the_last_copies_going_at_once_take_the_group(PG, monkeypatch, storage,
+                                                      other, first):
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    with PG() as session:
+        c = _emptied(session)
+        assert _delete_kept(c.cy, c.group).status_code == 200
+        if other == "an erasure":
+            _ask_deletion(c.asha)
+        elif other == "the sweep":
+            _emptied_for(session, c.group, days=31)
+
+        def does():
+            if other == "the other copy":
+                return _delete_kept(c.asha, c.group).status_code
+            with PG() as mine:
+                if other == "an erasure":
+                    return _erase(mine, c.asha)["users"]
+                return main.erase_closed_groups(mine)
+
+        def copy():
+            return _delete_kept(c.ben, c.group).status_code
+
+        # One waits for the other, or the sweep passes over a group in use.
+        monkeypatch.setattr(main, "_PAIR_LOCK", contextlib.nullcontext())
+        calls = (copy, does) if first == "copy" else (does, copy)
+        with ThreadPoolExecutor(2) as pool:
+            gone = [f.result(60) for f in [pool.submit(f) for f in calls]]
+        assert gone[calls.index(copy)] in ((200, 404) if other == "the sweep"
+                                           else (200,))
+        if other == "the sweep":
+            main.erase_closed_groups(session)
+        assert _rows_of(session, c.group) == 0

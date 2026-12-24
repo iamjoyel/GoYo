@@ -22843,6 +22843,11 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
             .filter(member.group_id.in_([row.id for row in groups]),
                     member.status == social_groups.ACTIVE)
             .group_by(member.group_id)}
+    # _is_kept, asked once too.
+    kept = {i for (i,) in db.query(member.group_id).filter(
+        member.group_id.in_([row.id for row in groups]),
+        member.status != social_groups.ACTIVE,
+        member.last_message_id.isnot(None)).distinct()}
 
     photos, told, unnamed, erased = [], [], 0, 0
     for row in groups:
@@ -22864,7 +22869,7 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
             if row.closed_at is None and not (running if people else ever):
                 _ensure_admin(db, row)
             unnamed += mine
-        elif row.closed_at is None and _is_kept(db, group_id):
+        elif row.closed_at is None and group_id in kept:
             if row.emptied_at is None:
                 invited = _empty_group(db, row)
             unnamed += mine
@@ -23310,7 +23315,7 @@ def _group_message_here(db: Session, group: "ConnectGroup",
     # upper end is where SQLite fails instead of finding nothing.
     if first is None or not first <= message_id < 2 ** 63:
         return None
-    if mine.last_message_id is not None and message_id > mine.last_message_id:
+    if _keeps_group(mine) and message_id > mine.last_message_id:
         return None                      # said after they left
     return db.query(msg).filter(
         msg.id == message_id, msg.group_id == group.id, msg.kind != "system",
@@ -23365,7 +23370,8 @@ def _group_message_out(msg: "ConnectGroupMessage", uid: int,
             "client_id": msg.client_id if mine else None,
             "reply_to_id": _group_quotes(msg, first, blocked),
             "created_at": msg.created_at,
-            "edited_at": (None if "changed_after" in shown
+            # Not even when, of one that is hidden besides.
+            "edited_at": (None if left_at and (msg.edited_at or "") >= left_at
                           else msg.edited_at),
             "likes": count, "liked": liked},
             (trips or {}).get(msg.id))
@@ -23462,7 +23468,7 @@ def _group_messages_seen(db: Session, mine: "ConnectGroupMember", limit: int,
     low = first if after is None else max(first, after + 1)
     high = (_GROUP_MESSAGE_ID_MAX if before is None
             else min(before - 1, _GROUP_MESSAGE_ID_MAX))
-    if mine.last_message_id is not None:
+    if _keeps_group(mine):
         high = min(high, mine.last_message_id)
     if low > high:
         return []
@@ -26641,16 +26647,20 @@ def _moderate_group(db: Session, group_id: int, report_id: int, action: str,
         raise HTTPException(
             status_code=409,
             detail="This was changed just now. Please look again.")
-    if action == "reset-name" and now:
-        # Nobody chose it, so a report about it would be about nobody.
-        group.name, group.name_set_by_id = GROUP_RESET_NAME, None
-        # Nor may it stay on the chats that people kept.
-        db.query(ConnectGroupMember).filter(
+    if action == "reset-name":
+        # Nor may a bad name stay on the chats that people kept, though the
+        # group may have another by now.
+        changed = bool(db.query(ConnectGroupMember).filter(
             ConnectGroupMember.group_id == group_id,
-            ConnectGroupMember.left_name.isnot(None)).update(
+            ConnectGroupMember.left_name != GROUP_RESET_NAME).update(
                 {"left_name": GROUP_RESET_NAME}, synchronize_session=False)
-        db.add(ConnectGroupMessage(group_id=group_id, kind="system",
-                                   text="goyo_renamed", created_at=_now_str()))
+            or now)
+        if now:
+            # Nobody chose it, so a report about it would be about nobody.
+            group.name, group.name_set_by_id = GROUP_RESET_NAME, None
+            db.add(ConnectGroupMessage(
+                group_id=group_id, kind="system", text="goyo_renamed",
+                created_at=_now_str()))
     elif action == "reset-photo" and now:
         job = _change_group_photo(db, group, None, None, "goyo_photo_removed")
     elif action == "close" and group.closed_at is None:
