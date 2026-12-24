@@ -24,6 +24,7 @@ What must hold now, whichever caller asks (sign-in, the sweep, ledger expiry):
 Every test checks the coin ledger (total_minted == vault + wallets) is exactly
 as it was for held records, and that the current holder's data is still there.
 """
+import json
 import os
 import sys
 import threading
@@ -684,6 +685,266 @@ def test_an_erase_never_runs_for_an_account_that_is_not_deleted(monkeypatch):
         assert _coins(db) == coins
         assert _record(db, rid) == record
         assert _status(db, a) == "Active" and _trips(db, a) == 1
+
+
+# ── An address stored with capitals ──────────────────────────────────────────
+# users.email and the Connect tables did not always lower-case what they were
+# given. The purge lower-cases its address, so a table compared with plain ==
+# kept an older account's rows for good: its one-to-one chats, their keys, and
+# the voice notes and photos only those rows could name.
+
+# Every address column the purge erases by, or takes the address out of.
+_PURGED_ADDRESSES = [
+    (main.ConnectProfile, "user_email"),
+    (main.ConnectMatch, "user_a"), (main.ConnectMatch, "user_b"),
+    (main.ConnectMessage, "sender_email"),
+    (main.ChatKey, "user_email"), (main.UserMasterKey, "user_email"),
+    (main.SwipeAction, "swiper_email"), (main.SwipeAction, "target_email"),
+    (main.IntroMessage, "sender_email"), (main.IntroMessage, "target_email"),
+    (main.ConnectBlock, "blocker_email"), (main.ConnectBlock, "blocked_email"),
+    (main.ConnectImageHash, "user_email"),
+    (main.ConnectNotification, "user_email"),
+    (main.ConnectReport, "reported_email"),
+    (main.ConnectReport, "reporter_email"),
+    (main.MeshReport, "reporter_email"),
+    (main.ConnectMute, "user_email"),
+    (main.NearbyDeviceKey, "user_email"),
+    (main.NearbyKeyChallenge, "user_email"),
+    (main.NearbyPreference, "user_email"),
+    (main.NearbyBlock, "blocker_email"), (main.NearbyBlock, "blocked_email"),
+    (main.NearbyLinkConsent, "uploaded_by"),
+    (main.SafetyReport, "reported_email"),
+    (main.SafetyReport, "reporter_email"),
+    (main.RiskSignal, "subject_email"),
+    (main.ModerationAction, "subject_email"),
+    (main.ModerationAppeal, "user_email"),
+    (main.SupportMessage, "user_email"), (main.SupportThread, "user_email"),
+    (main.PushDevice, "user_email"),
+    (main.LoginCode, "email"), (main.DeletionRequest, "email"),
+    (main.Referral, "referrer_email"), (main.Referral, "referred_email"),
+    (main.Place, "created_by"),
+]
+# Where a row must also name somebody else, or be unique in some other way.
+_OTHER_SIDE = {"user_a": "user_b", "user_b": "user_a",
+               "swiper_email": "target_email", "target_email": "swiper_email",
+               "sender_email": "target_email",
+               "blocker_email": "blocked_email",
+               "blocked_email": "blocker_email",
+               "reporter_email": "reported_email",
+               "reported_email": "reporter_email",
+               "referrer_email": "referred_email",
+               "referred_email": "referrer_email"}
+_UNIQUE = {"ed_pub", "x_pub", "nonce", "blocked_key", "consent_id",
+           "client_report_id", "token"}
+_NUMBERS = {"action_id", "match_id"}
+
+
+_PLANTED = []      # (address, chat id) of every _rows_at call in this test
+
+
+@pytest.fixture(autouse=True)
+def _unplant():
+    """CI's later files count reports, messages and referrals in this same
+    database: what _rows_at made and an erase rightly left must go."""
+    yield
+    if not _PLANTED:
+        return
+    with main.SessionLocal() as db:
+        for address, chat_id in _PLANTED:
+            for model in (main.ConnectMessage, main.ChatKey):
+                db.query(model).filter(model.match_id == chat_id).delete()
+            for model, col in _PURGED_ADDRESSES:
+                db.query(model).filter(getattr(model, col) == address).delete()
+        # An erase keeps reports its account made, without the reporter.
+        for model in (main.ConnectReport, main.MeshReport, main.SafetyReport):
+            db.query(model).filter(
+                model.reporter_email.like("deleted-user%@goyo.invalid"),
+                model.created_at.is_(None)).delete()
+        db.query(main.Place).filter(main.Place.place_name == "Planted").delete()
+        db.commit()
+    _PLANTED.clear()
+
+
+def _rows_at(db, address):
+    """One row in each of those columns, under exactly this spelling, and a
+    chat with a voice note from each side. Returns the chat's id and the
+    storage keys of everything the account uploaded."""
+    for model, col in _PURGED_ADDRESSES:
+        columns = model.__table__.columns.keys()
+        row = {col: address}
+        other = _OTHER_SIDE.get(col)
+        if other in columns:
+            row[other] = _email("friend")
+        row.update({c: uuid.uuid4().hex for c in _UNIQUE & set(columns)})
+        row.update({c: uuid.uuid4().int % 10**9 + 10**9
+                    for c in _NUMBERS & set(columns)})
+        if model is main.Place:
+            row.update(place_name="Planted", status="approved",
+                       latitude=uuid.uuid4().int % 10**6 / 10**5,
+                       longitude=uuid.uuid4().int % 10**6 / 10**5)
+        db.add(model(**row))
+    db.flush()
+    photos = [uuid.uuid4().hex for _ in range(3)]
+    profile = db.query(main.ConnectProfile).filter(
+        main.ConnectProfile.user_email == address).one()
+    profile.main_image_url, profile.profile_image_url, \
+        profile.traveler_image_url = [f"/uploads/{p}.jpg" for p in photos]
+    friend = _email("friend")
+    chat = main.ConnectMatch(user_a=address, user_b=friend)
+    db.add(chat)
+    db.flush()
+    keys = {f"{p}.jpg" for p in photos}
+    for who in (address, friend):
+        voice = f"voice/{uuid.uuid4().hex}.bin"
+        keys.add(voice)
+        db.add(main.ConnectMessage(match_id=chat.id, sender_email=who,
+                                   text="hi", audio_url=f"/uploads/{voice}",
+                                   created_at=main._now_str()))
+        db.add(main.ChatKey(match_id=chat.id, user_email=who,
+                            wrapped_key="k"))
+    db.commit()
+    _PLANTED.append((address, chat.id))
+    return chat.id, keys
+
+
+def _left_at(db, address):
+    """Which of those columns still hold exactly this spelling."""
+    db.expire_all()
+    return {f"{m.__tablename__}.{c}" for m, c in _PURGED_ADDRESSES
+            if db.query(m).filter(getattr(m, c) == address).count()}
+
+
+def _all_columns():
+    return {f"{m.__tablename__}.{c}" for m, c in _PURGED_ADDRESSES}
+
+
+def _chat_left(db, chat_id):
+    return (db.query(main.ConnectMessage).filter(
+                main.ConnectMessage.match_id == chat_id).count(),
+            db.query(main.ChatKey).filter(
+                main.ChatKey.match_id == chat_id).count())
+
+
+def _queued_keys(db, rec_id):
+    return {k for (keys,) in db.query(main.MediaDeletionJob.all_keys).filter(
+                main.MediaDeletionJob.deleted_account_id == rec_id)
+            for k in json.loads(keys)}
+
+
+@pytest.mark.parametrize("spelling", [str.lower, str.title],
+                         ids=["lower", "capitals"])
+def test_an_erase_takes_every_row_however_the_address_was_typed(
+        monkeypatch, spelling):
+    email = spelling(_email("typed"))
+    with main.SessionLocal() as db:
+        a = _account(db, email)
+        rid = _delete(db, email)
+        chat, keys = _rows_at(db, email)
+        bystander = _email("bystander")
+        kept_chat, kept_keys = _rows_at(db, bystander)
+        assert _left_at(db, email) == _all_columns()
+    _at(LATE, monkeypatch)
+    with main.SessionLocal() as db:
+        main.run_deletion_maintenance(db)
+    with main.SessionLocal() as db:
+        assert _status(db, a) is None and _record(db, rid)[1]
+        assert _left_at(db, email) == set()
+        assert _chat_left(db, chat) == (0, 0)
+        queued = _queued_keys(db, rid)
+        assert keys <= queued
+        assert _left_at(db, bystander) == _all_columns()
+        assert _chat_left(db, kept_chat) == (2, 2)
+        assert not kept_keys & queued
+
+
+def test_an_erase_takes_both_profiles_of_an_address_typed_two_ways(monkeypatch):
+    """The unique index on a profile's address tells the spellings apart, so
+    one account can have a profile, with its photos, under each."""
+    email = _email("two-ways").title()
+    with main.SessionLocal() as db:
+        _account(db, email)
+        rid = _delete(db, email)
+        _, old = _rows_at(db, email)
+        _, new = _rows_at(db, email.lower())
+    _at(LATE, monkeypatch)
+    with main.SessionLocal() as db:
+        main.run_deletion_maintenance(db)
+    with main.SessionLocal() as db:
+        assert _left_at(db, email) == _left_at(db, email.lower()) == set()
+        assert old | new <= _queued_keys(db, rid)
+
+
+@pytest.mark.parametrize("mine, theirs", [(str.lower, str.title),
+                                          (str.upper, str.title)],
+                         ids=["lower", "neither-lower"])
+def test_an_erase_leaves_a_case_twins_rows_alone(monkeypatch, legacy_case_twins,
+                                                 mine, theirs):
+    """Two legacy accounts can differ only by case. Ignoring case must not
+    take the other one's rows with it."""
+    email = _email("twin")
+    mine, theirs = mine(email), theirs(email)
+    with main.SessionLocal() as db:
+        a, b = _account(db, mine), _account(db, theirs)
+        rid = _delete(db, mine)
+        chat, keys = _rows_at(db, mine)
+        kept_chat, kept_keys = _rows_at(db, theirs)
+    _at(LATE, monkeypatch)
+    with main.SessionLocal() as db:
+        main.run_deletion_maintenance(db)
+    with main.SessionLocal() as db:
+        assert _status(db, a) is None and _status(db, b) == "Active"
+        assert _left_at(db, mine) == set()
+        assert _chat_left(db, chat) == (0, 0)
+        assert _left_at(db, theirs) == _all_columns()
+        assert _chat_left(db, kept_chat) == (2, 2)
+        queued = _queued_keys(db, rid)
+        assert keys <= queued and not kept_keys & queued
+
+
+def test_purge_without_an_account_refuses_an_address_two_accounts_share(
+        legacy_case_twins):
+    """_account_id does not guess between two mixed-case holders, so it finds
+    none -- which must not read as an address nobody holds."""
+    email = _email("shared")
+    with main.SessionLocal() as db:
+        _account(db, email.title()), _account(db, email.upper())
+        _rows_at(db, email.title())
+        with pytest.raises(RuntimeError):
+            main.purge_personal_data(db, email)
+        db.rollback()
+        assert _left_at(db, email.title()) == _all_columns()
+
+
+def test_erased_travellers_who_reported_the_same_person_do_not_collide(
+        monkeypatch):
+    """Connect keeps one report per reporter and person. Every erased reporter
+    was renamed to the same address, so the second one's erase broke that rule
+    and rolled back, every day, for good."""
+    reported = _email("reported")
+    first, second = _email("first"), _email("second").title()
+    # The second reported them under both spellings of its own address, and
+    # one more reporter was erased before each report had a name of its own.
+    reporters = {main.ANONYMOUS_ACTOR: "earlier", first: "first",
+                 second: "second", second.lower(): "second again"}
+    with main.SessionLocal() as db:
+        accounts = [_account(db, first), _account(db, second)]
+        records = [_delete(db, first), _delete(db, second)]
+        for who, reason in reporters.items():
+            db.add(main.ConnectReport(reporter_email=who, reason=reason,
+                                      reported_email=reported,
+                                      created_at=main._now_str()))
+        db.commit()
+        _PLANTED.append((reported, -1))
+    _at(LATE, monkeypatch)
+    with main.SessionLocal() as db:
+        main.run_deletion_maintenance(db)
+    with main.SessionLocal() as db:
+        assert [_status(db, a) for a in accounts] == [None, None]
+        assert all(_record(db, rid)[1] for rid in records)
+        kept = db.query(main.ConnectReport).filter(
+            main.ConnectReport.reported_email == reported).all()
+        assert {k.reason for k in kept} == set(reporters.values())
+        assert all(k.reporter_email.endswith("@goyo.invalid") for k in kept)
 
 
 # ── Real Postgres: the sweep racing sign-ins ─────────────────────────────────
