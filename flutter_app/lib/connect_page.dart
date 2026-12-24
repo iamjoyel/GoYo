@@ -4605,7 +4605,7 @@ class _ChatsViewState extends State<_ChatsView> {
             ),
           if (_invitations.isNotEmpty) ...[
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.only(top: GoYoSpace.sm, bottom: 8),
               child: Text('Group invitations', style: GoYoType.strong),
             ),
             for (final invitation in _invitations)
