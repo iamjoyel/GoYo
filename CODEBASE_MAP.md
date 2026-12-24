@@ -728,7 +728,22 @@ could not be loaded.
 - `MessageBubble(author:)` is the only difference between the two chats' bubbles.
 - Tests share `test/fake_group_server.dart`, one group that keeps what it is sent.
 
-`test/` — 197 test files (the count read 105 until 2026-12-05, long out of date) plus
+### Shared trips, in the app (social-travel PR 5, 2026-12-24)
+
+| `lib/trips/` | What it does |
+|---|---|
+| `shared_trip.dart` | `SharedTripCard` (total `fromJson`; no `ref` means no longer shared), `SharedTrip` (`payloadToSave`), and the words a trip is told in. Older apps show the message's own text, so it ends in a line asking to update, which `withoutUpdateLine` takes off |
+| `trip_share_api.dart` | The four calls. `share` seals the text for each chat itself, and once more after `key_changed`; one `client_id` per page makes a retry safe |
+| `share_trip_page.dart` | From "Share" on a trip (`TripHeaderBar.onShare`): name, stay (off), friends and groups. The gutter is inside what scrolls, or card shadows are cut off |
+| `trip_card.dart` · `trip_actions.dart` | The card in both chats; open, save, stop sharing. The card is `GroupMessage.trip`, or `trip` on a one-to-one message |
+| `shared_trip_page.dart` | The whole trip. Its map is `ItineraryMapPage(shared: true)`: nothing to complete |
+
+- With the stay hidden a leg can be only its kind, with no times. The trip page,
+  the map and `saved_page.dart` must not fill the gaps with made-up figures.
+- A saved copy is a row in `LocalItineraryStore` with `shared_ref`. Opening one calls
+  `forgetTripAnswers()`, or rebuilding it would use the last trip's stay and diet.
+
+`test/` — 201 test files (the count read 105 until 2026-12-05, long out of date) plus
 `flutter_test_config.dart`, `test/support/contrast.dart` and `test/fixtures/`.
 
 ---
