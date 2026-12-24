@@ -750,7 +750,7 @@ could not be loaded.
 - A saved copy is a row in `LocalItineraryStore` with `shared_ref`. Opening one calls
   `forgetTripAnswers()`, or rebuilding it would use the last trip's stay and diet.
 
-`test/` — 202 test files (the count read 105 until 2026-12-05, long out of date) plus
+`test/` — 203 test files (the count read 105 until 2026-12-05, long out of date) plus
 `flutter_test_config.dart`, `test/support/contrast.dart` and `test/fixtures/`.
 
 ---
