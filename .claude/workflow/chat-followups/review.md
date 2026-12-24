@@ -57,3 +57,24 @@ App suite after it: 2,629 passed, analyze clean.
 Not tried: signing in by hand with a link waiting (the session was put in place
 instead), a real push, the app opening from WhatsApp or WhatsApp's preview, an
 iPhone.
+
+## Added after the owner tried it, 2026-12-24
+
+The owner asked for a small picture of the trip with an outside link, and for
+sharing outside from a held trip message.
+
+- The picture is drawn on the phone and sent as an image beside the words. The
+  link's own page still shows nothing of the trip, so WhatsApp's preview of the
+  bare link does not either.
+- Android only. Some iPhone apps keep the picture and drop the words, and the
+  link is in the words.
+- From a held message only one's own trip can be sent outside, and never with
+  the stay, even where the chat was shown it.
+
+| Severity | Found | Fixed | Open |
+|---|---|---|---|
+| Major | 1 | 1 | |
+
+The picture named the destination as the phone had it. The server leaves one out
+that says where a hidden stay is; the answer to making a link now carries the
+stored destination, and the picture uses that.

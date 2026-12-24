@@ -777,10 +777,10 @@ could not be loaded.
 | `shared_trip.dart` | `SharedTripCard` (total `fromJson`; no `ref` means no longer shared), `SharedTrip` (`payloadToSave`), and the words a trip is told in. Older apps show the message's own text, so it ends in a line asking to update, which `withoutUpdateLine` takes off |
 | `trip_share_api.dart` | The four calls. `share` seals the text for each chat itself, and once more after `key_changed`; one `client_id` per page makes a retry safe |
 | `share_trip_page.dart` | From "Share" on a trip (`TripHeaderBar.onShare`): name, stay (off), friends and groups. The gutter is inside what scrolls, or card shadows are cut off |
-| `trip_card.dart` · `trip_actions.dart` | The card in both chats; open, save, stop sharing. The card is `GroupMessage.trip`, or `trip` on a one-to-one message |
+| `trip_card.dart` · `trip_actions.dart` | The card in both chats; open, save, share outside, stop sharing. The card is `GroupMessage.trip`, or `trip` on a one-to-one message |
 | `shared_trip_page.dart` | The whole trip. Its map is `ItineraryMapPage(shared: true)`: nothing to complete. `byLink`: no Discuss, and a Report of its own |
 | `saved_trip_picker.dart` | The + in both text bars: a saved trip, then the share page with `only:` that chat |
-| `trip_link_api.dart` · `trip_links_section.dart` | Links for outside GoYo: made, listed and stopped on the share page. `WaitingTripLink` keeps one through a sign-in or the making of a card, for a day |
+| `trip_link_api.dart` · `trip_links_section.dart` | Links for outside GoYo: made, listed and stopped on the share page. `trip_outside.dart` hands one to the phone with a picture of the card (Android only: on an iPhone some apps drop the words, and the link with them), and makes one from the traveller's own trip message, never with the stay. The picture's title and destination are the link's, from the server, because the phone's may name a hidden stay. `WaitingTripLink` keeps one through a sign-in or the making of a card, for a day |
 | `trip_link_page.dart` | What a link opens: ask to connect, waiting, no card, gone, or the trip in its place |
 
 - A `/t/<22 characters>` link comes in through `share_links.dart` and

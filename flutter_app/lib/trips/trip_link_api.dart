@@ -15,19 +15,24 @@ class TripLink {
   final String url;
   final String title;
 
+  /// Null when the trip has none, or when it would say where a hidden stay is.
+  final String? destination;
+
   /// When it stops working by itself.
   final DateTime? until;
 
-  const TripLink(this.token, this.url, this.title, this.until);
+  const TripLink(
+      this.token, this.url, this.title, this.destination, this.until);
 
   static TripLink? fromJson(Object? raw) {
     if (raw is! Map) return null;
     final token = raw['token'], url = raw['url'], title = raw['title'];
-    final until = raw['expires_at'];
+    final until = raw['expires_at'], destination = raw['destination'];
     if (token is! String || token.isEmpty || url is! String || url.isEmpty) {
       return null;
     }
     return TripLink(token, url, title is String ? title : 'A trip',
+        destination is String && destination.isNotEmpty ? destination : null,
         until is String ? DateTime.tryParse(until) : null);
   }
 }
@@ -73,10 +78,12 @@ class TripLinkApi {
   static const _goneWords = "This link doesn't work any more";
 
   /// Make a link to a copy of a trip. The same [clientId] again answers with
-  /// the link the first one made.
+  /// the link the first one made. Without a [destination] it is the one in
+  /// [payload], which a trip whose stay was kept back does not have.
   Future<TripLink> make({
     required String clientId,
     required String title,
+    String? destination,
     required ItineraryPlan plan,
     required Map<String, dynamic>? payload,
     required bool includeStay,
@@ -84,7 +91,7 @@ class TripLinkApi {
       TripLink.fromJson(await _groups.connect('POST', '/trip-links', {
         'client_id': clientId,
         'title': title,
-        'destination': ?tripDestination(payload),
+        'destination': ?destination ?? tripDestination(payload),
         'plan': plan.toJson(),
         'payload': ?payload,
         'include_stay': includeStay,

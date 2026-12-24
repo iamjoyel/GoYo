@@ -5789,6 +5789,7 @@ class _ChatScreenState extends State<_ChatScreen> {
           ...tripActions(context, trip,
               messageId: m['id'] as int,
               group: false,
+              origin: rect,
               onStopped: () => _change(
                   m, (now) => now['trip'] = {'shared': false, 'mine': true})),
         if (hasWords && trip == null)

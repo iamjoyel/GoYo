@@ -775,7 +775,10 @@ class _GroupChatPageState extends State<GroupChatPage>
         // Of a chat that is over, only their own is still to be opened.
         if (trip != null && (!over || trip.mine))
           ...tripActions(context, trip,
-              messageId: m.id, group: true, onStopped: _reload),
+              messageId: m.id,
+              group: true,
+              origin: rect,
+              onStopped: _reload),
         if (readable && trip == null)
           PopoverAction(
             icon: Icons.copy_rounded,

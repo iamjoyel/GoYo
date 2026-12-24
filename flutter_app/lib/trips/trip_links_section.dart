@@ -2,13 +2,13 @@
 library;
 
 import 'package:flutter/material.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../app_theme.dart';
 import '../groups/group_api.dart';
 import '../widgets/soft.dart';
 import 'shared_trip.dart';
 import 'trip_link_api.dart';
+import 'trip_outside.dart';
 
 /// A part of the page that shares a trip. Saved trips are only on the phone, so
 /// the server cannot say which one a link was made from: it lists them all.
@@ -16,24 +16,19 @@ class TripLinksSection extends StatefulWidget {
   const TripLinksSection({
     super.key,
     required this.enabled,
+    required this.card,
     required this.content,
     required this.make,
   });
 
   final bool enabled;
 
+  /// What the picture that goes with a link shows.
+  final SharedTripCard card;
+
   /// What [make] would put behind a link now, to tell one link from the next.
   final Object content;
   final Future<TripLink> Function(String clientId) make;
-
-  /// The phone's own share menu, unless a test passes its own.
-  @visibleForTesting
-  static Future<void> Function(String text, Rect? origin) shareText =
-      systemShare;
-
-  static Future<void> systemShare(String text, Rect? origin) => SharePlus
-      .instance
-      .share(ShareParams(text: text, sharePositionOrigin: origin));
 
   @override
   State<TripLinksSection> createState() => _TripLinksSectionState();
@@ -96,6 +91,7 @@ class _TripLinksSectionState extends State<TripLinksSection> {
       _clientId = newClientId();
       _made = null;
     }
+    final card = widget.card;
     setState(() {
       _making = true;
       _problem = null;
@@ -107,8 +103,7 @@ class _TripLinksSectionState extends State<TripLinksSection> {
       if (!(_links ?? const []).any((l) => l.token == link.token)) {
         setState(() => _links = [link, ...?_links]);
       }
-      await TripLinksSection.shareText(
-          'I planned a trip on GoYo. Open it here: ${link.url}', origin);
+      if (mounted) await shareOutside(context, card, link, origin);
     } on GroupFailure catch (e) {
       if (mounted) setState(() => _problem = e.message);
     } catch (_) {
@@ -159,10 +154,11 @@ class _TripLinksSectionState extends State<TripLinksSection> {
             builder: (row) => SoftListRow(
               icon: Icons.ios_share_rounded,
               title: 'Share outside GoYo',
-              subtitle: 'A link for WhatsApp and other apps. It works for 30 '
-                  'days and opens only in GoYo, for people you are connected '
-                  'with. Anybody else sees your first name and photo and can '
-                  'ask to connect.',
+              subtitle: '${sharesPicture ? 'The card above and a link' : 'A link'}'
+                  ', for WhatsApp and other apps. The link works for 30 days '
+                  'and opens only in GoYo, for people you are connected with. '
+                  'Anybody else who opens it sees your first name and photo '
+                  'and can ask to connect.',
               enabled: widget.enabled && !_making,
               onTap: () => _share(row),
               trailing: _making

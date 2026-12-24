@@ -329,24 +329,21 @@ class _ShareTripPageState extends State<ShareTripPage> {
   Widget _header() {
     final days = widget.plan.days;
     final title = _title.text.trim();
+    final card = SharedTripCard(
+      title: title.isEmpty ? 'Your trip' : title,
+      destination: _destination,
+      start: days.isEmpty ? null : DateTime.tryParse(days.first.date),
+      end: days.isEmpty ? null : DateTime.tryParse(days.last.date),
+      days: days.length,
+      coverUrl: widget.coverUrl,
+      shared: true,
+      mine: true,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: GoYoSpace.sm),
-        Center(
-          child: TripCard(
-            trip: SharedTripCard(
-              title: title.isEmpty ? 'Your trip' : title,
-              destination: _destination,
-              start: days.isEmpty ? null : DateTime.tryParse(days.first.date),
-              end: days.isEmpty ? null : DateTime.tryParse(days.last.date),
-              days: days.length,
-              coverUrl: widget.coverUrl,
-              shared: true,
-              mine: true,
-            ),
-          ),
-        ),
+        Center(child: TripCard(trip: card)),
         const SizedBox(height: GoYoSpace.lg),
         SoftField(
           controller: _title,
@@ -384,6 +381,7 @@ class _ShareTripPageState extends State<ShareTripPage> {
           const SizedBox(height: GoYoSpace.xl),
           TripLinksSection(
             enabled: title.isNotEmpty && !_sending,
+            card: card,
             content: (title, _includeStay),
             make: _makeLink,
           ),

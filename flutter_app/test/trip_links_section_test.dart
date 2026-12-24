@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_app/groups/group_api.dart';
 import 'package:flutter_app/services/secure_http.dart' as http;
 import 'package:flutter_app/trips/share_trip_page.dart';
-import 'package:flutter_app/trips/trip_links_section.dart';
+import 'package:flutter_app/trips/shared_trip.dart';
+import 'package:flutter_app/trips/trip_outside.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/testing.dart';
@@ -20,6 +22,8 @@ void main() {
   late List<Map<String, Object?>> links;
   late List<Map<String, dynamic>> made;
   late List<String> stopped, shared;
+  late List<Uint8List?> pictures;
+  late List<SharedTripCard> drawn;
 
   /// Answers in place of the usual, for one call.
   http.Response? Function(http.BaseRequest)? instead;
@@ -30,6 +34,7 @@ void main() {
 
   Map<String, Object?> link(int n, {String title = 'Skye'}) => {
         'token': 'T$n', 'url': 'https://goyonders.com/t/T$n', 'title': title,
+        'destination': 'As the server has it',
         'created_at': '2026-12-20 10:00:00',
         'expires_at': '2027-01-19 10:00:00',
       };
@@ -43,12 +48,21 @@ void main() {
     instead = null;
     cardStatus = 200;
     slow = null;
-    TripLinksSection.shareText = (text, origin) async {
+    pictures = [];
+    drawn = [];
+    sendOutside = (text, picture, origin) async {
       expect(origin, isNotNull);
       shared.add(text);
+      pictures.add(picture);
     };
-    addTearDown(
-        () => TripLinksSection.shareText = TripLinksSection.systemShare);
+    drawTrip = (context, trip) async {
+      drawn.add(trip);
+      return Uint8List.fromList([1, 2, 3]);
+    };
+    addTearDown(() {
+      sendOutside = systemSend;
+      drawTrip = tripPicture;
+    });
     GroupApi.client = MockClient((request) async {
       final path = request.url.path;
       if (path.startsWith('/api/connect/matches/')) {
@@ -103,10 +117,15 @@ void main() {
     expect(made.single['include_stay'], isFalse);
     expect(made.single['title'], contains('Isle of Skye'));
     expect(made.single, isNot(contains('targets')));
-    // Nothing of the trip goes with it.
+    // The words say nothing of the trip. The picture is of the card above.
     expect(shared, [
       'I planned a trip on GoYo. Open it here: https://goyonders.com/t/T100',
     ]);
+    expect(pictures.single, [1, 2, 3]);
+    expect(drawn.single.title, made.single['title']);
+    // The phone's own may say where they are staying.
+    expect(drawn.single.destination, 'As the server has it');
+    expect(drawn.single.when, '12–13 Mar 2027 · 2 days');
     expect(find.text('Until 19 Jan 2027'), findsNothing);
     await tap(tester, find.text('1 working link'));
     expect(find.text('Until 19 Jan 2027'), findsOneWidget);
@@ -144,6 +163,35 @@ void main() {
     expect(made.first['client_id'], made.last['client_id']);
     expect(shared, hasLength(1));
     expect(find.text(GroupFailure.offlineMessage), findsNothing);
+  });
+
+  testWidgets('without a picture the link still goes', (tester) async {
+    drawTrip = (_, _) => throw StateError('no picture');
+    await open(tester);
+    await tap(tester, share);
+    expect(shared, hasLength(1));
+    expect(pictures, [null]);
+  });
+
+  testWidgets('no picture is drawn of a trip that got no link', (tester) async {
+    instead = (request) => request.method == 'POST'
+        ? FakeGroupServer.refuse(400, "The title says where you're staying.")
+        : null;
+    await open(tester);
+    await tap(tester, share);
+    expect(find.text("The title says where you're staying."), findsOneWidget);
+    expect(drawn, isEmpty);
+    expect(shared, isEmpty);
+  });
+
+  testWidgets('an iPhone gets the link alone', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    await open(tester);
+    expect(find.textContaining('The card above'), findsNothing);
+    await tap(tester, share);
+    debugDefaultTargetPlatformOverride = null;
+    expect(shared, hasLength(1));
+    expect(pictures, [null]);
   });
 
   testWidgets('a link is stopped, asked first', (tester) async {

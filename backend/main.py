@@ -24564,17 +24564,21 @@ def _came_by_link(db: Session, link_id: int, uid: int,
                                 opener.user_id == uid).update(
             {"asked_at": asked_at}, synchronize_session=False)
 
-def _trip_link_out(link: "SharedTripLink", title: str) -> dict:
-    """A link as whoever made it is shown it."""
+def _trip_link_out(link: "SharedTripLink", title: str,
+                   destination: Optional[str]) -> dict:
+    """A link as whoever made it is shown it. The app puts `title` and
+    `destination` in the picture it sends along, so they are the stored ones:
+    a destination that says where a hidden stay is was left out (_trip_copy)."""
     return {"token": link.token, "url": f"{SHARE_BASE_URL}/t/{link.token}",
-            "title": title, "created_at": link.created_at,
-            "expires_at": link.expires_at}
+            "title": title, "destination": destination,
+            "created_at": link.created_at, "expires_at": link.expires_at}
 
 def _trip_link_made(db: Session, uid: int, client_id: str) -> Optional[dict]:
     """The answer for the link this account already made with `client_id`, or
     None if it made nothing with it; 409 if that was something else, or a link
     that ended."""
-    trip = db.query(SharedTrip.id, SharedTrip.title).filter(
+    trip = db.query(
+        SharedTrip.id, SharedTrip.title, SharedTrip.destination).filter(
         SharedTrip.owner_id == uid, SharedTrip.client_id == client_id).first()
     if trip is None:
         return None
@@ -24582,7 +24586,7 @@ def _trip_link_made(db: Session, uid: int, client_id: str) -> Optional[dict]:
         SharedTripLink.shared_trip_id == trip.id, _link_works()).first()
     if link is None:
         raise HTTPException(status_code=409, detail="Please try again.")
-    return _trip_link_out(link, trip.title)
+    return _trip_link_out(link, trip.title, trip.destination)
 
 @app.post("/api/connect/trip-links")
 def connect_trip_link_make(data: TripShareSchema, request: Request,
@@ -24625,7 +24629,7 @@ def connect_trip_link_make(data: TripShareSchema, request: Request,
             shared_trip_id=trip.id, token=secrets.token_urlsafe(16),
             created_at=made_at, expires_at=ends_at)
         db.add(link)
-        answer = _trip_link_out(link, trip.title)
+        answer = _trip_link_out(link, trip.title, trip.destination)
         db.commit()
     except IntegrityError:
         # The same request got in first, or a share with this id did.
@@ -24643,8 +24647,8 @@ def connect_trip_links(request: Request, db: Session = Depends(get_db)):
     _caller(request)
     uid = _caller_account(request, db).id
     return {"links": [
-        _trip_link_out(link, title) for link, title in
-        db.query(SharedTripLink, SharedTrip.title)
+        _trip_link_out(link, title, destination) for link, title, destination in
+        db.query(SharedTripLink, SharedTrip.title, SharedTrip.destination)
           .join(SharedTrip, SharedTrip.id == SharedTripLink.shared_trip_id)
           .filter(SharedTrip.owner_id == uid, _link_works())
           .order_by(SharedTripLink.id.desc())]}
