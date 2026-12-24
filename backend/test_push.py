@@ -143,6 +143,22 @@ def test_only_a_message_can_be_a_trip():
         build_message(_TOKEN, "match", {"match_id": 7}))
 
 
+def test_a_match_asked_for_by_a_link_says_which_trip_and_nothing_else():
+    ref = "Abc_-123" * 3
+    plain = build_message(_TOKEN, "match", {"match_id": 7})
+    asked = build_message(_TOKEN, "match", {"match_id": 7, "trip_ref": ref})
+    assert asked["message"]["data"] == {
+        "type": "match", "match_id": "7", "trip_ref": ref}
+    asked["message"]["data"].pop("trip_ref")
+    assert asked == plain
+    for odd in ("a trip to Skye", 7, None, "", {"ref": ref}, "é" * 20):
+        assert build_message(
+            _TOKEN, "match", {"match_id": 7, "trip_ref": odd}) == plain
+    # A message has no use for one.
+    assert build_message(_TOKEN, "message", {"match_id": 7, "trip_ref": ref}) == (
+        build_message(_TOKEN, "message", {"match_id": 7}))
+
+
 def test_intro_shape():
     msg = build_message(_TOKEN, "intro", {})["message"]
     assert msg["notification"] == {"title": "Someone said hi",

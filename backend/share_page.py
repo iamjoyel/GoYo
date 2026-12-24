@@ -1,4 +1,5 @@
 """Share links for a spot: the token, the public page, and the .well-known files.
+And the one page for every link to a trip, which says nothing of the trip.
 
 A shared spot's link is https://goyonders.com/p/<token>. The token is derived
 from the place id with a keyed HMAC, so nothing new is stored, every share of
@@ -22,6 +23,8 @@ _TOKEN_CONTEXT = "goyo-share-place:v1:"
 _KEY_CONTEXT = b"goyo-share-link-key"
 
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
+# A link to a trip has a random one, for fullmatch: secrets.token_urlsafe(16).
+TRIP_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22}")
 _FINGERPRINT_RE = re.compile(r"^([0-9A-F]{2}:){31}[0-9A-F]{2}$")
 _TEAM_ID_RE = re.compile(r"^[A-Z0-9]{10}$")
 
@@ -120,14 +123,35 @@ PAGE_JS = (
 )
 
 
+# For a link to a trip: where the button leads, and nothing by itself, because
+# the page has something to read first. A browser does not hand a tap on its own
+# site to an app, so the button names it.
+TRIP_CSS = PAGE_CSS + ".after{margin:16px 0 0;text-align:center;font-size:14px}"
+TRIP_JS = (
+    "(function(){var m=document.querySelector('main'),"
+    "open=document.querySelector('.open');if(!m||!open)return;"
+    "var ua=navigator.userAgent||'',intent=m.getAttribute('data-intent'),"
+    "ios=m.getAttribute('data-ios');"
+    "if(intent&&/Android/i.test(ua))open.setAttribute('href',intent);"
+    "else if(ios&&(/iPhone|iPad|iPod/.test(ua)||"
+    "(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1)))"
+    "open.setAttribute('href',ios)})();"
+)
+
+
 def _sha256_source(text: str) -> str:
     digest = hashlib.sha256(text.encode("utf-8")).digest()
     return "'sha256-%s'" % base64.b64encode(digest).decode("ascii")
 
 
-CSP = ("default-src 'none'; img-src https: data:; "
-       f"style-src {_sha256_source(PAGE_CSS)}; script-src {_sha256_source(PAGE_JS)}; "
-       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+def _csp(style: str, script: str) -> str:
+    return ("default-src 'none'; img-src https: data:; "
+            f"style-src {_sha256_source(style)}; script-src {_sha256_source(script)}; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+CSP = _csp(PAGE_CSS, PAGE_JS)
+TRIP_CSP = _csp(TRIP_CSS, TRIP_JS)
 
 _GENERIC_DESCRIPTION = "Plan it. Go see it. Find spots worth the trip on GoYo."
 
@@ -144,7 +168,8 @@ def _stores(play_url: str, app_store_url: str) -> str:
 
 
 def _document(*, title: str, description: str, image: str, url: Optional[str],
-              app_store_id: str, main: str, robots: bool) -> str:
+              app_store_id: str, main: str, robots: bool,
+              style: str = PAGE_CSS, script: str = PAGE_JS) -> str:
     head = [
         '<!doctype html><html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -167,11 +192,11 @@ def _document(*, title: str, description: str, image: str, url: Optional[str],
         '<meta property="og:type" content="website">',
         '<meta name="twitter:card" content="summary_large_image">',
         f'<meta name="apple-itunes-app" content="app-id={_e(app_store_id)}">',
-        f"<style>{PAGE_CSS}</style></head><body>",
+        f"<style>{style}</style></head><body>",
         main,
         '<footer>GoYo · plan it, go see it · '
         '<a href="https://goyonders.com">goyonders.com</a></footer>',
-        f"<script>{PAGE_JS}</script></body></html>",
+        f"<script>{script}</script></body></html>",
     ]
     return "".join(head)
 
@@ -183,9 +208,7 @@ def render_place_page(*, name: str, description: Optional[str], image_url: Optio
     name = " ".join((name or "").split()) or "A spot on GoYo"
     preview = _cut(description, 200) or _GENERIC_DESCRIPTION
     text = _cut(description, 300)
-    path = canonical_url.split("://", 1)[-1]
-    intent = (f"intent://{path}#Intent;scheme=https;package={android_package};"
-              f"S.browser_fallback_url={_url_component(play_url)};end")
+    intent = _intent(canonical_url, android_package, play_url)
     photo = (f'<img class="photo" src="{_e(image_url)}" alt="{_e(name)}">'
              if image_url else "")
     main = (
@@ -216,6 +239,45 @@ def render_missing_page(*, play_url: str, app_store_url: str, app_store_id: str,
     )
     return _document(title="GoYo", description=_GENERIC_DESCRIPTION, image=default_image,
                      url=None, app_store_id=app_store_id, main=main, robots=True)
+
+
+def render_trip_page(*, url: Optional[str], play_url: str, app_store_url: str,
+                     app_store_id: str, android_package: str, default_image: str) -> str:
+    """The page for a link to a trip: the same whatever trip it is and whether
+    the link still works, so it takes nothing but the link. `url` is None for one
+    that was cut short on the way."""
+    title = "Someone shared a trip with you on GoYo"
+    text = "Open it in the GoYo app to see the trip. It opens for people who are connected on GoYo."
+    if url:
+        intent = _intent(url, android_package, play_url)
+        main = (
+            f'<main class="card" data-intent="{_e(intent)}" data-ios="{_e(app_store_url)}">'
+            '<div class="body"><p class="eyebrow">Shared from GoYo</p>'
+            f'<h1>{title}</h1><p class="text">{text}</p>'
+            f'<a class="open" href="{_e(url)}">Open in GoYo</a>'
+            + _stores(play_url, app_store_url)
+            + '<p class="text after">Installed GoYo? Come back and tap the link again.</p>'
+            "</div></main>"
+        )
+    else:
+        main = (
+            '<main class="card"><div class="body"><p class="eyebrow">GoYo</p>'
+            "<h1>This link is incomplete</h1>"
+            '<p class="text">Part of it was lost on the way. Ask for it to be sent again.</p>'
+            '<a class="open" href="https://goyonders.com">Explore GoYo</a>'
+            + _stores(play_url, app_store_url)
+            + "</div></main>"
+        )
+    return _document(title=title if url else "GoYo", description=text if url else _GENERIC_DESCRIPTION,
+                     image=default_image, url=url, app_store_id=app_store_id, main=main,
+                     robots=True, style=TRIP_CSS, script=TRIP_JS)
+
+
+def _intent(url: str, android_package: str, play_url: str) -> str:
+    """The address by which Android opens `url` in the app, or else Play."""
+    path = url.split("://", 1)[-1]
+    return (f"intent://{path}#Intent;scheme=https;package={android_package};"
+            f"S.browser_fallback_url={_url_component(play_url)};end")
 
 
 def _url_component(value: str) -> str:
@@ -256,5 +318,5 @@ def aasa_json(team_id: str, bundle_id: str) -> Optional[dict]:
         return None
     return {"applinks": {"details": [{
         "appIDs": [f"{team}.{bundle_id}"],
-        "components": [{"/": "/p/*"}],
+        "components": [{"/": "/p/*"}, {"/": "/t/*"}],
     }]}}

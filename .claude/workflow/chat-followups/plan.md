@@ -101,6 +101,7 @@ Server tests run with `be.sh` (throwaway SQLite and Postgres, live credentials b
 - Verify: each of these, plus: a pass made after the request stays final and is not told; a shadowbanned asker sees "waiting" and reaches nobody.
 
 **15. Reporting a trip opened by link**
+- As built: `POST /api/connect/trips/{ref}/report`, by the trip and not the link, because somebody who opens it from the "New connection" notice has no link at hand. It works for as long as the trip is kept, also after a stop or a block.
 - Files: `main.py` (`POST /api/connect/trip-links/{token}/report`), `test_trip_links.py`, `test_admin_inbox.py`
 - Change: into the Safety queue with the evidence `_trip_evidence` builds. Only for somebody who can open the trip.
 - Verify: the report shows in the Inbox with its title and stops, and never the stay.

@@ -10059,15 +10059,30 @@ def shared_place_page(token: str, db: Session = Depends(get_db)):
         "Content-Security-Policy": share_page.CSP,
         "Cache-Control": "public, max-age=300"})
 
+@app.api_route("/t/{token}", methods=["GET", "HEAD"], include_in_schema=False)
+def shared_trip_page(token: str):
+    """The page a link to a trip opens in a browser, and what link previews
+    read. The same for every token of the right shape, and the token is not
+    looked up: it cannot say whether the link works, still less what it is to."""
+    whole = bool(share_page.TRIP_TOKEN_RE.fullmatch(token))
+    return HTMLResponse(share_page.render_trip_page(
+        url=f"{SHARE_BASE_URL}/t/{token}" if whole else None,
+        play_url=PLAY_STORE_URL, app_store_url=APP_STORE_URL,
+        app_store_id=APP_STORE_ID, android_package=APP_BUNDLE_ID,
+        default_image=SHARE_DEFAULT_IMAGE), status_code=200 if whole else 404,
+        headers={"Content-Security-Policy": share_page.TRIP_CSP,
+                 "Cache-Control": "public, max-age=300"})
+
 @app.get("/.well-known/assetlinks.json", include_in_schema=False)
 def android_asset_links():
-    """Lets Android verify GoYo as the handler for goyonders.com/p/* links."""
+    """Lets Android verify GoYo as the handler for goyonders.com/p/* and /t/*
+    links."""
     return JSONResponse(share_page.assetlinks_json(ANDROID_APP_LINKS),
                         headers={"Cache-Control": "public, max-age=3600"})
 
 @app.get("/.well-known/apple-app-site-association", include_in_schema=False)
 def apple_app_site_association():
-    """Lets iOS open goyonders.com/p/* links in GoYo (served without a
+    """Lets iOS open goyonders.com/p/* and /t/* links in GoYo (served without a
     redirect, as JSON, as Apple requires). A 404 until GOYO_IOS_TEAM_ID is set."""
     body = share_page.aasa_json(IOS_TEAM_ID, APP_BUNDLE_ID)
     if body is None:
@@ -12522,8 +12537,10 @@ def purge_personal_data(db: Session, email: str,
         doomed_media += photos_set
         # Their own trips, wherever else they went. After the groups, because
         # those are locked by now: nobody can be erasing one of them as well.
-        targets, trips = _erase_trips_of(db, owner)
+        targets, trips, links, openers = _erase_trips_of(db, owner)
         targets_gone, trips_gone = targets_gone + targets, trips_gone + trips
+        _n("shared_trip_links", links)
+        _n("shared_trip_link_openers", openers)
     _n("shared_trip_targets", targets_gone)
     _n("shared_trips", trips_gone)
 
@@ -17928,6 +17945,36 @@ class SharedTripTarget(Base):
                          name="_shared_trip_group_uc"),
     )
 
+class SharedTripLink(Base):
+    """A link to a shared trip, for sending outside GoYo. It makes a trip of its
+    own, which was sent to no chat. Whoever opens it still has to be connected
+    with the trip's owner: _trip_link has the whole rule."""
+    __tablename__ = "shared_trip_links"
+    id = Column(Integer, primary_key=True)
+    shared_trip_id = Column(Integer, ForeignKey("shared_trips.id",
+                                                ondelete="CASCADE"),
+                            unique=True, nullable=False)
+    # What the link says, kept from counting like ConnectGroup.ref.
+    token = Column(String, unique=True, nullable=False)
+    created_at = Column(String, nullable=False)
+    expires_at = Column(String, nullable=False)
+    stopped_at = Column(String, nullable=True)
+
+class SharedTripLinkOpener(Base):
+    """Somebody who opened a trip by its link, or asked to connect for it. Lets
+    them read it once they are connected, and goes with the link or with their
+    account."""
+    __tablename__ = "shared_trip_link_openers"
+    id = Column(Integer, primary_key=True)
+    link_id = Column(Integer, ForeignKey("shared_trip_links.id",
+                                         ondelete="CASCADE"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                     index=True, nullable=False)
+    asked_at = Column(String, nullable=True)     # None = connected already
+    __table_args__ = (
+        UniqueConstraint("link_id", "user_id", name="_trip_link_opener_uc"),
+    )
+
 # ── Push notifications: sending ──────────────────────────────────────────────
 # The five things that notify someone -- a match, a chat message, an intro, a
 # team notice, a place not approved -- each write a bell row and tell any open
@@ -19218,9 +19265,11 @@ def _resolve_subject(db: Session, public_id: Optional[str],
         raise HTTPException(status_code=404, detail=f"No such {label}")
     return email
 
-def _refuse_if_unreachable(db: Session, target: "ConnectProfile") -> None:
+def _refuse_if_unreachable(db: Session, target: "ConnectProfile",
+                           by: Optional[str] = None) -> None:
     """404, the answer for a handle nobody has, when `target` has switched
-    themselves off or is under a live Connect restriction.
+    themselves off or is under a live Connect restriction. Being switched off
+    does not count towards `by`, whom they asked to connect with themselves.
 
     A handle outlives the visibility it was handed out under: without this a like
     or an intro still reached someone who had since gone invisible (audit
@@ -19228,10 +19277,15 @@ def _refuse_if_unreachable(db: Session, target: "ConnectProfile") -> None:
     block and a report do not. A shadowbanned traveller stays reachable on purpose:
     their swipes and intros are dropped silently elsewhere, and a refusal here would
     tell the sender what moderation decided."""
-    if (not target.discoverable
-            or _live_action(db, target.user_email, "connect_restricted")
-            or _live_action(db, target.user_email, "suspended")):
+    off = not target.discoverable and not (
+        by and target.user_email.lower() in _trip_askers(db, by))
+    if off or _not_to_be_reached(db, target.user_email):
         raise HTTPException(status_code=404, detail="No such traveller")
+
+def _not_to_be_reached(db: Session, email: str) -> bool:
+    """Whether a live moderation action keeps new people from this account."""
+    return bool(_live_action(db, email, "connect_restricted")
+                or _live_action(db, email, "suspended"))
 
 # ── Daily like limits ────────────────────────────────────────────────────────
 # Two separate budgets, because the two actions mean different things. A deck
@@ -19876,11 +19930,13 @@ def connect_search(email: str, q: str, request: Request, limit: int = 30,
             "profiles": [{**e, **t[3]} for e, t in zip(entries, shown)]}
 
 def _waiting_likes(db: Session, me: str, liker: Optional[str] = None) -> list:
-    """[(card, whether it was a star)] of everybody who liked `me` (their
-    address in lower case), still waits on an answer and may be shown to them,
-    newest first; with `liker`, of that one person at most. The one place that
-    says who that is, for "Liked you" and for the notice of a like alike."""
-    blocked = _blocked_emails(db, me)
+    """[(card, whether it was a star, whether they want to open a trip)] of
+    everybody who liked `me` (their address in lower case), still waits on an
+    answer and may be shown to them, newest first; with `liker`, of that one
+    person at most. The one place that says who that is, for "Liked you" and
+    for the notice of a like alike. Somebody hidden from Discover is shown to
+    whoever they asked by a link (_trip_askers)."""
+    blocked, asked = _blocked_emails(db, me), _trip_askers(db, me)
     answers = db.query(SwipeAction).filter(SwipeAction.swiper_email == me)
     likes = (db.query(SwipeAction)
              .filter(SwipeAction.target_email == me,
@@ -19898,11 +19954,13 @@ def _waiting_likes(db: Session, me: str, liker: Optional[str] = None) -> list:
         p.user_email: p for p in
         db.query(ConnectProfile)
         .filter(ConnectProfile.user_email.in_({r.swiper_email for r in admirers}),
-                ConnectProfile.discoverable == True,
+                or_(ConnectProfile.discoverable == True,
+                    func.lower(ConnectProfile.user_email).in_(asked)),
                 ConnectProfile.shadowbanned == False,
                 func.lower(ConnectProfile.user_email).notin_(
                     _restricted_subjects())).all()}
-    return [(cards[r.swiper_email], r.action == "star") for r in admirers
+    return [(cards[r.swiper_email], r.action == "star",
+             asked.get(r.swiper_email.lower(), False)) for r in admirers
             if r.swiper_email in cards]
 
 @app.get("/api/connect/likes/{email}")
@@ -19924,8 +19982,10 @@ def connect_likes(email: str, request: Request, limit: int = 50,
 
     # A priority like is worth surfacing as one.
     shown = _waiting_likes(db, me)[:max(limit, 1)]
-    out = [{**entry, "starred": starred} for entry, (_, starred) in
-           zip(_discovery_profiles(db, [p for p, _ in shown]), shown)]
+    out = [{**entry, "starred": starred,
+            **({"wants_trip": True} if wants_trip else {})}
+           for entry, (_, starred, wants_trip) in
+           zip(_discovery_profiles(db, [row[0] for row in shown]), shown)]
     return {"count": len(out), "profiles": out}
 
 # ── Nearby: people closest to a live coordinate ──────────────────────────────
@@ -20113,17 +20173,21 @@ def connect_report_message(data: MessageReportSchema, request: Request,
         db.commit()
         return {"status": "received"}
 
-    db.add(ConnectReport(reporter_email=data.reporter_email,
-                         reported_email=other, reason=detail[:500],
-                         created_at=_now_str()))
-    db.commit()
-    reported_profile = db.query(ConnectProfile).filter(
-        ConnectProfile.user_email == other).first()
-    if reported_profile is not None:
-        _apply_trust_penalty(db, reported_profile, TRUST_REPORT_PENALTY)
+    _first_report(db, data.reporter_email, other, detail)
     _audit("system", "message_report", target=other, detail=reason,
            severity="warning")
     return {"status": "received"}
+
+def _first_report(db: Session, reporter: str, reported: str,
+                  detail: str) -> None:
+    """Keep that one person reported another, for the first time, and COMMIT."""
+    db.add(ConnectReport(reporter_email=reporter, reported_email=reported,
+                         reason=detail[:500], created_at=_now_str()))
+    db.commit()
+    reported_profile = db.query(ConnectProfile).filter(
+        ConnectProfile.user_email == reported).first()
+    if reported_profile is not None:
+        _apply_trust_penalty(db, reported_profile, TRUST_REPORT_PENALTY)
 
 # ── Swipe + mutual-opt-in matching ───────────────────────────────────────────
 class SwipeSchema(BaseModel):
@@ -20166,21 +20230,32 @@ def _create_match(db: Session, email_x: str, prof_x: "ConnectProfile",
         db.add(match)
         db.commit()
         db.refresh(match)
+        # Whoever asked for it by a trip's link is told which trip, so that the
+        # notice opens it.
+        trips = {who: {"trip_ref": ref} for who, asked in (
+                     (email_x, ly), (email_y, lx))
+                 if (ref := _trip_asked_for(db, who.lower(), asked))}
         for who, other in ((email_x, prof_y), (email_y, prof_x)):
             payload = pyjson.dumps({
                 "match_id": match.id,
                 "other": _discovery_profile(db, other),
+                **trips.get(who, {}),
             })
             db.add(ConnectNotification(user_email=who, type="match",
                                        payload=payload, created_at=_now_str()))
         db.commit()
-        _push_to_devices(db, [email_x, email_y], "match",
-                         {"match_id": match.id})
+        # Before the push of that kind, each on its own.
+        plain = [who for who in (email_x, email_y) if who not in trips]
+        if plain:
+            _push_to_devices(db, plain, "match", {"match_id": match.id})
+        for who, trip in trips.items():
+            _push_to_devices(db, [who], "match", {"match_id": match.id, **trip})
         for who, other in ((email_x, prof_y), (email_y, prof_x)):
             _connect_ws.push(who, {
                 "type": "match",
                 "match_id": match.id,
                 "other": _discovery_profile(db, other),
+                **trips.get(who, {}),
             })
     return match
 
@@ -20215,7 +20290,8 @@ def connect_swipe(data: SwipeSchema, request: Request,
     swiper = _my_profile_or_404(db, data.swiper_email)
     target = _get_profile_or_404(db, target_email)
     if data.action in ("like", "star"):
-        _refuse_if_unreachable(db, target)    # a pass reaches no one
+        # A pass reaches no one.
+        _refuse_if_unreachable(db, target, by=data.swiper_email)
     # Discover already omits blocked travellers, but this endpoint can be
     # called directly — without this, a block could still be turned into a
     # match.
@@ -21623,17 +21699,20 @@ def _connect_notify_request(db: Session, card_id: int, liker: str) -> None:
     """Tell whoever holds this Connect card that they were liked, and never by
     whom: a bell row, and a push at most every _REQUEST_PUSH_EVERY. Only for a
     like that "Liked you" shows them at this moment (_waiting_likes), and only
-    while their own card can be reached and Connect is open to them.
+    while their own card can be reached, if only by a link to a trip that they
+    made and `liker` opened, and Connect is open to them.
 
     No live event: nothing in the app needs one, as the bell asks by itself."""
     _one_notice_at_a_time(db, card_id)
-    address = (db.query(ConnectProfile.user_email)
-                 .filter(ConnectProfile.id == card_id,
-                         ConnectProfile.discoverable == True,  # noqa: E712
-                         func.lower(ConnectProfile.user_email).notin_(
-                             _restricted_subjects())).scalar())
+    address, shown = (db.query(ConnectProfile.user_email,
+                               ConnectProfile.discoverable)
+                        .filter(ConnectProfile.id == card_id,
+                                func.lower(ConnectProfile.user_email).notin_(
+                                    _restricted_subjects())).first()
+                      or (None, False))
     uid = _account_id(db, address) if address else None
-    if uid is None:
+    if uid is None or not (
+            shown or liker.strip().lower() in _trip_askers(db, address)):
         return
     # Everything else is asked with their address held: the wait for it can be
     # for the like back or the block that settles this one.
@@ -24004,7 +24083,8 @@ def _trip_shared(db: Session, uid: int, email: str,
         except HTTPException:
             message = None
         sent.append(_trip_sent_to(match_id, ref, message))
-    return {"trip": _trip_out(trip), "sent": sent}
+    # One sent to no chat was made for a link, and is no answer to a share.
+    return {"trip": _trip_out(trip), "sent": sent} if sent else None
 
 def _lock_matches(db: Session, match_ids) -> None:
     """Keep these matches, and whose they are, as they are until the transaction
@@ -24080,6 +24160,37 @@ def _trip_copy(data: TripShareSchema,
         raise HTTPException(status_code=400, detail=str(exc))
     return copy, title, destination
 
+def _refuse_other_json(request: Request) -> None:
+    """415 for anything but plain JSON: what else reads as JSON went past
+    MAX_JSON_BODY_BYTES and the cleaning of its text, both of which look for
+    these words."""
+    if "application/json" not in request.headers.get("content-type", ""):
+        raise HTTPException(status_code=415, detail="Unsupported content type")
+
+def _ration_trip_copy(request: Request) -> None:
+    """Count one more copy of a trip, for chats and for a link alike."""
+    _ration("trip_share", request, _TRIP_SHARES_PER_HOUR,
+            _TRIP_SHARES_PER_HOUR, 3600.0)
+    _ration("trip_share_day", request, _TRIP_SHARES_PER_DAY,
+            _TRIP_SHARES_PER_DAY, 86400.0)
+
+def _trip_columns(db: Session, data: TripShareSchema) -> dict:
+    """What a new SharedTrip says, from what the phone sent, or the 400 to send
+    (_trip_copy). Gives the database connection back while it works, so call it
+    with nothing unsaved and before any lock."""
+    known = _trip_places(db, data)
+    db.rollback()
+    copy, title, destination = _trip_copy(data, known)
+    # Approved, so anybody may see it, the sender too (_place_visible).
+    approved = {i for (i,) in db.query(Place.id).filter(
+        Place.id.in_(copy.place_ids), Place.status == "approved")}
+    return {"title": title, "destination": destination,
+            "start_date": copy.start_date, "end_date": copy.end_date,
+            "days": len(copy.plan["days"]),
+            "cover_place_id": next((i for i in copy.place_ids if i in approved),
+                                   None),
+            "copy_json": copy.text}
+
 @app.post("/api/connect/trips")
 def connect_trip_share(data: TripShareSchema, request: Request,
                        db: Session = Depends(get_db)):
@@ -24101,10 +24212,7 @@ def connect_trip_share(data: TripShareSchema, request: Request,
     shared = _trip_shared(db, uid, email, client_id)
     if shared is not None:
         return shared
-    if "application/json" not in request.headers.get("content-type", ""):
-        # Anything else that reads as JSON went past MAX_JSON_BODY_BYTES and
-        # the cleaning of its text, both of which look for these words.
-        raise HTTPException(status_code=415, detail="Unsupported content type")
+    _refuse_other_json(request)
     if not 1 <= len(data.targets) <= _TRIP_CHATS_MAX:
         raise HTTPException(
             status_code=400,
@@ -24112,10 +24220,7 @@ def connect_trip_share(data: TripShareSchema, request: Request,
     if any((t.match_id is None) == (t.group_ref is None) for t in data.targets):
         raise HTTPException(status_code=400,
                             detail="Choose a chat or a group.")
-    _ration("trip_share", request, _TRIP_SHARES_PER_HOUR,
-            _TRIP_SHARES_PER_HOUR, 3600.0)
-    _ration("trip_share_day", request, _TRIP_SHARES_PER_DAY,
-            _TRIP_SHARES_PER_DAY, 86400.0)
+    _ration_trip_copy(request)
 
     texts, match_ids, group_ids = [], [], []
     for target in data.targets:
@@ -24133,13 +24238,7 @@ def connect_trip_share(data: TripShareSchema, request: Request,
             _ration_group_message(request)
             texts.append(_group_text(db, group, target))
 
-    known = _trip_places(db, data)
-    db.rollback()                        # hold no connection while that works
-    copy, title, destination = _trip_copy(data, known)
-    # Approved, so anybody may see it, the sender too (_place_visible).
-    approved = {i for (i,) in db.query(Place.id).filter(
-        Place.id.in_(copy.place_ids), Place.status == "approved")}
-    cover = next((i for i in copy.place_ids if i in approved), None)
+    columns = _trip_columns(db, data)
     people = _people(db, {uid}) if group_ids else {}     # it may commit
     db.rollback()
 
@@ -24159,9 +24258,7 @@ def connect_trip_share(data: TripShareSchema, request: Request,
     now = _now_str()
     trip = SharedTrip(
         ref=secrets.token_urlsafe(16), client_id=client_id, owner_id=uid,
-        title=title, destination=destination, start_date=copy.start_date,
-        end_date=copy.end_date, days=len(copy.plan["days"]),
-        cover_place_id=cover, copy_json=copy.text, created_at=now)
+        created_at=now, **columns)
     chats = []
     for target in data.targets:
         match, group = _trip_chat(db, uid, email, target, lock=True)
@@ -24246,8 +24343,9 @@ def _trip_can_be_read(db: Session, uid: int, caller: str, email: str,
     """Whether this account can read a message now that carries the trip `ref`,
     in a one-to-one chat or in a group: the rules of _match_or_403, _group_for
     and _group_messages_seen, asked of all its chats at once so that every
-    answer takes the same queries. `caller` and `email` are its address, in
-    lower case and as the account spells it."""
+    answer takes the same queries. Or came by a link to it that works, and is
+    connected with whoever made that (_trip_link). `caller` and `email` are its
+    address, in lower case and as the account spells it."""
     trip, target = SharedTrip, SharedTripTarget
     match, group, mine = ConnectMatch, ConnectGroup, ConnectGroupMember
     chats = (
@@ -24266,6 +24364,11 @@ def _trip_can_be_read(db: Session, uid: int, caller: str, email: str,
     # Whoever shared a trip sent every message that carries it.
     closed, blocked = _closed_to(db, email), _blocked_ids(db, caller)
     active = db.query(User.id).filter(User.id == uid, _takes_part()).first()
+    by_link = (_trip_links(db, _address_of(User))
+               .filter(trip.ref == ref, _link_opened_by(uid),
+                       _connected(caller, _address_of(User))).first())
+    if by_link and by_link[0] not in {a.lower() for a in closed}:
+        return active is not None
 
     def readable(owner_id, user_a, user_b) -> bool:
         if user_a is None:                   # in a group
@@ -24279,7 +24382,7 @@ def _trip_can_be_read(db: Session, uid: int, caller: str, email: str,
 def connect_trip_open(ref: str, request: Request,
                       db: Session = Depends(get_db)):
     """The whole of a shared trip, for whoever shared it and for everybody who
-    can read a message now that carries it (_open_trips).
+    can read a message now that carries it (_open_trips) or came by a link.
 
     `plan` and `payload` are the copy, as the app reads and saves a trip of its
     own. `places` is what is known today of the spots in it, each as
@@ -24330,6 +24433,387 @@ def connect_trip_open(ref: str, request: Request,
         "places": [PlaceSchema.from_orm(places[i]).dict(
             exclude={"seed_rating", "seed_count"}) for i in ids if i in places],
     }, headers={"Cache-Control": "private, no-store"})
+
+# ── Shared trips: links to send outside GoYo ─────────────────────────────────
+# https://goyonders.com/t/<token>. Neither the link nor its page says anything
+# of the trip (shared_trip_page), and whoever has it can do one thing with it
+# here: open the trip if they are connected with whoever made it, or else ask to
+# be. The request is Connect's own, as if they had liked them.
+
+_TRIP_LINK_DAYS = 30
+_TRIP_LINK_ASKS_PER_DAY = 10
+_TRIP_LINK_TRIES_PER_HOUR = 120          # to open or ask, whatever the answer
+_NO_SUCH_LINK = "This link doesn't work any more"
+
+def _address_of(account):
+    """An account's address in lower case, as USERS_EMAIL_INDEX has it."""
+    return func.lower(func.trim(account.email))
+
+def _connected(me: str, other):
+    """The condition that the address `me`, in lower case, is matched with
+    `other`, a lower-case address or a column of them."""
+    a, b = func.lower(ConnectMatch.user_a), func.lower(ConnectMatch.user_b)
+    return exists().where(or_(and_(a == me, b == other),
+                              and_(b == me, a == other)))
+
+def _link_works():
+    return and_(SharedTripLink.stopped_at.is_(None),
+                SharedTripLink.expires_at > _now_str())
+
+def _trip_links(db: Session, *columns):
+    """A query of the links that work, each with its SharedTrip and the owner's
+    User, who takes part (_takes_part). It does not ask who wants to know."""
+    return (db.query(*columns).select_from(SharedTripLink)
+              .join(SharedTrip, SharedTrip.id == SharedTripLink.shared_trip_id)
+              .join(User, User.id == SharedTrip.owner_id)
+              .filter(_link_works(), _takes_part()))
+
+def _link_opened_by(uid: int):
+    return exists().where(SharedTripLinkOpener.link_id == SharedTripLink.id,
+                          SharedTripLinkOpener.user_id == uid)
+
+def _trip_askers(db: Session, email: str) -> dict:
+    """{address in lower case: whether a link they asked by still works} of
+    everybody who asked this account to connect by a link of its own."""
+    owner, asker = aliased(User), aliased(User)
+    link, opener = SharedTripLink, SharedTripLinkOpener
+    return {address: bool(works) for address, works in
+            db.query(_address_of(asker), func.max(case((_link_works(), 1),
+                                                       else_=0)))
+              .select_from(owner)
+              .join(SharedTrip, SharedTrip.owner_id == owner.id)
+              .join(link, link.shared_trip_id == SharedTrip.id)
+              .join(opener, opener.link_id == link.id)
+              .join(asker, asker.id == opener.user_id)
+              .filter(_address_of(owner) == email.strip().lower(),
+                      opener.asked_at.isnot(None))
+              .group_by(_address_of(asker))}
+
+def _trip_asked_for(db: Session, asker: str, owner: str) -> Optional[str]:
+    """The ref of the trip that `asker` asked `owner` for last, by a link that
+    works. Both are addresses in lower case."""
+    who, opener = aliased(User), SharedTripLinkOpener
+    return (_trip_links(db, SharedTrip.ref)
+            .join(opener, opener.link_id == SharedTripLink.id)
+            .join(who, who.id == opener.user_id)
+            .filter(_address_of(User) == owner, _address_of(who) == asker,
+                    opener.asked_at.isnot(None))
+            .order_by(opener.asked_at.desc(), opener.id.desc())
+            .limit(1).scalar())
+
+def _no_such_link() -> HTTPException:
+    """The one refusal, whether there is no such link, it ended, or one of the
+    two blocked the other: nobody learns which."""
+    return HTTPException(status_code=404, detail=_NO_SUCH_LINK)
+
+def _trip_link(db: Session, uid: int, caller: str, token: str) -> Tuple[Any, str]:
+    """(the link, what the caller may do with it), or the refusal. That is
+    "open" for whoever made it and everybody connected with them, "waiting" for
+    somebody who asked to be and "ask" for anybody else. Every refusal takes
+    the same queries, but for a sharer whom nobody new may reach."""
+    opener, swipe = SharedTripLinkOpener, SwipeAction
+    owner = _address_of(User)
+    link = (_trip_links(
+                db, SharedTripLink.id, SharedTripLink.created_at,
+                SharedTrip.ref, SharedTrip.owner_id, owner.label("owner"),
+                _connected(caller, owner).label("connected"),
+                and_(exists().where(opener.link_id == SharedTripLink.id,
+                                    opener.user_id == uid,
+                                    opener.asked_at.isnot(None)),
+                     # Taken back since, by a pass, it is no request.
+                     exists().where(swipe.swiper_email == caller,
+                                    func.lower(swipe.target_email) == owner,
+                                    swipe.action != "pass")).label("asked"))
+            .filter(SharedTripLink.token == (
+                token if share_page.TRIP_TOKEN_RE.fullmatch(token) else ""))
+            .first())
+    blocked = _blocked_emails_ci(db, caller)
+    if link is None or link.owner in blocked:
+        raise _no_such_link()
+    if link.connected or link.owner_id == uid:
+        return link, "open"
+    if _not_to_be_reached(db, link.owner):
+        raise _no_such_link()
+    return link, "waiting" if link.asked else "ask"
+
+def _trip_link_answer(db: Session, link, state: str) -> dict:
+    """What the phone is told of a link. Until the trip is theirs to open, who
+    made it, by first name and photo, and nothing of the trip. May commit
+    (_people)."""
+    if state == "open":
+        return {"state": state, "ref": link.ref}
+    person = _people(db, {link.owner_id}).get(link.owner_id)
+    if person is None:                   # with no card, nobody can ask them
+        raise _no_such_link()
+    return {"state": state, "from": {"name": person["name"],
+                                     "photo_url": person["photo_url"]}}
+
+def _came_by_link(db: Session, link_id: int, uid: int,
+                  asked_at: Optional[str] = None) -> None:
+    """Keep that this account came by the link, if it is not kept yet, and when
+    it asked to connect, if it did. Does not commit."""
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as insert_new
+    else:
+        from sqlalchemy.dialects.sqlite import insert as insert_new
+    opener = SharedTripLinkOpener
+    db.execute(insert_new(opener).values(link_id=link_id, user_id=uid)
+               .on_conflict_do_nothing())
+    if asked_at:
+        db.query(opener).filter(opener.link_id == link_id,
+                                opener.user_id == uid).update(
+            {"asked_at": asked_at}, synchronize_session=False)
+
+def _trip_link_out(link: "SharedTripLink", title: str) -> dict:
+    """A link as whoever made it is shown it."""
+    return {"token": link.token, "url": f"{SHARE_BASE_URL}/t/{link.token}",
+            "title": title, "created_at": link.created_at,
+            "expires_at": link.expires_at}
+
+def _trip_link_made(db: Session, uid: int, client_id: str) -> Optional[dict]:
+    """The answer for the link this account already made with `client_id`, or
+    None if it made nothing with it; 409 if that was something else, or a link
+    that ended."""
+    trip = db.query(SharedTrip.id, SharedTrip.title).filter(
+        SharedTrip.owner_id == uid, SharedTrip.client_id == client_id).first()
+    if trip is None:
+        return None
+    link = db.query(SharedTripLink).filter(
+        SharedTripLink.shared_trip_id == trip.id, _link_works()).first()
+    if link is None:
+        raise HTTPException(status_code=409, detail="Please try again.")
+    return _trip_link_out(link, trip.title)
+
+@app.post("/api/connect/trip-links")
+def connect_trip_link_make(data: TripShareSchema, request: Request,
+                           db: Session = Depends(get_db)):
+    """Make a link to a copy of a trip, for sending outside GoYo. The copy is
+    what connect_trip_share would send, and counts as one. `targets` is not
+    looked at. Sent again with the same client_id, it answers with the link it
+    made the first time."""
+    caller, uid = _group_caller(request, db)
+    _refuse_if_restricted(db, caller)
+    client_id = (data.client_id or "").strip()
+    if not _CLIENT_REF_RE.fullmatch(client_id):
+        raise HTTPException(status_code=400, detail="Invalid request key")
+    _ration("trip_share_try", request, _TRIP_TRIES_PER_HOUR,
+            _TRIP_TRIES_PER_HOUR, 3600.0)
+    made = _trip_link_made(db, uid, client_id)
+    if made is not None:
+        return made
+    _refuse_other_json(request)
+    _ration_trip_copy(request)
+    columns = _trip_columns(db, data)
+    db.rollback()
+    # Asked again under the lock, for the reasons connect_trip_share gives.
+    _lock_account(db, uid)
+    made = _trip_link_made(db, uid, client_id)
+    if made is not None:
+        return made
+    _refuse_if_restricted(db, caller)
+    now = datetime.now()
+    # Written as _now_str writes, since the columns are compared as text.
+    made_at, ends_at = (t.strftime("%Y-%m-%d %H:%M:%S") for t in (
+        now, now + timedelta(days=_TRIP_LINK_DAYS)))
+    try:
+        trip = SharedTrip(
+            ref=secrets.token_urlsafe(16), client_id=client_id, owner_id=uid,
+            created_at=made_at, **columns)
+        db.add(trip)
+        db.flush()
+        link = SharedTripLink(
+            shared_trip_id=trip.id, token=secrets.token_urlsafe(16),
+            created_at=made_at, expires_at=ends_at)
+        db.add(link)
+        answer = _trip_link_out(link, trip.title)
+        db.commit()
+    except IntegrityError:
+        # The same request got in first, or a share with this id did.
+        db.rollback()
+        answer = _trip_link_made(db, uid, client_id)
+        if answer is None:
+            raise HTTPException(status_code=409, detail="Please try again.")
+    return answer
+
+@app.get("/api/connect/trip-links")
+def connect_trip_links(request: Request, db: Session = Depends(get_db)):
+    """The caller's own links that work, newest first. The session is all it
+    asks for, and all that stopping one does, for the reason
+    connect_trip_stop gives."""
+    _caller(request)
+    uid = _caller_account(request, db).id
+    return {"links": [
+        _trip_link_out(link, title) for link, title in
+        db.query(SharedTripLink, SharedTrip.title)
+          .join(SharedTrip, SharedTrip.id == SharedTripLink.shared_trip_id)
+          .filter(SharedTrip.owner_id == uid, _link_works())
+          .order_by(SharedTripLink.id.desc())]}
+
+@app.delete("/api/connect/trip-links/{token}")
+def connect_trip_link_stop(token: str, request: Request,
+                           db: Session = Depends(get_db)):
+    """End a link for good. The trip closes to everybody who came by it. Asked
+    again, it answers the same."""
+    _caller(request)
+    uid = _caller_account(request, db).id
+    link_id = (db.query(SharedTripLink.id)
+                 .join(SharedTrip, SharedTrip.id == SharedTripLink.shared_trip_id)
+                 .filter(SharedTrip.owner_id == uid, SharedTripLink.token == (
+                     token if share_page.TRIP_TOKEN_RE.fullmatch(token) else ""))
+                 .scalar())
+    if link_id is None:
+        raise _no_such_link()
+    db.query(SharedTripLink).filter(
+        SharedTripLink.id == link_id, SharedTripLink.stopped_at.is_(None)
+        ).update({"stopped_at": _now_str()}, synchronize_session=False)
+    db.commit()
+    return {"ok": True}
+
+@app.post("/api/connect/trip-links/{token}/open")
+def connect_trip_link_open(token: str, request: Request,
+                           db: Session = Depends(get_db)):
+    """What the caller may do with a link (_trip_link), and with "open" the ref
+    of the trip, which connect_trip_open then gives them for as long as the
+    link works and they stay connected."""
+    caller, uid = _group_caller(request, db)
+    _ration("trip_link", request, _TRIP_LINK_TRIES_PER_HOUR,
+            _TRIP_LINK_TRIES_PER_HOUR, 3600.0)
+    link, state = _trip_link(db, uid, caller, token)
+    if state == "open" and link.owner_id != uid:
+        try:
+            _came_by_link(db, link.id, uid)
+            db.commit()
+        except IntegrityError:           # it was erased a moment ago
+            db.rollback()
+            raise _no_such_link() from None
+    return _trip_link_answer(db, link, state)
+
+@app.post("/api/connect/trip-links/{token}/ask")
+@_one_at_a_time
+def connect_trip_link_ask(token: str, request: Request,
+                          db: Session = Depends(get_db)):
+    """Ask whoever made the link to connect. It is a like, and does what one
+    does, with a daily limit of its own and three differences, for making a
+    link is asking to be asked. It reaches somebody who is hidden from Discover.
+    It shows them a caller who is. And a pass on the caller from before the link
+    does not count; one from after it is final, and the caller is not told."""
+    caller, uid = _group_caller(request, db)
+    _refuse_if_restricted(db, caller)
+    _ration("trip_link", request, _TRIP_LINK_TRIES_PER_HOUR,
+            _TRIP_LINK_TRIES_PER_HOUR, 3600.0)
+    link, state = _trip_link(db, uid, caller, token)
+    answer = _trip_link_answer(db, link, state)          # it may commit
+    if state != "ask":
+        return answer
+    # The address first and then the account, as an address change takes them.
+    _hold_account_address(db, uid, caller)
+    _lock_account(db, uid)
+    opener, swipe = SharedTripLinkOpener, SwipeAction
+    now = _now_str()
+    if db.query(opener.id).filter(
+            opener.user_id == uid, opener.link_id != link.id,
+            opener.asked_at.startswith(now[:10])
+            ).count() >= _TRIP_LINK_ASKS_PER_DAY:
+        raise HTTPException(
+            status_code=429,
+            detail=(f"You can ask up to {_TRIP_LINK_ASKS_PER_DAY} people a day "
+                    "to connect through a link. Try again tomorrow."))
+    me = _my_profile_or_404(db, caller)
+    target = db.query(ConnectProfile).filter(
+        func.lower(ConnectProfile.user_email) == link.owner).first()
+    if target is None:
+        raise _no_such_link()
+    theirs = db.query(swipe).filter(swipe.swiper_email == target.user_email,
+                                    swipe.target_email == caller).first()
+    if (theirs is not None and theirs.action == "pass"
+            and theirs.created_at < link.created_at):
+        db.delete(theirs)
+        theirs = None
+    mine = db.query(swipe).filter(
+        swipe.swiper_email == caller,
+        swipe.target_email == target.user_email).first()
+    if mine is None:
+        db.add(swipe(swiper_email=caller, target_email=target.user_email,
+                     action="like", created_at=now, source="link"))
+    elif mine.action == "pass":
+        mine.action, mine.created_at, mine.source = "like", now, "link"
+    liked = theirs is not None and theirs.action in ("like", "star")
+    at_once = liked and not me.shadowbanned and not target.shadowbanned
+    target_id, target_email = target.id, target.user_email
+    try:
+        _came_by_link(db, link.id, uid, asked_at=now)
+        db.commit()
+    except IntegrityError:               # the link was erased, or the same
+        db.rollback()                    # request got in first
+        link, state = _trip_link(db, uid, caller, token)
+        return _trip_link_answer(db, link, state)
+    if at_once:
+        _create_match(db, caller, me, target_email, target)
+        return _trip_link_answer(db, link, "open")
+    _connect_notify_request(target_id, caller)
+    return {**answer, "state": "waiting"}
+
+@app.post("/api/connect/trips/{ref}/report")
+def connect_trip_report(ref: str, data: GroupMessageReportSchema,
+                        request: Request, db: Session = Depends(get_db)):
+    """Report a trip that the caller came by with a link. One in a chat is
+    reported with the message that carries it. Stopping the link or a block does
+    not get in the way, so whoever is about to be reported has no way out; the
+    answer gives nothing of the trip."""
+    caller, uid = _group_caller(request, db)
+
+    def came_by():
+        owner = _address_of(User)
+        return (db.query(SharedTripLink.shared_trip_id,
+                         SharedTripLink.created_at, User.email)
+                  .join(SharedTrip,
+                        SharedTrip.id == SharedTripLink.shared_trip_id)
+                  .join(User, User.id == SharedTrip.owner_id)
+                  .filter(SharedTrip.ref == sanitize_text(ref).strip(),
+                          _link_opened_by(uid), _connected(caller, owner))
+                  .first())
+
+    found = came_by()
+    if found is not None:
+        # Until the report is saved, for the reason connect_report_message has.
+        other = found.email.strip().lower()
+        _lock_matches(db, [i for i, who in _match_ids_of(db, caller).items()
+                           if who == other])
+        found = came_by()
+    if found is None:
+        raise _trip_not_found()
+    if not _report_rate_ok(caller):
+        return {"status": "received"}    # as connect_report answers
+    reported = found.email
+    note, reason = (sanitize_text(text or "").encode("utf-8", "replace")
+                    .decode().strip()[:500] for text in (data.note, data.reason))
+    try:
+        _feed_safety_queue(
+            db, source="connect", reporter=caller, reason=reason,
+            reported_email=reported, note=note or reason,
+            context="Trip opened by a link", trip=_trip_evidence(db, found))
+        earlier = db.query(ConnectReport).filter(
+            ConnectReport.reporter_email == caller,
+            ConnectReport.reported_email == reported).first()
+        detail = f"{reason} — {note}" if note else reason
+        if earlier:
+            earlier.reason = detail[:500]
+            db.commit()
+        else:
+            _first_report(db, caller, reported, detail)
+    except Exception as exc:  # noqa: BLE001 -- answered below
+        (_report_hits.get(caller) or [0]).pop()
+        db.rollback()
+        # Not the error itself, which quotes both addresses and the note.
+        log.error("[trips] report not saved: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Your report was not saved. Please try again.") from None
+    _audit("system", "trip_report", target=reported,
+           detail=_reason_word(reason), severity="warning")
+    return {"status": "received"}
+
+# ── Shared trips: stopping one in a chat ─────────────────────────────────────
 
 def _stop_trip(db: Session, chat, chat_id: int, message_id: int) -> bool:
     """Stop sharing the trip that this message carries, there and nowhere else;
@@ -24445,9 +24929,21 @@ def _trip_evidence(db: Session, msg) -> Optional[Tuple[str, str]]:
 _TRIPS_AT_ONCE = 1000
 
 def _sent_nowhere():
-    """Whether a SharedTrip has no target. It gets all of them in the commit
-    that makes it, so one that has none now never will have."""
-    return ~exists().where(SharedTripTarget.shared_trip_id == SharedTrip.id)
+    """Whether a SharedTrip has no target and no link. It gets all of them in
+    the commit that makes it, so one that has none now never will have."""
+    return and_(
+        ~exists().where(SharedTripTarget.shared_trip_id == SharedTrip.id),
+        ~exists().where(SharedTripLink.shared_trip_id == SharedTrip.id))
+
+def _erase_trip_links(db: Session, link_ids) -> Tuple[int, int]:
+    """Erase these links and who came by them. Returns (links, openers). Does
+    not commit."""
+    opener = SharedTripLinkOpener
+    openers = db.query(opener).filter(opener.link_id.in_(link_ids)).delete(
+        synchronize_session=False)
+    return db.query(SharedTripLink).filter(
+        SharedTripLink.id.in_(link_ids)).delete(
+            synchronize_session=False), openers
 
 def _erase_trip_targets(db: Session, chats) -> Tuple[int, int]:
     """Erase the targets in these chats, which are being erased, and every trip
@@ -24465,21 +24961,34 @@ def _erase_trip_targets(db: Session, chats) -> Tuple[int, int]:
         SharedTrip.id.in_(ids), _sent_nowhere()).delete(
             synchronize_session=False)
 
-def _erase_trips_of(db: Session, uid: int) -> Tuple[int, int]:
-    """Erase the trips this account shared, from every chat they are in. The
-    messages that carried them are the caller's. Returns (targets, trips). Does
-    not commit."""
+def _erase_trips_of(db: Session, uid: int) -> Tuple[int, int, int, int]:
+    """Erase the trips this account shared, from every chat they are in and with
+    every link to them, and that it came by the links of others. The messages
+    that carried them are the caller's. Returns (targets, trips, links,
+    openers). Does not commit."""
     mine = SharedTrip.owner_id == uid
+    link, opener = SharedTripLink, SharedTripLinkOpener
+    links = [i for (i,) in db.query(link.id).join(
+        SharedTrip, SharedTrip.id == link.shared_trip_id).filter(mine)]
+    # All of them locked first, in one order: two who opened each other's links
+    # may be erased at the same moment, and each would wait for the other.
+    (db.query(opener.id).filter(or_(opener.user_id == uid,
+                                    opener.link_id.in_(links)))
+       .order_by(opener.id).with_for_update().all())
+    openers = db.query(opener).filter(opener.user_id == uid).delete(
+        synchronize_session=False)
+    links, others = _erase_trip_links(db, links)
     targets = db.query(SharedTripTarget).filter(
         SharedTripTarget.shared_trip_id.in_(select(SharedTrip.id).where(mine))
         ).delete(synchronize_session=False)
-    return targets, db.query(SharedTrip).filter(mine).delete(
-        synchronize_session=False)
+    trips = db.query(SharedTrip).filter(mine).delete(synchronize_session=False)
+    return targets, trips, links, openers + others
 
 def _unshared_trips(db: Session, after: int, until: str):
     """Of the next _TRIPS_AT_ONCE trip ids above `after`: those sent nowhere, or
-    stopped by `until` everywhere they were sent."""
-    trip, target = SharedTrip, SharedTripTarget
+    stopped by `until` everywhere they were sent, a link that ended by itself
+    included."""
+    trip, target, link = SharedTrip, SharedTripTarget, SharedTripLink
     # A range of ids, said of both columns, for the reasons
     # _groups_without_admin gives.
     return db.query(trip.id).filter(
@@ -24488,7 +24997,12 @@ def _unshared_trips(db: Session, after: int, until: str):
                         target.shared_trip_id > after,
                         target.shared_trip_id <= after + _TRIPS_AT_ONCE,
                         or_(target.revoked_at.is_(None),
-                            target.revoked_at > until))).order_by(trip.id)
+                            target.revoked_at > until)),
+        ~exists().where(link.shared_trip_id == trip.id,
+                        link.shared_trip_id > after,
+                        link.shared_trip_id <= after + _TRIPS_AT_ONCE,
+                        func.coalesce(link.stopped_at, link.expires_at) > until)
+        ).order_by(trip.id)
 
 def _erase_unshared_trip(db: Session, trip_id: int) -> int:
     """Erase one that _unshared_trips found, and COMMIT. Returns 1, or 0 when it
@@ -24499,6 +25013,11 @@ def _erase_unshared_trip(db: Session, trip_id: int) -> int:
         target.shared_trip_id == trip_id).with_for_update(skip_locked=True)]
     db.query(target).filter(target.id.in_(free)).delete(
         synchronize_session=False)
+    # Nobody asks by a link that ended, and an erasure that takes one of those
+    # who did waits for nothing that is held here.
+    _erase_trip_links(db, [i for (i,) in db.query(SharedTripLink.id).filter(
+        SharedTripLink.shared_trip_id == trip_id).with_for_update(
+            skip_locked=True)])
     erased = db.query(SharedTrip).filter(
         SharedTrip.id == trip_id, _sent_nowhere()).delete(
             synchronize_session=False)
@@ -24507,7 +25026,8 @@ def _erase_unshared_trip(db: Session, trip_id: int) -> int:
 
 def erase_unshared_trips(db: Session) -> int:
     """The daily sweep: erase every trip that no chat is left of, and every one
-    that was stopped everywhere shared_trip.STOPPED_KEPT_DAYS ago or more. Until
+    that was stopped everywhere shared_trip.STOPPED_KEPT_DAYS ago or more, or
+    whose link ended that long ago. Until
     then it is kept for a report about it. The messages stay, and their cards go
     on saying that it is no longer shared (_trip_card). Each is committed by
     itself. Returns how many."""
