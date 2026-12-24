@@ -37,7 +37,7 @@ from trails.osm_path import osm_route as trails_osm_route
 from trails.summary import summarise as trails_summarise
 from trails.timing import hike_minutes as trails_hike_minutes
 from trails.timing import normalise_terrain as trails_normalise_terrain
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, Index, UniqueConstraint, CheckConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, exists, select, literal, cast, tuple_, union
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, Index, UniqueConstraint, CheckConstraint, ForeignKey, Table, Text, case, text, func, and_, or_, not_, exists, select, literal, cast, tuple_, union
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Session, relationship, selectinload, joinedload, aliased
@@ -2385,6 +2385,18 @@ class SupportIdentity(Base):
     display_name = Column(String, nullable=False)
     enabled = Column(Boolean, default=True)
     is_default = Column(Boolean, default=False)
+    sort_order = Column(Integer, default=0)
+    created_at = Column(String)
+    updated_at = Column(String, nullable=True)
+
+class SupportSavedReply(Base):
+    """An answer admins send often, kept ready to put in the reply box. The
+    panel fills `{name}` in before it is sent, so nothing here is ever sent as
+    it stands. A brand-new TABLE, so it must NOT appear in _ADDITIVE_COLUMNS."""
+    __tablename__ = "support_saved_replies"
+    id = Column(Integer, primary_key=True)
+    title = Column(String, nullable=False)
+    text = Column(Text, nullable=False)
     sort_order = Column(Integer, default=0)
     created_at = Column(String)
     updated_at = Column(String, nullable=True)
@@ -13950,24 +13962,26 @@ def get_photo_review(actor: str = Depends(admin_actor),
             .filter(or_(VisitPhoto.moderation_status == "pending",
                         VisitPhoto.id.in_(list(reasons) or [-1])))
             .order_by(VisitPhoto.id.desc()).limit(200).all())
-    out = []
-    for p, place_name in rows:
-        info = _moderation_info(p)
-        out.append({
-            "id": p.id, "place_id": p.place_id, "place_name": place_name,
-            "image_url": p.image_url, "created_at": p.created_at,
-            "user_id": p.user_id, "pending": p.moderation_status == "pending",
-            "hidden": p.moderation_status == "hidden",
-            "verdict": info.get("verdict"), "client": info.get("client"),
-            "flags": info.get("flags") or [],
-            "scores": info.get("scores"),
-            "reports": sum(reasons.get(p.id, {}).values()),
-            "report_reasons": [
-                {"reason": label, "count": reasons[p.id][key]}
-                for key, label in PHOTO_REPORT_REASONS.items()
-                if key in reasons.get(p.id, {})],
-        })
-    return out
+    return [_photo_review_item(p, place_name, reasons.get(p.id, {}))
+            for p, place_name in rows]
+
+
+def _photo_review_item(p, place_name, reasons: dict) -> dict:
+    """One photo as a reviewer is shown it, here and in the inbox. `reasons`
+    is {reason key: how many open reports give it}."""
+    info = _moderation_info(p)
+    return {
+        "id": p.id, "place_id": p.place_id, "place_name": place_name,
+        "image_url": p.image_url, "created_at": p.created_at,
+        "user_id": p.user_id, "pending": p.moderation_status == "pending",
+        "hidden": p.moderation_status == "hidden",
+        "verdict": info.get("verdict"), "client": info.get("client"),
+        "flags": info.get("flags") or [],
+        "scores": info.get("scores"),
+        "reports": sum(reasons.values()),
+        "report_reasons": [
+            {"reason": label, "count": reasons[key]}
+            for key, label in PHOTO_REPORT_REASONS.items() if key in reasons]}
 
 
 def _photo_for_review(db: Session, photo_id: int) -> VisitPhoto:
@@ -14674,6 +14688,304 @@ def _case_attention(db: Session) -> dict:
     return {"new": new, "urgent": urgent, "total": total}
 
 
+# ── the inbox ────────────────────────────────────────────────────────────────
+# One list of everything an admin works through, whichever table it lives in:
+# general support threads, photo cases, reports about people, appeals, and
+# photos the safety check is holding. The tables stay apart -- their
+# permissions, evidence rules and audit trails differ -- and only the reading
+# is joined.
+#
+# Each kind answers a query ordered the same way, so a page is the first
+# page * size rows of each, merged. That is exact, and bounded by the page
+# rather than by the tables.
+INBOX_PAGE_SIZE = 50
+INBOX_MAX_PAGE = 40
+
+# kind -> the GET its page always needed. A role that may not open that is not
+# told the kind exists.
+INBOX_KINDS = {"message": "/api/admin/support",
+               "case": "/api/admin/cases",
+               "report": "/api/admin/safety/reports",
+               "appeal": "/api/admin/safety/appeals",
+               "photo": "/api/admin/photo-review"}
+INBOX_VIEWS = {"todo": tuple(INBOX_KINDS),
+               "mine": ("message", "case", "report"),
+               "messages": ("message",),
+               "reports": ("case", "report", "appeal"),
+               "photos": ("photo",)}
+
+# How an item sorts: urgent, then waiting (longest first), then in hand
+# (latest first). To do is the first two.
+_INBOX_URGENT, _INBOX_WAITING, _INBOX_IN_HAND = 0, 1, 2
+
+
+def _aware_iso(stamp, utc: bool) -> Optional[str]:
+    """A stored timestamp with its zone, in UTC.
+
+    These tables are written by two clocks and none says which: photos and
+    cases with utcnow(), everything else with now(). They agree on the server
+    and differ by the offset on a developer's machine, so each caller names
+    its own. Without a zone a browser would read every one as local.
+    """
+    try:
+        when = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt_timezone.utc) if utc else when.astimezone()
+    return when.astimezone(dt_timezone.utc).isoformat()
+
+
+def _inbox_order(query, rank, since):
+    """Rank, then the longest wait first -- or, for what is already in hand,
+    the latest activity first. Each CASE is NULL for a whole rank at once, so
+    where a database sorts NULLs never matters."""
+    return query.order_by(rank.asc(),
+                          case((rank != _INBOX_IN_HAND, since)).asc(),
+                          case((rank == _INBOX_IN_HAND, since)).desc())
+
+
+def _inbox_narrow(query, view, state, rank, finished, assignee, actor):
+    """The part of the filter every kind shares."""
+    if state == "done":
+        query = query.filter(finished)
+    elif view == "todo":
+        query = query.filter(rank != _INBOX_IN_HAND)
+    else:
+        query = query.filter(not_(finished))
+    if view == "mine":
+        query = query.filter(func.lower(assignee) == (actor or "").lower())
+    return query
+
+
+def _inbox_like(term: str) -> str:
+    return "%" + _like_escape(term) + "%"
+
+
+def _inbox_messages(db, view, state, actor, q):
+    unread = _support_unread_case()
+    threads = (db.query(SupportMessage.user_email.label("email"),
+                        func.min(SupportMessage.id).label("id"),
+                        func.max(SupportMessage.created_at).label("last_at"),
+                        func.sum(unread).label("unread"),
+                        func.min(case((unread == 1, SupportMessage.created_at)))
+                            .label("waiting_at"))
+               .filter(SupportMessage.conversation_id.is_(None))
+               .group_by(SupportMessage.user_email).subquery())
+    waiting = threads.c.unread > 0
+    rank = case((waiting, _INBOX_WAITING), else_=_INBOX_IN_HAND)
+    since = func.coalesce(threads.c.waiting_at, threads.c.last_at)
+    status = func.coalesce(SupportThread.status, "Open")
+    query = (db.query(threads.c.email, threads.c.id, threads.c.unread,
+                      since.label("since"), rank.label("rank"),
+                      status.label("status"), SupportThread.assignee_email,
+                      User.user_name)
+             .select_from(threads)
+             .outerjoin(SupportThread,
+                        SupportThread.user_email == threads.c.email)
+             .outerjoin(User, User.email == threads.c.email))
+    query = _inbox_narrow(query, view, state, rank,
+                          # Written to again after it was resolved: not finished.
+                          and_(status == "Resolved", not_(waiting)),
+                          SupportThread.assignee_email, actor)
+    if q:
+        like = _inbox_like(q)
+        query = query.filter(or_(threads.c.email.ilike(like, escape="\\"),
+                                 User.user_name.ilike(like, escape="\\")))
+
+    def items(rows):
+        previews = _support_previews(db, [r.email for r in rows])
+        return [{"kind": "message", "id": r.id, "rank": r.rank,
+                 "since": _aware_iso(r.since, utc=False),
+                 "title": r.user_name or r.email,
+                 "line": previews.get((r.email, None), ""),
+                 "status": r.status, "assignee_email": r.assignee_email,
+                 "unread": int(r.unread or 0), "email": r.email}
+                for r in rows]
+    return _inbox_order(query, rank, since), items
+
+
+def _inbox_cases(db, view, state, actor, q):
+    unread = (db.query(SupportConversation.case_id.label("case_id"),
+                       func.count(SupportMessage.id).label("n"),
+                       func.min(SupportMessage.created_at).label("at"))
+              .join(SupportMessage, SupportMessage.conversation_id
+                    == SupportConversation.id)
+              .filter(_support_unread_case() == 1)
+              .group_by(SupportConversation.case_id).subquery())
+    status = _case_status_expr()
+    waiting = unread.c.n.isnot(None)
+    solved = status.in_(CASE_SOLVED)
+    rank = case((and_(_case_priority_expr() == "Urgent", not_(solved)),
+                 _INBOX_URGENT),
+                (or_(_case_wants_attention(), waiting), _INBOX_WAITING),
+                else_=_INBOX_IN_HAND)
+    since = case((unread.c.at.isnot(None), unread.c.at),
+                 (rank == _INBOX_IN_HAND,
+                  func.coalesce(PhotoReport.updated_at, PhotoReport.created_at)),
+                 else_=PhotoReport.created_at)
+    reporter, owner = aliased(User), aliased(User)
+    query = (db.query(PhotoReport, unread.c.n.label("unread"),
+                      unread.c.at.label("unread_at"),
+                      since.label("since"), rank.label("rank"))
+             .select_from(PhotoReport)
+             .outerjoin(unread, unread.c.case_id == PhotoReport.id)
+             .outerjoin(VisitPhoto, VisitPhoto.id == PhotoReport.photo_id)
+             .outerjoin(reporter, reporter.id == PhotoReport.reporter_id)
+             .outerjoin(owner, owner.id == func.coalesce(
+                 PhotoReport.owner_id, VisitPhoto.user_id)))
+    query = _inbox_narrow(query, view, state, rank,
+                          and_(solved, not_(waiting)),
+                          PhotoReport.assignee_email, actor)
+    if q:
+        like = _inbox_like(q)
+        found = [PhotoReport.case_ref == q.upper(),
+                 PhotoReport.place_name.ilike(like, escape="\\"),
+                 reporter.user_name.ilike(like, escape="\\"),
+                 owner.user_name.ilike(like, escape="\\")]
+        # "#12": how a case from before references is named.
+        if q.startswith("#") and q[1:].isdigit() and len(q) < 12:
+            found.append(PhotoReport.id == int(q[1:]))
+        query = query.filter(or_(*found))
+
+    def items(rows):
+        labels = _category_labels(db)
+        return [{"kind": "case", "id": r.id, "rank": rank_,
+                 # An unread message is stamped by the other clock.
+                 "since": _aware_iso(at, utc=unread_at is None),
+                 "title": r.place_name or "No spot recorded",
+                 "line": labels.get(r.reason, r.reason),
+                 "ref": _case_label(r), "status": _case_status_of(r),
+                 "assignee_email": r.assignee_email, "unread": n or 0}
+                for r, n, unread_at, at, rank_ in rows]
+    return _inbox_order(query, rank, since), items
+
+
+def _inbox_reports(db, view, state, actor, q):
+    rank = case((SafetyReport.status == "Open", _INBOX_WAITING),
+                else_=_INBOX_IN_HAND)
+    since = SafetyReport.created_at
+    query = db.query(SafetyReport, rank.label("rank"))
+    query = _inbox_narrow(query, view, state, rank,
+                          SafetyReport.status.in_(("Actioned", "Dismissed")),
+                          SafetyReport.assigned_to, actor)
+    if q:
+        # The reported side only, as on the Safety page: finding a report by
+        # who filed it would undo the masking of that column.
+        query = query.filter(or_(
+            SafetyReport.reported_email.ilike(_inbox_like(q), escape="\\"),
+            SafetyReport.reported_key.like(_like_escape(q.lower()) + "%",
+                                           escape="\\")))
+
+    def items(rows):
+        return [{"kind": "report", "id": r.id, "rank": rank_,
+                 "since": _aware_iso(r.created_at, utc=False),
+                 "title": r.reason or "Report", "line": r.source,
+                 "status": r.status, "assignee_email": r.assigned_to}
+                for r, rank_ in rows]
+    return _inbox_order(query, rank, since), items
+
+
+def _inbox_appeals(db, view, state, actor, q):
+    rank = case((ModerationAppeal.status == "Open", _INBOX_WAITING),
+                else_=_INBOX_IN_HAND)
+    since = ModerationAppeal.created_at
+    query = (db.query(ModerationAppeal, User.user_name, rank.label("rank"))
+             .outerjoin(User, User.email == ModerationAppeal.user_email))
+    query = _inbox_narrow(query, view, state, rank,
+                          ModerationAppeal.status != "Open", None, actor)
+    if q:
+        like = _inbox_like(q)
+        query = query.filter(or_(
+            ModerationAppeal.user_email.ilike(like, escape="\\"),
+            User.user_name.ilike(like, escape="\\")))
+
+    def items(rows):
+        full = _appeal_items(db, [r for r, _, _ in rows])
+        return [{"kind": "appeal", "id": r.id, "rank": rank_,
+                 "since": _aware_iso(r.created_at, utc=False),
+                 "title": name or r.user_email, "line": r.text or "",
+                 "status": r.status, "assignee_email": None, "appeal": item}
+                for (r, name, rank_), item in zip(rows, full)]
+    return _inbox_order(query, rank, since), items
+
+
+def _inbox_photos(db, view, state, actor, q):
+    query = (db.query(VisitPhoto, Place.place_name)
+             .outerjoin(Place, Place.id == VisitPhoto.place_id)
+             # Decided photos are not kept as finished work: approving one
+             # makes it a photo like any other.
+             .filter(_photos_waiting(db) if state != "done"
+                     else literal(False)))
+    if q:
+        query = query.filter(
+            Place.place_name.ilike(_inbox_like(q), escape="\\"))
+
+    def items(rows):
+        return [{"kind": "photo", "id": p.id, "rank": _INBOX_WAITING,
+                 "since": _aware_iso(p.created_at, utc=True),
+                 "title": place or f"Place #{p.place_id}", "line": "",
+                 "status": "Held", "assignee_email": None,
+                 "photo": _photo_review_item(p, place, {})}
+                for p, place in rows]
+    return query.order_by(VisitPhoto.created_at.asc()), items
+
+
+_INBOX_READERS = {"message": _inbox_messages, "case": _inbox_cases,
+                  "report": _inbox_reports, "appeal": _inbox_appeals,
+                  "photo": _inbox_photos}
+
+
+def _inbox_kinds_for(role: str) -> list:
+    return [kind for kind, path in INBOX_KINDS.items()
+            if admin_roles.allows(role, "GET", path)]
+
+
+def _inbox_todo_count(db: Session, role: str) -> int:
+    return sum(_INBOX_READERS[kind](db, "todo", "open", None, "")[0]
+               .order_by(None).count() for kind in _inbox_kinds_for(role))
+
+
+@app.get("/api/admin/inbox")
+def admin_inbox(request: Request, view: str = "todo", state: str = "open",
+                kind: str = "", q: str = "", page: int = 1,
+                actor: str = Depends(require_perm("case.view")),
+                db: Session = Depends(get_db)):
+    """One page of the work waiting, across every kind this role may open.
+
+    `view` is a tab of the page, `state` is open or done, `kind` narrows to
+    one kind, and `q` finds a name, a case reference or a place. `todo` is the
+    whole To do count, whatever is being shown.
+    """
+    if view not in INBOX_VIEWS or state not in ("open", "done") \
+            or (kind and kind not in INBOX_KINDS):
+        raise HTTPException(status_code=400, detail="Unknown filter")
+    role = admin_role_of(request)
+    page = max(1, min(page, INBOX_MAX_PAGE))
+    term = (q or "").strip()[:100]
+    total, found = 0, []
+    for name in _inbox_kinds_for(role):
+        if name not in INBOX_VIEWS[view] or (kind and kind != name):
+            continue
+        query, items = _INBOX_READERS[name](db, view, state, actor, term)
+        total += query.order_by(None).count()
+        found += items(query.limit(page * INBOX_PAGE_SIZE).all())
+
+    def place(item):
+        at = (datetime.fromisoformat(item["since"]).timestamp()
+              if item["since"] else 0)
+        return (item["rank"], -at if item["rank"] == _INBOX_IN_HAND else at,
+                item["kind"], item["id"])
+    found.sort(key=place)
+    start = (page - 1) * INBOX_PAGE_SIZE
+    return {"items": [dict({k: v for k, v in item.items() if k != "rank"},
+                           urgent=item["rank"] == _INBOX_URGENT,
+                           waiting=item["rank"] != _INBOX_IN_HAND)
+                      for item in found[start:start + INBOX_PAGE_SIZE]],
+            "total": total, "page": page, "page_size": INBOX_PAGE_SIZE,
+            "todo": _inbox_todo_count(db, role)}
+
+
 # ── the bell ─────────────────────────────────────────────────────────────────
 # What the panel's one at-a-glance signal is made of. GET /api/admin/attention
 # replaces the two requests the bell used to make -- this and the whole
@@ -14713,19 +15025,17 @@ def _since(db, column, mark_id, waiting):
 
 
 def _photos_waiting(db: Session):
-    """Traveller photos an admin still has to look at: held by the safety
-    check, or reported and not yet settled.
+    """Traveller photos the safety check is holding for an admin.
 
-    The same predicate GET /api/admin/photo-review lists by -- as a COUNT.
-    That route builds up to 200 rows with a join and a per-photo reason map,
-    which is the right shape for a queue page and far too much for a number
-    polled every minute.
+    Not the reported ones, although GET /api/admin/photo-review lists both: a
+    report is a photo case, with the photo's decision on it, so counting the
+    photo as well would show one piece of work twice.
     """
     reported = (db.query(PhotoReport.photo_id)
                 .filter(PhotoReport.closed_at.is_(None),
                         PhotoReport.photo_id.isnot(None)))
-    return or_(VisitPhoto.moderation_status == "pending",
-               VisitPhoto.id.in_(reported))
+    return and_(VisitPhoto.moderation_status == "pending",
+                VisitPhoto.id.notin_(reported))
 
 
 def _attention_counts(db: Session, role: str, mark) -> dict:
@@ -14754,7 +15064,9 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
     arrive looking the same.
     """
     out: dict = {}
-    dot = 0
+    # The inbox's own To do count, so the bell and the page it opens can never
+    # disagree. Feedback and deletions have pages of their own and are added.
+    dot = _inbox_todo_count(db, role)
 
     # Casework: every role has it (_CASEWORK, and Read-only reads everything).
     cases = _case_attention(db)
@@ -14764,7 +15076,6 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
     if cases_since is not None:
         cases["since_seen"] = cases_since
     out["cases"] = cases
-    dot += cases["total"]
 
     # One conversation per waiting traveller, general and case alike: the bell
     # is not the list and has no `kind` to narrow by.
@@ -14775,7 +15086,6 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
              .distinct().subquery())
     unread = db.query(func.count()).select_from(pairs).scalar() or 0
     out["support"] = {"unread": unread}
-    dot += unread
 
     if admin_roles.allows(role, "GET", "/api/admin/photo-review"):
         in_queue = _photos_waiting(db)
@@ -14786,16 +15096,6 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
         if since is not None:
             photos["since_seen"] = since
         out["photos"] = photos
-        # A reported photo is on two lists at once: its case, counted above,
-        # and the review queue. Deciding either closes both, so the dot
-        # counts it once. The rows still give each page's own figure, as they
-        # do for a case that is New and Urgent together.
-        in_a_counted_case = (db.query(PhotoReport.photo_id)
-                             .filter(_case_wants_attention(),
-                                     PhotoReport.photo_id.isnot(None)))
-        dot += (db.query(func.count(VisitPhoto.id))
-                .filter(in_queue, VisitPhoto.id.notin_(in_a_counted_case))
-                .scalar() or 0)
 
     # Safety's two queues: reports about people, and appeals against what was
     # done. "Open" is nobody having picked it up, and is what both tabs open
@@ -14813,7 +15113,6 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
             if since is not None:
                 group["since_seen"] = since
             out[name] = group
-            dot += group["open"]
 
     # The rest of the panel: Super Admin and Read-only only. A Moderator sent
     # to /api/admin/stats or /api/admin/feedback collects a 403, so a row
@@ -15494,6 +15793,95 @@ def admin_update_support_identity(
            detail=", ".join(sorted(data.model_fields_set)))
     return {"identity": _identity_item(row)}
 
+
+# ── Saved replies ───────────────────────────────────────────────────────────
+SAVED_REPLY_MAX = 50
+
+
+class SavedReplySchema(BaseModel):
+    title: Optional[str] = None
+    text: Optional[str] = None
+    sort_order: Optional[int] = None
+
+
+def _saved_reply_item(r) -> dict:
+    return {"id": r.id, "title": r.title, "text": r.text,
+            "sort_order": r.sort_order or 0}
+
+
+def _saved_reply_text(raw) -> str:
+    text = sanitize_text(raw or "").strip()
+    if not text or len(text) > SUPPORT_MAX_LEN:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Write the reply, up to {SUPPORT_MAX_LEN} characters")
+    return text
+
+
+@app.get("/api/admin/saved-replies")
+def admin_saved_replies(actor: str = Depends(require_perm("case.view")),
+                        db: Session = Depends(get_db)):
+    rows = db.query(SupportSavedReply).order_by(
+        SupportSavedReply.sort_order, SupportSavedReply.id).all()
+    return {"replies": [_saved_reply_item(r) for r in rows]}
+
+
+@app.post("/api/admin/saved-replies")
+def admin_add_saved_reply(
+        data: SavedReplySchema,
+        actor: str = Depends(require_perm("settings.moderation")),
+        db: Session = Depends(get_db)):
+    title = _settings_label(data.title, "title")
+    text = _saved_reply_text(data.text)
+    count, last = db.query(func.count(SupportSavedReply.id),
+                           func.max(SupportSavedReply.sort_order)).one()
+    if count >= SAVED_REPLY_MAX:
+        raise HTTPException(status_code=400,
+                            detail=f"{SAVED_REPLY_MAX} saved replies is the most")
+    row = SupportSavedReply(title=title, text=text, sort_order=(last or 0) + 1,
+                            created_at=datetime.now().isoformat())
+    db.add(row)
+    db.commit()
+    _audit(actor, "saved_reply_add", target=title)
+    return {"reply": _saved_reply_item(row)}
+
+
+@app.patch("/api/admin/saved-replies/{reply_id}")
+def admin_update_saved_reply(
+        reply_id: int, data: SavedReplySchema,
+        actor: str = Depends(require_perm("settings.moderation")),
+        db: Session = Depends(get_db)):
+    row = db.get(SupportSavedReply, reply_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such saved reply")
+    if data.title is not None:
+        row.title = _settings_label(data.title, "title")
+    if data.text is not None:
+        row.text = _saved_reply_text(data.text)
+    if data.sort_order is not None:
+        row.sort_order = data.sort_order
+    row.updated_at = datetime.now().isoformat()
+    db.commit()
+    _audit(actor, "saved_reply_update", target=row.title,
+           detail=", ".join(sorted(data.model_fields_set)))
+    return {"reply": _saved_reply_item(row)}
+
+
+@app.delete("/api/admin/saved-replies/{reply_id}")
+def admin_delete_saved_reply(
+        reply_id: int,
+        actor: str = Depends(require_perm("settings.moderation")),
+        db: Session = Depends(get_db)):
+    """Deleted outright, unlike a sender name: messages keep their own words
+    and nothing points back here."""
+    row = db.get(SupportSavedReply, reply_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such saved reply")
+    title = row.title
+    db.delete(row)
+    db.commit()
+    _audit(actor, "saved_reply_delete", target=title)
+    return {"status": "deleted"}
 
 
 @app.get("/api/app/places/{place_id}/hours")
@@ -26118,16 +26506,21 @@ def admin_appeals(status: str = "", page: int = 1, page_size: int = 25,
     page = max(1, int(page))
     rows = (query.order_by(ModerationAppeal.id.desc())
                  .offset((page - 1) * page_size).limit(page_size).all())
+    return {"items": _appeal_items(db, rows),
+            "total": total, "page": page, "page_size": page_size}
+
+
+def _appeal_items(db: Session, rows: list) -> list:
+    """Appeals with the action each is against, here and in the inbox."""
     actions = {a.id: a for a in db.query(ModerationAction).filter(
         ModerationAction.id.in_([r.action_id for r in rows] or [0]))}
-    return {"items": [{"id": r.id, "user_email": r.user_email, "text": r.text,
-                       "status": r.status, "created_at": r.created_at,
-                       "decided_by": r.decided_by, "decided_at": r.decided_at,
-                       "decision_note": r.decision_note,
-                       "action": (_action_item(actions[r.action_id])
-                                  if r.action_id in actions else None)}
-                      for r in rows],
-            "total": total, "page": page, "page_size": page_size}
+    return [{"id": r.id, "user_email": r.user_email, "text": r.text,
+             "status": r.status, "created_at": r.created_at,
+             "decided_by": r.decided_by, "decided_at": r.decided_at,
+             "decision_note": r.decision_note,
+             "action": (_action_item(actions[r.action_id])
+                        if r.action_id in actions else None)}
+            for r in rows]
 
 
 class AppealDecisionSchema(BaseModel):

@@ -104,6 +104,9 @@ _CASEWORK = [
     (_ANY, r"/api/admin/support(/.*)?"),
     (_GET, r"/api/admin/report-categories"),
     (_GET, r"/api/admin/support-identities"),
+    # The inbox answers only the kinds of work this role could open.
+    (_GET, r"/api/admin/inbox"),
+    (_GET, r"/api/admin/saved-replies"),
     (_GET, r"/api/admin/feedback/assignees"),
 ]
 
