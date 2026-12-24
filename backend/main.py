@@ -8843,6 +8843,23 @@ def admin_support_thread(email: str, db: Session = Depends(get_db)):
 class SupportThreadUpdateSchema(BaseModel):
     status: Optional[str] = None
     assignee_email: Optional[str] = None
+    read_to: Optional[int] = None       # see _settle_unread
+
+
+def _settle_unread(db: Session, which, read_to: Optional[int]) -> None:
+    """Finished without a reply: a traveller's "Thank you!" needs none, and
+    until this only a reply took it off the waiting list.
+
+    `read_to` is the newest message the admin had on screen. One that arrives
+    while they press Resolve is later than that and goes on waiting. A panel
+    that sends none settles nothing, as before.
+    """
+    if read_to:
+        (db.query(SupportMessage)
+           .filter(which, SupportMessage.id <= read_to,
+                   SupportMessage.sender == "user",
+                   SupportMessage.read.isnot(True))
+           .update({SupportMessage.read: True}, synchronize_session=False))
 
 # ROUTE ORDER: this is a second /api/admin/support/{email} route and is bound
 # by exactly the same rule as the GET above -- a literal
@@ -8914,6 +8931,10 @@ def admin_update_support_thread(email: str, data: SupportThreadUpdateSchema,
         # that kept its stamp still reads as closed to anything counting
         # resolutions.
         row.resolved_at = now if status == "Resolved" else None
+        if status == "Resolved":
+            _settle_unread(db, and_(SupportMessage.user_email == address,
+                                    SupportMessage.conversation_id.is_(None)),
+                           data.read_to)
     if sets_assignee:
         row.assignee_email = assignee
     row.updated_at = now
@@ -15247,6 +15268,15 @@ class CaseUpdateSchema(BaseModel):
     assignee_email: Optional[str] = None
     note: Optional[str] = None
     escalate: bool = False
+    read_to: Optional[int] = None       # see _settle_unread
+
+
+def _settle_case_unread(db: Session, report, read_to: Optional[int]) -> None:
+    """Only once the case is solved, whether or not this is what solved it."""
+    if _case_status_of(report) in CASE_SOLVED:
+        _settle_unread(db, SupportMessage.conversation_id.in_(
+            select(SupportConversation.id)
+            .where(SupportConversation.case_id == report.id)), read_to)
 
 
 @app.patch("/api/admin/cases/{case_id}")
@@ -15302,6 +15332,7 @@ def admin_update_case(case_id: int, data: CaseUpdateSchema,
         if changed:
             note = None
             changes.append(f"status {data.status}")
+        _settle_case_unread(db, report, data.read_to)
     if data.priority is not None and data.priority != (report.priority
                                                         or "Normal"):
         _case_event(db, report, actor, "priority", report.priority or "Normal",
@@ -15466,6 +15497,7 @@ def admin_case_account_action(case_id: int, data: CaseAccountActionSchema,
 
 class CaseDuplicateSchema(BaseModel):
     of: str
+    read_to: Optional[int] = None       # see _settle_unread
 
 
 def _case_id_from(db: Session, value) -> Optional[int]:
@@ -15505,6 +15537,7 @@ def admin_case_duplicate(case_id: int, data: CaseDuplicateSchema,
         return _admin_case_view(db, report)
     report.duplicate_of = target.id
     _changed, line = _set_case_status(db, report, "Closed", actor)
+    _settle_case_unread(db, report, data.read_to)
     _case_event(db, report, actor, "duplicate", None, _case_label(target))
     _case_event(db, target, actor, "duplicate_added", None, _case_label(report))
     report.updated_at = target.updated_at = datetime.utcnow().isoformat()

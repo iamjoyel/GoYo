@@ -16,3 +16,8 @@ export const FILES_PER_MESSAGE = 3;
 
 /** `SUPPORT_MAX_LEN` and `CASE_NOTE_MAX`, both 2000 on the server. */
 export const MESSAGE_MAX = 2000;
+
+/** A photo case has two, one per traveller, and they must never be mixed. */
+export interface CaseDrafts { reporter: Draft; owner: Draft }
+
+export const EMPTY_CASE_DRAFTS: CaseDrafts = { reporter: EMPTY_DRAFT, owner: EMPTY_DRAFT };

@@ -1959,6 +1959,25 @@ describe('the photo decision', () => {
     if (times) expect(mocks.updateCase).toHaveBeenCalledWith(OPEN_ID, { status: 'Resolved' });
   });
 
+  it('settles what was said in either conversation, and only when solving', async () => {
+    const press = userEvent.setup();
+    const talk = (id: number, message_id: number) => conversation({
+      id, messages: [message({ id: message_id, sender: 'user', text: `Said ${message_id}`, read: false })] });
+    const solved = (status: 'New' | 'Resolved') => detail({
+      case: record({ id: OPEN_ID, status, solved: status === 'Resolved' }),
+      conversations: { reporter: talk(1, 41), owner: talk(2, 57) } });
+    mocks.caseDetail.mockResolvedValue(solved('New'));
+    mocks.updateCase.mockResolvedValue(solved('Resolved'));
+    renderCase(String(OPEN_ID), [...REMOVE, 'case.manage']);
+    await openCase();
+    fireEvent.change(screen.getByLabelText('Priority'), { target: { value: 'High' } });
+    await waitFor(() => expect(mocks.updateCase).toHaveBeenLastCalledWith(OPEN_ID, { priority: 'High' }));
+    await press.click(await caseView().findByRole('button', { name: 'Mark as read' }));
+    expect(mocks.updateCase).toHaveBeenLastCalledWith(OPEN_ID, { status: 'Resolved', read_to: 57 });
+    await press.click(button('Reopen'));
+    expect(mocks.updateCase).toHaveBeenLastCalledWith(OPEN_ID, { status: 'Under Review' });
+  });
+
   it('keeps the decision on screen when only the resolving fails', async () => {
     const press = userEvent.setup();
     mocks.casePhotoAction.mockResolvedValue(detail({ photo: photo({ state: 'visible' }) }));
@@ -2472,7 +2491,7 @@ describe("the action on the photo owner's account", () => {
     await take(press, 'Restrict photos', 'Restrict their photos');
 
     await waitFor(() => expect(caseView().getByText('Still in force')).toBeInTheDocument());
-    expect(caseView().getByText(/photos_restricted ·/)).toBeInTheDocument();
+    expect(caseView().getByText(/photos restricted ·/)).toBeInTheDocument();
     // The timeline came back with it, which is the other half a patched copy
     // of the case would have been wrong about.
     expect(caseView().getByText(/acted on the photo owner's account: photos_restricted \(7 days\)/))

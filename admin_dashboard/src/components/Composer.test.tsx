@@ -126,6 +126,7 @@ describe('the reply box', () => {
       files: ['a', 'b', 'c', 'd'].map(n => picture(`${n}.png`)) } });
     expect(await screen.findByText('c.png')).toBeInTheDocument();
     expect(screen.queryByText('d.png')).toBeNull();
+    expect(mocks.uploadSupportFile).toHaveBeenCalledTimes(3);
     expect(toasts.error).toHaveBeenCalledWith(expect.stringMatching(/at most 3/));
     await press.click(button('Remove b.png'));
     await press.click(button('Send'));

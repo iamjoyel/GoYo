@@ -394,24 +394,12 @@ describe('support conversations', () => {
     expect(note).toMatchObject({ id: 4, text: 'called them' });
   });
 
-  it('patches a case conversation by id and answers with the whole view', async () => {
-    const view = {
-      conversation: {
-        id: 12, ref: 'GC-000012', status: 'Resolved' as const, assignee_email: 'admin@goyo.com',
-        created_at: '2026-12-01T09:00:00', resolved_at: '2026-12-09T09:00:00',
-        party: 'reporter' as const, user_id: 7, user_name: 'ana', user_status: 'active',
-      },
-      case: null, messages: [], notes: [],
-    };
-    respond = async config => ({ ...reply(config, 200), data: view });
-
-    expect(await api.updateConversation(12, { status: 'Resolved' })).toEqual(view);
-    expect(last().method).toBe('patch');
-    // The conversation's own path. The by-address path the pre-cases inbox
-    // patched would resolve a traveller's general thread instead, leaving
-    // the case conversation open while the page showed it resolved.
-    expect(last().url).toBe(`${ADMIN}/support/conversations/12`);
-    expect(JSON.parse(last().data)).toEqual({ status: 'Resolved' });
+  it('sends a general reply with whatever it carries, and always some text', async () => {
+    respond = async config => ({ ...reply(config, 200), data: { status: 'sent' } });
+    await api.supportReply('ana@example.com', { identity: 'goyo_team', file_tokens: ['t1'] });
+    // The route's `text` is required, so a picture alone still sends one.
+    expect(JSON.parse(last().data)).toEqual({
+      email: 'ana@example.com', text: '', identity: 'goyo_team', file_tokens: ['t1'] });
   });
 });
 

@@ -263,6 +263,58 @@ def test_a_resolved_thread_comes_back_when_they_write_again():
     assert _inbox(view="messages", state="done")["items"] == []
 
 
+def _patch(url, **body):
+    r = client.patch(url, headers=_h(SUPER), json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_resolving_a_thread_settles_what_the_admin_had_read_and_no_more():
+    """A "Thank you!" needs no reply. One that lands while the button is being
+    pressed was never read by anyone."""
+    read = _message(at=1, text="Thank you!")
+    late = _message(at=2, text="Oh, one more thing")
+    _message(ARUN, at=0)
+    _patch(f"/api/admin/support/{MIRA}", status="Resolved", read_to=read)
+    waiting = {i["title"]: i["unread"] for i in _inbox()["items"]}
+    assert waiting == {"Mira": 1, "Arun": 1}
+    _patch(f"/api/admin/support/{MIRA}", status="Resolved", read_to=late)
+    assert _titles(_inbox()) == ["Arun"]
+    assert _titles(_inbox(view="messages", state="done")) == ["Mira"]
+
+
+def test_resolving_a_thread_touches_nobody_elses_and_none_of_their_cases():
+    _message(ARUN, at=0)
+    _case_unread(_case("Their case", status="Under Review"), at=1)
+    _message(at=2)
+    _patch(f"/api/admin/support/{MIRA}", status="Resolved", read_to=10 ** 9)
+    assert set(_titles(_inbox())) == {"Arun", "Their case"}
+
+
+@pytest.mark.parametrize("body", [
+    {"assignee_email": SUPER, "read_to": 10 ** 9},
+    {"status": "Open", "read_to": 10 ** 9},
+    {"status": "Resolved"}])          # a panel from before this
+def test_nothing_else_settles_a_message(body):
+    _message(at=1)
+    _patch(f"/api/admin/support/{MIRA}", **body)
+    assert _titles(_inbox()) == ["Mira"]
+
+
+def test_solving_a_case_settles_both_of_its_conversations_only():
+    case, other = _case("This one"), _case("Another", status="Resolved")
+    _case_unread(case, at=1)
+    _case_unread(case, at=2, party="owner")
+    _case_unread(other, at=3)
+    _patch(f"/api/admin/cases/{case}", status="Under Review", read_to=10 ** 9)
+    assert _inbox(q="This one")["items"][0]["unread"] == 2     # not solved yet
+    _patch(f"/api/admin/cases/{case}", status="Resolved", read_to=10 ** 9)
+    assert _titles(_inbox()) == ["Another"]
+    # Written to after it was solved: read, and still solved.
+    _patch(f"/api/admin/cases/{other}", status="Resolved", read_to=10 ** 9)
+    assert _inbox()["items"] == []
+
+
 def test_a_case_conversation_is_its_case_and_never_a_message_as_well():
     _case_unread(_case(), at=3)
     assert [i["kind"] for i in _inbox()["items"]] == ["case"]

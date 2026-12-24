@@ -168,12 +168,12 @@ p  { color: var(--muted); }
 
 .page {
   padding: 28px;
-  max-width: 1280px;
+  max-width: 1440px;
   width: 100%;
   margin: 0 auto;
 }
 
-.page-header { margin-bottom: 24px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.page-header { margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .page-header p { margin-top: 4px; font-size: 0.875rem; }
 .page-actions { display: flex; gap: 10px; flex-shrink: 0; }
 
@@ -247,7 +247,7 @@ p  { color: var(--muted); }
 .btn-success { background: var(--success-tint); color: var(--success); border-color: rgba(52, 211, 153, 0.25); }
 .btn-success:hover:not(:disabled) { background: var(--success); color: #06281c; }
 
-.btn-sm { padding: 6px 12px; font-size: 0.8rem; }
+.btn-sm { min-height: 32px; padding: 5px 12px; font-size: 0.8rem; }
 
 .icon-btn {
   display: grid;
@@ -345,7 +345,7 @@ textarea.input { resize: vertical; }
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding: 16px 20px;
+  padding: 13px 20px;
   border-bottom: 1px solid var(--border);
   /* Panel headers carry a title plus controls (search, filters, buttons).
      Without wrapping, the title was the thing that gave, breaking a two-word
@@ -451,7 +451,7 @@ textarea.input { resize: vertical; }
 .panel-scroll-sm thead th { position: sticky; top: 0; z-index: 1; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th {
-  padding: 12px 20px;
+  padding: 9px 14px;
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.07em;
@@ -462,7 +462,7 @@ th {
   white-space: nowrap;
 }
 td {
-  padding: 14px 20px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   font-size: 0.875rem;
   vertical-align: middle;
@@ -498,6 +498,11 @@ tbody tr:last-child td { border-bottom: none; }
 .badge-accent  { background: var(--surface-3); color: var(--muted); }
 .badge-warning { background: var(--surface-3); color: var(--warning); }
 .badge-danger  { background: var(--surface-3); color: var(--danger); }
+
+/* The first and last cells keep the panel's own gutter, so a table still
+   lines up with the heading above it. */
+th:first-child, td:first-child { padding-left: 20px; }
+th:last-child, td:last-child { padding-right: 20px; }
 
 /* ---------- Dropdown menu ---------- */
 .dropdown { position: relative; }
@@ -843,7 +848,7 @@ tbody tr:last-child td { border-bottom: none; }
    this is the one page that is not a column of panels. */
 .inbox {
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-columns: 364px minmax(0, 1fr);
   height: calc(100dvh - var(--topbar-h));
   margin: -28px calc(50% - (100vw - var(--sidebar-w)) / 2);
   width: calc(100vw - var(--sidebar-w));
@@ -853,7 +858,7 @@ tbody tr:last-child td { border-bottom: none; }
 .inbox-top { display: flex; align-items: center; justify-content: space-between; padding: 16px 12px 8px 20px; }
 .inbox-search { margin: 0 16px; }
 .inbox-search .input { border-color: transparent; }
-.inbox-tabs { display: flex; gap: 2px; padding: 10px 12px 8px; overflow-x: auto; flex-shrink: 0; }
+.inbox-tabs { display: flex; padding: 10px 12px 8px; overflow-x: auto; flex-shrink: 0; scrollbar-width: none; }
 .inbox-tabs button {
   min-height: 32px; padding: 4px 9px; border: 0; border-radius: var(--radius-sm); background: none;
   color: var(--muted); font: inherit; font-size: 0.83rem; font-weight: 500; cursor: pointer; white-space: nowrap;
@@ -907,6 +912,17 @@ tbody tr:last-child td { border-bottom: none; }
 .case-details .pair-cols { grid-template-columns: minmax(0, 1fr); }
 .case-details .input { width: 100% !important; }
 .case-photo { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 20px; }
+.case-photo .metric-label { margin-bottom: 2px; }
+/* No box of its own, so the reply box below sticks to the foot of the whole
+   column and is in view however long the case above it is. */
+.case-talk { display: contents; }
+.case-talk .talk-head { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.case-talk .composer { position: sticky; bottom: 16px; box-shadow: 0 0 0 16px var(--bg); }
+/* Opaque: words scroll behind it. */
+.case-talk .composer.noting { background: #221f19; }
+.panel .case-talk .composer { box-shadow: 0 0 0 16px var(--surface); }
+.more { margin-top: 10px; }
+.more summary { font-size: 0.8rem; color: var(--accent-hover); cursor: pointer; width: fit-content; }
 .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 0.83rem; color: var(--muted); cursor: pointer; }
 
 /* ---------- Conversations ---------- */
@@ -946,8 +962,14 @@ kbd { padding: 2px 7px; border-radius: 5px; background: var(--surface-3); font: 
 .reply-row p { font-size: 0.83rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .reply-editor { padding: 14px 0; }
 
+@media (max-width: 1500px) {
+  .case-cols.with-details { grid-template-columns: minmax(0, 1fr) 290px; }
+  .with-details .case-photo { grid-template-columns: 120px minmax(0, 1fr); gap: 16px; }
+  .case-details { padding: 18px 16px 28px; }
+}
 @media (max-width: 1240px) {
-  .inbox { grid-template-columns: 300px minmax(0, 1fr); }
+  .inbox { grid-template-columns: 330px minmax(0, 1fr); }
+  .inbox-tabs button { padding: 4px 7px; }
   .case-cols.with-details { grid-template-columns: minmax(0, 1fr); }
   .case-details { border-left: 0; border-top: 1px solid var(--border); }
 }

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { Inbox } from './Inbox';
 import { auth } from '../auth';
 import type { InboxItem, InboxPage, InboxQuery, PhotoReviewItem } from '../api';
@@ -44,7 +44,7 @@ const page = (items: InboxItem[], over: Partial<InboxPage> = {}): InboxPage => (
 const thread = (email: string, over = {}) => ({
   thread: { email, user_name: email.split('@')[0], status: 'Open', assignee_email: null,
             resolved_at: null, updated_at: null, ...over },
-  messages: [{ id: 1, sender: 'user', sender_name: null, text: `Hello from ${email}`,
+  messages: [{ id: 1, sender: 'user', sender_name: null, read: false, text: `Hello from ${email}`,
                created_at: ago(40), files: [{ ref: 'their-file', uploader: 'traveller',
                  content_type: 'image/webp', bytes: 1, width: 1, height: 1, created_at: '', deleted: false }] }],
   notes: [],
@@ -60,6 +60,7 @@ const renderInbox = (at = '/inbox', { role = 'super_admin' as string | null, per
     <ToastContext.Provider value={toasts}>
       <MemoryRouter initialEntries={[at]}>
         <Where />
+        <Link to="/inbox/photo/7">photo 7</Link>
         <Routes>
           <Route path="/inbox" element={<Inbox />} />
           <Route path="/inbox/:kind/:id" element={<Inbox />} />
@@ -142,6 +143,8 @@ describe('the list', () => {
     renderInbox();
     expect(await list().findByRole('button', { name: /try again|retry/i })).toBeInTheDocument();
     expect(screen.queryByText(/all done/i)).toBeNull();
+    // It has stopped trying for now, so nothing should look busy.
+    expect(document.querySelector('.inbox-items .spinner')).toBeNull();
   });
 
   it('says all done when it is', async () => {
@@ -168,7 +171,7 @@ describe('finishing an item', () => {
     mocks.inbox.mockResolvedValue(page([ARUN]));
     await press.click(pane().getByRole('button', { name: 'Resolve' }));
 
-    expect(mocks.updateSupportThread).toHaveBeenCalledWith('mira@x.com', { status: 'Resolved' });
+    expect(mocks.updateSupportThread).toHaveBeenCalledWith('mira@x.com', { status: 'Resolved', read_to: 1 });
     await waitFor(() => expect(where()).toBe('/inbox/message/2'));
     expect(rows()).toEqual(['Arun']);
     expect(screen.getByRole('status')).toHaveTextContent('Mira is resolved');
@@ -176,6 +179,25 @@ describe('finishing an item', () => {
     await press.click(screen.getByRole('button', { name: 'Reopen' }));
     expect(mocks.updateSupportThread).toHaveBeenLastCalledWith('mira@x.com', { status: 'Open' });
     await waitFor(() => expect(where()).toBe('/inbox/message/1'));
+  });
+
+  it('is out of the list at once, however slow the next answer', async () => {
+    renderInbox();
+    await pane().findByText('Hello from mira@x.com');
+    mocks.inbox.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(pane().getByRole('button', { name: 'Resolve' }));
+    await waitFor(() => expect(where()).toBe('/inbox/message/2'));
+    expect(rows()).toEqual(['Arun']);
+  });
+
+  it('says so when it could not be reopened', async () => {
+    const press = userEvent.setup();
+    renderInbox();
+    await pane().findByText('Hello from mira@x.com');
+    await press.click(pane().getByRole('button', { name: 'Resolve' }));
+    mocks.updateSupportThread.mockRejectedValue(new Error('no'));
+    await press.click(await screen.findByRole('button', { name: 'Reopen' }));
+    await waitFor(() => expect(toasts.error).toHaveBeenCalled());
   });
 
   it('ignores a second click meant for the item that has just gone', async () => {
@@ -203,7 +225,7 @@ describe('finishing an item', () => {
     await press.click(pane().getByRole('button', { name: 'Send and resolve' }));
     expect(mocks.supportReply).toHaveBeenLastCalledWith('mira@x.com', { text: 'All sorted.' });
     await waitFor(() => expect(mocks.updateSupportThread)
-      .toHaveBeenCalledWith('mira@x.com', { status: 'Resolved' }));
+      .toHaveBeenCalledWith('mira@x.com', { status: 'Resolved', read_to: 1 }));
   });
 
   it('keeps an answered message open when it leaves the list', async () => {
@@ -217,17 +239,35 @@ describe('finishing an item', () => {
     expect(pane().getByText('Hello from mira@x.com')).toBeInTheDocument();
   });
 
+  it('stops saying somebody waits once they are answered', async () => {
+    const press = userEvent.setup();
+    renderInbox();
+    expect(await pane().findByText('Waiting 40m')).toBeInTheDocument();
+    const answered = thread('mira@x.com');
+    answered.messages[0].read = true;
+    mocks.supportThread.mockResolvedValue(answered);
+    await press.type(pane().getByLabelText('Reply'), 'Done.');
+    await press.click(pane().getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(pane().queryByText(/^Waiting/)).toBeNull());
+    expect(pane().getByText('Open')).toBeInTheDocument();
+  });
+
   it('approves a held photo with one click and asks before rejecting', async () => {
     const press = userEvent.setup();
     mocks.inbox.mockResolvedValue(page([heldPhoto(7, 'Marari'), heldPhoto(8, 'Munnar')]));
     renderInbox('/inbox?view=photos');
     await press.click(await pane().findByRole('button', { name: 'Reject' }));
     expect(mocks.rejectReviewedPhoto).not.toHaveBeenCalled();
+    mocks.inbox.mockResolvedValue(page([heldPhoto(8, 'Munnar')]));
     await press.click(screen.getByRole('button', { name: 'Reject and delete' }));
     expect(mocks.rejectReviewedPhoto).toHaveBeenCalledWith(7);
     await waitFor(() => expect(where()).toBe('/inbox/photo/8?view=photos'));
     // It is gone for good, so nothing offers to bring it back.
     expect(screen.queryByRole('button', { name: /reopen|go back/i })).toBeNull();
+    // Nor does going back to its address offer the decision again.
+    await press.click(screen.getByText('photo 7'));
+    expect(await pane().findByText(/no longer waiting here/i)).toBeInTheDocument();
+    await press.click(list().getByText('Munnar'));
     await settle();
     await press.click(pane().getByRole('button', { name: 'Approve' }));
     expect(mocks.approveReviewedPhoto).toHaveBeenCalledWith(8);
@@ -259,6 +299,23 @@ describe('a report', () => {
     expect(mocks.updateCase).toHaveBeenLastCalledWith(5, { status: 'Resolved' });
     await waitFor(() => expect(where()).toBe('/inbox/message/2'));
     expect(screen.getByRole('status')).toHaveTextContent('GY-AAAAAA is resolved');
+  });
+
+  it('keeps an unsent reply to each side of a case while others are read', async () => {
+    const press = userEvent.setup();
+    mocks.inbox.mockResolvedValue(page([CASE, ARUN]));
+    mocks.caseDetail.mockResolvedValue(aCase('New'));
+    renderInbox();
+    await press.type(await pane().findByLabelText('Message to the reporter'), 'To the reporter');
+    await press.click(pane().getByRole('button', { name: "Photo's owner" }));
+    expect(pane().getByLabelText("Message to the photo's owner")).toHaveValue('');
+    await press.type(pane().getByLabelText("Message to the photo's owner"), 'To the owner');
+    await press.click(list().getByText('Arun'));
+    await pane().findByText('Hello from arun@x.com');
+    await press.click(list().getByText('Blue Lagoon'));
+    expect(await pane().findByLabelText('Message to the reporter')).toHaveValue('To the reporter');
+    await press.click(pane().getByRole('button', { name: "Photo's owner" }));
+    expect(pane().getByLabelText("Message to the photo's owner")).toHaveValue('To the owner');
   });
 
   it('opens a case from its address alone, though no list shows it', async () => {
@@ -324,6 +381,17 @@ describe('a message', () => {
     expect(pane().getByLabelText('Reply')).toHaveValue('For Mira');
   });
 
+  it('can be read and left resolved when they write again', async () => {
+    const press = userEvent.setup();
+    mocks.supportThread.mockImplementation((email: string) =>
+      Promise.resolve(thread(email, { status: 'Resolved' })));
+    renderInbox();
+    await press.click(await pane().findByRole('button', { name: 'Mark as read' }));
+    expect(mocks.updateSupportThread)
+      .toHaveBeenCalledWith('mira@x.com', { status: 'Resolved', read_to: 1 });
+    await waitFor(() => expect(where()).toBe('/inbox/message/2'));
+  });
+
   it('never fetches their picture before it is asked for', async () => {
     renderInbox();
     expect(await pane().findByRole('button', { name: /show photo/i })).toBeInTheDocument();
@@ -368,7 +436,7 @@ describe('the keys', () => {
     expect(pane().getByLabelText('Internal note')).toHaveFocus();
     act(() => (document.activeElement as HTMLElement).blur());
     key('e');
-    expect(mocks.updateSupportThread).toHaveBeenCalledWith('mira@x.com', { status: 'Resolved' });
+    expect(mocks.updateSupportThread).toHaveBeenCalledWith('mira@x.com', { status: 'Resolved', read_to: 1 });
   });
 
   it('are only letters while somebody is typing or a dialog is open', async () => {

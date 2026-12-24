@@ -52,9 +52,11 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
                   key={item.path}
                   to={item.path}
                   onClick={onClose}
-                  // `end` on the index route only, or "/" would stay highlighted
-                  // on every page, since every path starts with it.
-                  end={item.path === '/'}
+                  // `end` where another entry's path starts with this one's, or
+                  // both would be highlighted: "/" is under every page, and
+                  // Inbox setup is under Settings.
+                  end={visible.some(other => other !== item
+                    && other.path.startsWith(item.path === '/' ? '/' : `${item.path}/`))}
                   className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
                 >
                   {item.icon}

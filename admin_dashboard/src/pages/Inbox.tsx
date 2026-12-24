@@ -21,8 +21,8 @@ import { Pagination } from '../components/Pagination';
 import { usePerms } from '../components/perms-context';
 import { useToast } from '../components/toast-context';
 import { Transcript } from '../components/Transcript';
-import { EMPTY_DRAFT } from '../lib/draft';
-import type { Draft, EditDraft } from '../lib/draft';
+import { EMPTY_CASE_DRAFTS, EMPTY_DRAFT } from '../lib/draft';
+import type { CaseDrafts, Draft, EditDraft } from '../lib/draft';
 import { canEnter, effectiveRole } from '../lib/permissions';
 import { mediumPath, reasonFor } from '../lib/photoReview';
 import { pollWhileVisible } from '../lib/poll';
@@ -81,6 +81,7 @@ const typing = (target: EventTarget | null) =>
 
 export function Inbox() {
   const navigate = useNavigate();
+  const toast = useToast();
   const { role } = usePerms();
   const { kind: openKind, id: openId } = useParams();
   const [params] = useSearchParams();
@@ -106,8 +107,9 @@ export function Inbox() {
   const [keys, setKeys] = useState(false);
   /** The last thing finished, for as long as nothing else has been. */
   const [finished, setFinished] = useState<{ said: string; item: InboxItem; reopen: boolean } | null>(null);
-  /** Unsent replies to travellers, by thread, so moving between them is safe. */
+  /** Unsent replies, by thread and by case, so moving between items is safe. */
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [caseDrafts, setCaseDrafts] = useState<Record<number, CaseDrafts>>({});
   /** Every item a list has shown: answering a message takes it off To do, and
    *  it must not close under the admin who is still reading it. */
   const [seen, setSeen] = useState<Record<string, InboxItem>>({});
@@ -256,7 +258,7 @@ export function Inbox() {
     if (last.item.email) {
       api.updateSupportThread(last.item.email, { status: 'Open' })
         .then(() => { go(last.item); void load(); })
-        .catch(() => go(last.item));
+        .catch(err => toast.error(errorMessage(err, 'Could not reopen this conversation')));
     } else go(last.item);
   };
 
@@ -272,6 +274,12 @@ export function Inbox() {
   if (caseId !== null) {
     detail = (
       <OpenCase caseId={caseId} identities={identities} assignees={assignees} compact
+                kept={{
+                  drafts: caseDrafts[caseId] ?? EMPTY_CASE_DRAFTS,
+                  edit: patch => setCaseDrafts(all => ({
+                    ...all, [caseId]: patch(all[caseId] ?? EMPTY_CASE_DRAFTS),
+                  })),
+                }}
                 onOpen={which => navigate(`/inbox/case/${which}${params.size > 0 ? `?${params}` : ''}`)}
                 onWork={() => void load()}
                 onChanged={fresh => {
@@ -303,7 +311,7 @@ export function Inbox() {
     );
   } else if (open?.kind === 'message' && open.email) {
     detail = (
-      <MessagePane key={openKey} item={open} email={open.email} identities={identities}
+      <MessagePane key={openKey} email={open.email} identities={identities}
                    assignees={assignees} draft={drafts[draftKey] ?? EMPTY_DRAFT} edit={editDraft}
                    onChanged={() => void load()}
                    onResolved={() => finish(open, `${open.title} is resolved`, true)} />
@@ -509,9 +517,8 @@ function MoreMenu({ superAdmin, moderates, onNotice, onKeys, onGo }: {
 
 /** A traveller's general thread. */
 function MessagePane({
-  item, email, identities, assignees, draft, edit, onChanged, onResolved,
+  email, identities, assignees, draft, edit, onChanged, onResolved,
 }: {
-  item: InboxItem;
   email: string;
   identities: SupportIdentity[];
   assignees: FeedbackAssignee[];
@@ -563,12 +570,16 @@ function MessagePane({
 
   const { thread } = detail;
   const resolved = thread.status === 'Resolved';
+  // From the conversation itself: the list's copy is from before a reply.
+  const unread = detail.messages.find(said => said.sender === 'user' && !said.read);
   const known = new Set(detail.notes.map(note => note.id));
   const notes = [...detail.notes, ...added.filter(note => !known.has(note.id))];
 
   const patch = (change: { status?: SupportStatus; assignee_email?: string | null }) => {
     setSaving(true);
-    return api.updateSupportThread(email, change)
+    // Resolving settles what is on screen and nothing that came in since.
+    const settled = change.status === 'Resolved' && newest !== undefined ? { read_to: newest } : {};
+    return api.updateSupportThread(email, { ...change, ...settled })
       .then(fresh => {
         // Past any refresh already on its way, which would show it as it was.
         seq.current += 1;
@@ -593,17 +604,26 @@ function MessagePane({
           <h2>{thread.user_name}</h2>
           <div className="item-facts">
             <span>{thread.email}</span>
-            <span>{item.waiting && item.unread ? `Waiting ${waited(item.since)}` : thread.status}</span>
+            <span>{unread ? `Waiting ${waited(unread.created_at)}` : thread.status}</span>
           </div>
         </div>
         {can('case.manage') && (<>
           <select className="input" aria-label="Assign this conversation" disabled={saving}
                   value={held ?? ''}
                   onChange={e => void patch({ assignee_email: e.target.value || null })}>
-            <option value="">Assign to nobody</option>
+            <option value="">Unassigned</option>
             {options.map(a => <option key={a.email} value={a.email}>{a.user_name || a.email}</option>)}
           </select>
-          <button type="button" className="btn btn-ghost btn-sm" disabled={saving} data-resolve=""
+          {/* Written to again after it was resolved: it waits, and can be read
+              and left resolved. */}
+          {resolved && unread && (
+            <button type="button" className="btn btn-ghost btn-sm" disabled={saving} data-resolve=""
+                    onClick={() => void patch({ status: 'Resolved' })}>
+              <CheckCircle2 size={15} /> Mark as read
+            </button>
+          )}
+          <button type="button" className="btn btn-ghost btn-sm" disabled={saving}
+                  data-resolve={resolved && unread ? undefined : ''}
                   onClick={() => void patch({ status: resolved ? 'Open' : 'Resolved' })}>
             {resolved ? <><RotateCcw size={15} /> Reopen</> : <><CheckCircle2 size={15} /> Resolve</>}
           </button>
