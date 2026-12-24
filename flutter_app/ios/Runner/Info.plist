@@ -52,9 +52,9 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>GoYo uses Face ID to confirm it's you when signing in with your device passkey.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>GoYo uses the camera only when you choose to take a new profile photo.</string>
+	<string>GoYo uses the camera only when you choose to take a photo: for your profile, for a group chat, or to send with a photo report or a message to GoYo support.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>GoYo opens your photos only when you pick one to add to your profile, your Connect profile, or a place.</string>
+	<string>GoYo opens your photos only when you pick one to add: to your profile, your Connect profile, a group chat or a place, or to send with a photo report or a message to GoYo support.</string>
 	<!-- Export compliance, as the owner declared it in App Store Connect on
 	     2026-10-21: standard algorithms (X25519, ChaCha20-Poly1305), not sold
 	     in France, recorded there as "App Uses Non-Exempt Encryption: No".
