@@ -112,7 +112,15 @@ describe('the notification bell', () => {
     renderBell();
     expect(await screen.findByText('7')).toBeInTheDocument();
 
+    /*
+     * The failing poll has to actually HAPPEN. Waiting a tick proves nothing
+     * -- the next poll is a minute away -- so the tab is brought back to the
+     * front, which is what pollWhileVisible re-reads on.
+     */
     mocks.attention.mockRejectedValue(new Error('network'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(mocks.attention).toHaveBeenCalledTimes(2));
+
     // A failed read is not news that everything is clear.
     await new Promise(r => setTimeout(r, 0));
     expect(screen.getByText('7')).toBeInTheDocument();
@@ -124,6 +132,11 @@ describe('the notification bell', () => {
     // No dot, and above all not a zero: nothing has been measured yet.
     expect(screen.queryByText('0')).toBeNull();
     expect(bell()).toBeInTheDocument();
+    /* Honest limit: a zeroed answer and no answer at all are INDISTINGUISHABLE
+     * on screen -- both draw no dot and "Nothing is waiting" -- so no test
+     * here can tell the initial null from a `{ dot: 0 }`. The distinction is
+     * kept in the state because the next figure added to the panel may well
+     * read the object, and would then be told zero by something unmeasured. */
   });
 
   it('marks the bell read on opening, and takes that answer', async () => {
@@ -142,17 +155,65 @@ describe('the notification bell', () => {
     expect(mocks.attentionSeen).toHaveBeenCalledTimes(1);
   });
 
-  /*
-   * NOT YET TESTED, because it is not yet true: the "n new" suffix the rows
-   * can render is unreachable in the real panel. Opening the bell is what
-   * marks it seen, and POST /attention/seen answers with the counts already
-   * measured against the NEW mark -- so every since_seen is 0 by the time
-   * the rows are on screen, and an admin can never read what arrived since
-   * they last looked.
-   *
-   * The fix is in the route, not here: compute the answer from the OLD mark,
-   * then store the new one. A test for the suffix belongs with that change.
-   */
+  it('reads what arrived since the previous look, not since this one', async () => {
+    /*
+     * The suffix only exists because POST /attention/seen answers from the
+     * mark as it WAS. Opening the bell is what marks it seen, so if the
+     * route answered from the mark it had just written every since_seen
+     * would be 0 and this sentence could never appear on screen.
+     *
+     * Asserted on the row's own text content rather than with a text
+     * matcher: the count sits in a <strong>, so the sentence is split
+     * across elements and no single text node holds all of it.
+     */
+    mocks.attentionSeen.mockResolvedValue(full({
+      cases: { new: 5, urgent: 0, total: 5, since_seen: 3 },
+      photos: { waiting: 4, since_seen: 2 },
+      travellers: { since_seen: 8 },
+    }));
+    const press = userEvent.setup();
+    renderBell();
+    await waitFor(() => expect(mocks.attention).toHaveBeenCalled());
+    await press.click(bell());
+    await waitFor(() => expect(mocks.attentionSeen).toHaveBeenCalled());
+
+    const cases = await screen.findByRole('button', { name: /cases to triage/i });
+    await waitFor(() =>
+      expect(cases).toHaveTextContent('5 new cases to triage \u00b7 3 new'));
+    expect(screen.getByRole('button', { name: /waiting for review/i }))
+      .toHaveTextContent('4 photos waiting for review \u00b7 2 new');
+    // 8 travellers joined since the previous look -- the one group whose
+    // whole sentence IS the since_seen figure.
+    expect(screen.getByRole('button', { name: /joined/i }))
+      .toHaveTextContent('8 travellers joined');
+  });
+
+  it('says nothing at all when a group has no since_seen to report', async () => {
+    /* An admin who has never opened the bell is owed "we cannot say", and
+     * the absent figure must read as silence, not as "0 new". */
+    mocks.attentionSeen.mockResolvedValue(full({
+      cases: { new: 2, urgent: 0, total: 2 },
+      travellers: {},
+      seen_at: null,
+    }));
+    const press = userEvent.setup();
+    renderBell();
+    await waitFor(() => expect(mocks.attention).toHaveBeenCalled());
+    await press.click(bell());
+    await waitFor(() => expect(mocks.attentionSeen).toHaveBeenCalled());
+
+    const cases = await screen.findByRole('button', { name: /cases to triage/i });
+    await waitFor(() => expect(cases).toHaveTextContent('2 new cases to triage'));
+    expect(cases.textContent).not.toMatch(/new$/);
+
+    /* And a group that DID answer, with zero: "0 new" is noise on a row that
+     * already says what is waiting. The fixture's photos row carries
+     * since_seen 0, which is a measurement -- it just has nothing to add. */
+    expect(screen.getByRole('button', { name: /waiting for review/i }).textContent)
+      .not.toContain('0 new');
+    // No row for a group with nothing to say.
+    expect(screen.queryByRole('button', { name: /joined/i })).toBeNull();
+  });
 
   it('opens each page on the rows its sentence promised', async () => {
     const press = userEvent.setup();
@@ -161,5 +222,10 @@ describe('the notification bell', () => {
     await press.click(bell());
     await press.click(await screen.findByText(/new cases to triage/i));
     expect(screen.getByTestId('where')).toHaveTextContent('/moderation?status=New');
+
+    /* And arriving re-reads the figures: acting on one page changes what
+     * another would show, so the bell an admin carries with them must not be
+     * the one they left the last page with. */
+    await waitFor(() => expect(mocks.attention).toHaveBeenCalledTimes(2));
   });
 });

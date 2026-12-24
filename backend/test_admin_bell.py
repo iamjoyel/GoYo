@@ -255,16 +255,67 @@ def test_before_the_bell_is_ever_opened_nothing_is_called_new(world):
 
 
 def test_opening_the_bell_makes_everything_seen(world):
+    """The look is recorded, and the next read of the bell says nothing is new.
+
+    The FIRST open answers with no since_seen at all, and no seen_at: it is
+    measured against the previous look, and there has not been one. Zero
+    would claim a comparison nobody could make.
+    """
     _case()
     _signup()
     _feedback()
     _deletion()
+    first = _seen()
+    assert "since_seen" not in first["cases"]
+    assert "since_seen" not in first["travellers"]
+    assert first["seen_at"] is None
+
+    after = _bell()
+    assert after["cases"]["since_seen"] == 0
+    assert after["travellers"]["since_seen"] == 0
+    assert after["feedback"]["since_seen"] == 0
+    assert after["deletions"]["since_seen"] == 0
+    assert after["seen_at"] is not None
+
+
+def test_opening_the_bell_answers_what_arrived_since_the_previous_look(world):
+    """The defect this route existed with for one commit.
+
+    Opening the bell is what marks it seen, so the panel renders the POST's
+    own answer -- and if that answer is measured against the mark the route
+    has just written, every since_seen is zero by construction and the "n
+    new" annotation an admin came to read is unreachable.
+
+    Four kinds, because each reads a different column and a copy-paste slip
+    would move only one of them.
+    """
+    _seen()                       # a first look, so there is a mark to beat
+    _case()
+    _case()
+    _feedback()
+    _signup()
+    _deletion()
+
     body = _seen()
-    assert body["cases"]["since_seen"] == 0
-    assert body["travellers"]["since_seen"] == 0
-    assert body["feedback"]["since_seen"] == 0
-    assert body["deletions"]["since_seen"] == 0
+    assert body["cases"]["since_seen"] == 2
+    assert body["feedback"]["since_seen"] == 1
+    assert body["travellers"]["since_seen"] == 1
+    assert body["deletions"]["since_seen"] == 1
+    # And the label it is read against is the PREVIOUS look, not this one --
+    # "2 new since 14:20", not "2 new since just now".
     assert body["seen_at"] is not None
+
+    # The look still landed: nothing is new on the next read.
+    assert _bell()["cases"]["since_seen"] == 0
+
+
+def test_the_second_look_does_not_re_announce_the_first(world):
+    """Two opens with nothing in between answer zero, not the same news
+    twice. A snapshot taken after the write would be indistinguishable from
+    one taken before it here, which is why the test above exists too."""
+    _case()
+    _seen()
+    assert _seen()["cases"]["since_seen"] == 0
 
 
 def test_what_arrives_after_the_look_is_new(world):

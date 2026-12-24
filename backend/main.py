@@ -14603,6 +14603,40 @@ def _bell_mark(db: Session, uid):
     return db.get(AdminBellSeen, uid)
 
 
+@dataclasses.dataclass(frozen=True)
+class _BellMarkWas:
+    """A copy of an AdminBellSeen row's values, taken before it is overwritten.
+
+    POST /attention/seen has to answer the question the admin asked -- "what
+    has arrived since I last looked?" -- and only then record that they have
+    looked now. Measuring against the row it is in the middle of updating
+    would make every since_seen zero by construction, and the "n new"
+    annotation unreachable in the panel.
+
+    Deliberately duck-shaped like the ORM row, so _attention_counts takes
+    either without caring which it has.
+    """
+    seen_at: object = None
+    last_case_id: object = None
+    last_feedback_id: object = None
+    last_photo_id: object = None
+    last_signup_id: object = None
+    last_deletion_id: object = None
+
+
+def _bell_mark_was(mark) -> _BellMarkWas:
+    """Snapshot a mark before it moves. A row that has never been written
+    yields all-None, which reads exactly as "never opened the bell"."""
+    return _BellMarkWas(
+        seen_at=mark.seen_at,
+        last_case_id=mark.last_case_id,
+        last_feedback_id=mark.last_feedback_id,
+        last_photo_id=mark.last_photo_id,
+        last_signup_id=mark.last_signup_id,
+        last_deletion_id=mark.last_deletion_id,
+    )
+
+
 def _since(db, column, mark_id):
     """How many rows of `column`'s table are newer than the mark.
 
@@ -14752,7 +14786,12 @@ def admin_attention(request: Request, actor: str = Depends(admin_actor),
 @app.post("/api/admin/attention/seen")
 def admin_attention_seen(request: Request, actor: str = Depends(admin_actor),
                          db: Session = Depends(get_db)):
-    """Record where this admin's bell was read, and answer the fresh view.
+    """Answer what arrived since this admin last looked, then record the look.
+
+    That order is the whole point. The answer is measured against the mark as
+    it WAS on arrival, and only then moved to where the queues stand now, so
+    the admin reads what has accumulated since their previous visit. Answering
+    from the new mark would make every since_seen zero by construction.
 
     The marks are the highest id each source has reached right now -- so
     "new" means "arrived after you looked", whatever any clock says.
@@ -14774,6 +14813,9 @@ def admin_attention_seen(request: Request, actor: str = Depends(admin_actor),
     if mark is None:
         mark = AdminBellSeen(user_id=user.id)
         db.add(mark)
+    # Taken BEFORE the marks move: the answer is measured against where the
+    # bell was when the admin opened it, not against where it is being put.
+    was = _bell_mark_was(mark)
     mark.seen_at = datetime.now().isoformat()
     mark.last_case_id = top(PhotoReport.id) or 0
     mark.last_feedback_id = top(AppFeedback.id) or 0
@@ -14786,8 +14828,7 @@ def admin_attention_seen(request: Request, actor: str = Depends(admin_actor),
     # holds every admin action ever taken.
     mark.last_signup_id = top(AuditLog.id) or 0
     db.commit()
-    db.refresh(mark)
-    return _attention_counts(db, admin_role_of(request), mark)
+    return _attention_counts(db, admin_role_of(request), was)
 
 
 @app.get("/api/admin/cases/{case_id}")
