@@ -668,6 +668,16 @@ def _closed_for(session, group, **ago):
     session.commit()
 
 
+def _emptied_for(session, group, **ago):
+    """As if its last member had left it that long ago."""
+    assert session.query(main.ConnectGroup).filter(
+        main.ConnectGroup.id == group.id,
+        main.ConnectGroup.emptied_at.isnot(None)).update({
+            "emptied_at": (datetime.now() - timedelta(**ago)).strftime(
+                "%Y-%m-%d %H:%M:%S")}, synchronize_session=False) == 1
+    session.commit()
+
+
 def _rows_of(session, group):
     """How many rows of any kind are left of this group."""
     session.rollback()
@@ -923,6 +933,9 @@ def test_erase_of_the_only_member_erases_the_group_and_its_photo(
         {"photo_set_by_id": ben.id})
     session.commit()
     assert _leave(ben, group).status_code == 200
+    # Or the group would stay for him to read (test_groups_kept.py).
+    assert client.delete(f"/api/connect/groups/{group.ref}/kept",
+                         headers=_headers(ben)).status_code == 200
     cy = _friend(session, zeb, "Cy")
     assert _send_invites(zeb, group, [cy]).status_code == 200
     assert _stored(session, group) and _bells(session, cy, "group_invite")
@@ -936,7 +949,7 @@ def test_erase_of_the_only_member_erases_the_group_and_its_photo(
                   main.ConnectGroupMember):
         assert session.query(table).filter_by(group_id=group.id).count() == 0
     # An invitation to it goes from the phone and from the bell.
-    assert _list(cy) == {"groups": [], "invitations": []}
+    assert _list(cy) == {"groups": [], "invitations": [], "kept": []}
     assert told.heard("group_changed") == _of(cy)
     assert _bells(session, cy, "group_invite") == []
     main.run_media_deletion_jobs(session)
@@ -1299,12 +1312,12 @@ def test_erase_racing_what_others_do_in_the_group(PG, monkeypatch, other,
             404 if (other, first) == ("remove", "erase") else 200), answer.text
         assert _traces(session, zeb.id, words) == []
         there = session.query(main.ConnectGroup).filter_by(id=group.id).count()
+        assert there == 1
         if other == "last to leave":
-            assert there == 0
-            assert session.query(main.ConnectGroupMessage).filter_by(
-                group_id=group.id).count() == 0
+            assert _page(asha, group)["messages"][-1]["text"] == "left"
+            assert session.query(main.ConnectGroup.emptied_at).filter_by(
+                id=group.id).scalar()
         else:
-            assert there == 1
             assert _admins(session, group) == {
                 more[0].id if other == "leave" else asha.id}
 

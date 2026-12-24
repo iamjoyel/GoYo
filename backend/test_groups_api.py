@@ -1147,7 +1147,7 @@ def _invite(db, group, person, by=None, at="2026-12-01 10:00:00"):
 
 
 def test_list_is_empty_for_somebody_in_no_group(db):
-    assert _list(_person(db)) == {"groups": [], "invitations": []}
+    assert _list(_person(db)) == {"groups": [], "invitations": [], "kept": []}
 
 
 def test_list_shows_a_group_just_made_and_its_invitation(db):
@@ -1156,7 +1156,7 @@ def test_list_shows_a_group_just_made_and_its_invitation(db):
     made = _create(asha, [ben]).json()
     line = db.query(main.ConnectGroupMessage).filter_by(
         subject_id=asha.id).one()
-    assert _list(asha) == {"invitations": [], "groups": [{
+    assert _list(asha) == {"invitations": [], "kept": [], "groups": [{
         **made, "muted": False, "unread": 0, "last_message": {
             "id": line.id, "kind": "system", "text": "created",
             "encrypted": False, "key_version": None, "mine": True,
@@ -1164,7 +1164,7 @@ def test_list_shows_a_group_just_made_and_its_invitation(db):
             "deleted": False, "hidden": False}}]}
     invited_at = db.query(main.ConnectGroupMember.invited_at).filter_by(
         user_id=ben.id).scalar()
-    assert _list(ben) == {"groups": [], "invitations": [{
+    assert _list(ben) == {"groups": [], "kept": [], "invitations": [{
         "ref": made["ref"], "name": made["name"], "photo_url": None,
         "people": 1, "invited_at": invited_at, "has_blocked": False,
         "invited_by": {"public_id": asha.handle, "name": "Asha",
@@ -1306,7 +1306,7 @@ def test_list_leaves_out_every_group_the_caller_is_not_in(db):
         _join(db, _group(db, asha, closed_at=main._now_str()), ben,
               status=status)
     _group(db, asha)
-    assert _list(ben) == {"groups": [], "invitations": []}
+    assert _list(ben) == {"groups": [], "invitations": [], "kept": []}
 
 
 def test_list_of_invitations_shows_no_messages_members_or_role(db):
@@ -1486,6 +1486,7 @@ def test_invite_adds_friends_who_then_see_the_invitation(db):
             "muted": False, **dict.fromkeys((
                 "responded_at", "joined_at", "first_message_id",
                 "first_key_version", "last_read_id", "left_at",
+                "last_message_id", "last_key_version", "left_name",
                 "muted_until"))}
         assert _list(friend)["invitations"][0]["ref"] == group.ref
     assert _invites_counted(db, asha) == 2
@@ -2035,7 +2036,7 @@ def test_decline_shows_the_inviter_nothing(db):
     assert _send_invites(asha, group, [dee]).status_code == 409   # it is full
     for person in (ben, cy):
         assert _told(_answer(person, group, "decline")) == (200, {"ok": True})
-        assert _list(person) == {"groups": [], "invitations": []}
+        assert _list(person) == {"groups": [], "invitations": [], "kept": []}
         assert _standing(db, group, person)["declines"] == 1
     row = _standing(db, group, ben)
     assert row["responded_at"]
@@ -2233,7 +2234,7 @@ def test_accept_racing_a_close_leaves_nobody_in_a_closed_group(
         assert len(_lines(db, group)) == (joined.status_code == 200)
         assert _told(_answer(ben, group, "accept")) == NO_GROUP
         for person in (asha, ben):
-            assert _list(person) == {"groups": [], "invitations": []}
+            assert _list(person) == {"groups": [], "invitations": [], "kept": []}
 
 
 @pg_only
@@ -2439,7 +2440,9 @@ def test_leave_changes_the_key_and_says_so_in_the_chat(db):
     assert _told(_leave(ben, group, successor_id="nobody")) == DONE
     row = _standing(db, group, ben)
     assert row["left_at"]
-    assert row == {**was, "status": "left", "left_at": row["left_at"]}
+    assert row == {**was, "status": "left", "left_at": row["left_at"],
+                   "last_message_id": _lines(db, group)[-1][0],
+                   "last_key_version": 4, "left_name": "Skye in May"}
     assert _events(db, group) == [("left", ben.id)]
     assert (_version(db, group), _admins(db, group)) == (5, {asha.id})
     assert _listed(asha)["people"] == 1
@@ -2538,7 +2541,9 @@ def test_leave_with_only_deleted_accounts_left_keeps_the_group(db):
     assert _events(db, group) == [("left", asha.id)]
 
 
-def test_leave_by_the_last_person_erases_the_group(db, monkeypatch):
+def test_leave_by_the_last_person_ends_the_group(db, monkeypatch):
+    """It is erased with the last copy that anybody kept of it, or by the sweep
+    (test_groups_kept.py)."""
     ran = []
 
     def run_now(job_id):
@@ -2580,11 +2585,15 @@ def test_leave_by_the_last_person_erases_the_group(db, monkeypatch):
     assert _told(_leave(ben, gone)) == DONE
     # Dee's invitation is still open, and goes with the group.
     assert _told(_leave(asha, gone)) == DONE
+    assert _list(dee) == {"groups": [], "invitations": [], "kept": []}
+    assert _told(_answer(dee, gone, "accept")) == NO_GROUP
+    assert ran == []
+    for person in (ben, asha):
+        assert _told(_in_group(person, "DELETE", gone, "kept")) == DONE
 
     after = _rows(db)
     assert after[:-1] == before[:-1]
     assert after[-1] == before[-1] + 4           # one group, three invitations
-    assert _list(dee) == {"groups": [], "invitations": []}
     assert db.query(main.SafetyReport).filter_by(group_id=gone.id).count() == 1
     (job,) = db.query(main.MediaDeletionJob).filter(
         main.MediaDeletionJob.all_keys.contains(photo.split("/")[-1]))
@@ -2605,7 +2614,9 @@ def test_remove_takes_somebody_out_and_tells_the_group(db):
     row = _standing(db, group, cy)
     assert row["left_at"]
     assert row == {**was, "status": "removed", "role": "member",
-                   "left_at": row["left_at"]}
+                   "left_at": row["left_at"],
+                   "last_message_id": _lines(db, group)[-1][0],
+                   "last_key_version": 2, "left_name": "Skye in May"}
     assert _told(_remove(asha, group, ben)) == (200, {"ok": True, "people": 2})
     assert _events(db, group) == [("removed", cy.id), ("removed", ben.id)]
     assert (_version(db, group), _admins(db, group)) == (4, {asha.id})
@@ -2651,7 +2662,8 @@ def test_remove_and_role_find_only_members(db):
 
 
 def test_leave_or_remove_shuts_every_door(db):
-    """What a former member gets is what a made-up group gives them."""
+    """But for the chat they kept (test_groups_kept.py), what a former member
+    gets is what a made-up group gives them."""
     asha = _person(db)
     ben, cy = _friend(db, asha), _friend(db, asha)
     group = _group(db, asha)
@@ -2661,7 +2673,8 @@ def test_leave_or_remove_shuts_every_door(db):
     assert _remove(asha, group, cy).status_code == 200
     before = _everything(db)
     for person in (ben, cy):
-        assert _list(person) == {"groups": [], "invitations": []}
+        told = _list(person)
+        assert (told["groups"], told["invitations"]) == ([], [])
         for call in (lambda where: _send_invites(person, where, [asha]),
                      lambda where: _cancel(person, where, asha),
                      lambda where: _answer(person, where, "accept"),
@@ -2751,18 +2764,26 @@ def _wrong_with_groups(db, people):
     """What must never be true of any group these people made."""
     db.rollback()
     ids = [p.id for p in people]
-    groups = {i for (i,) in db.query(main.ConnectGroup.id).filter(
-        main.ConnectGroup.created_by_id.in_(ids))}
+    groups = dict(db.query(main.ConnectGroup.id, main.ConnectGroup.emptied_at)
+                  .filter(main.ConnectGroup.created_by_id.in_(ids)).all())
     rows = db.query(main.ConnectGroupMember.group_id,
                     main.ConnectGroupMember.status,
-                    main.ConnectGroupMember.role, main.User.status).join(
+                    main.ConnectGroupMember.role, main.User.status,
+                    main.ConnectGroupMember.last_message_id).join(
         main.User, main.User.id == main.ConnectGroupMember.user_id).filter(
         main.ConnectGroupMember.user_id.in_(ids)).all()
     wrong = [f"{group}: rows of an erased group"
-             for group in {row[0] for row in rows} - groups]
-    for group in groups:
-        inside = [(role, account) for where, status, role, account in rows
+             for group in {row[0] for row in rows} - set(groups)]
+    for group, emptied in groups.items():
+        inside = [(role, account) for where, status, role, account, _ in rows
                   if (where, status) == (group, "active")]
+        if emptied:
+            if any(row[0] == group and row[1] in ("active", "invited")
+                   for row in rows):
+                wrong.append(f"{group}: ended, with somebody in it or invited")
+            if not any(row[0] == group and row[4] for row in rows):
+                wrong.append(f"{group}: ended, and nobody can read it")
+            continue
         live = [role for role, account in inside if account == "Active"]
         if not inside:
             wrong.append(f"{group}: nobody in it")
@@ -2795,6 +2816,7 @@ def test_leave_remove_and_role_in_any_order_never_lose_the_admin(
             "leave": lambda: _leave(who, ref),
             "leave to": lambda: _leave(who, ref, successor_id=whom.handle),
             "remove": lambda: _remove(who, ref, whom),
+            "forget": lambda: _in_group(who, "DELETE", ref, "kept"),
             "role": lambda: _set_role(who, ref, whom,
                                       rng.choice(["admin", "member"])),
         }[act]()
@@ -2806,6 +2828,7 @@ def test_leave_remove_and_role_in_any_order_never_lose_the_admin(
         standing = _members(db, group_id)
         able = [p for p in people if _is_live(db, p) and p.id in standing and (
             standing[p.id].status == "invited" if act == "accept" else
+            standing[p.id].last_message_id if act == "forget" else
             standing[p.id].status == "active" and (
                 act.startswith("leave") or standing[p.id].role == "admin"))]
         return rng.choice(able if able and rng.random() < .8 else people)
@@ -2834,7 +2857,7 @@ def test_leave_remove_and_role_in_any_order_never_lose_the_admin(
             ref = rng.choice(list(versions))
             act = rng.choice(["invite", "invite", "invite", "accept", "accept",
                               "accept", "leave", "leave to", "remove", "role",
-                              "role", "account"])
+                              "role", "account", "forget"])
             if act == "account":
                 delete_or_restore(whom)
                 assert _wrong_with_groups(db, people) == [], (step, act)
@@ -2848,20 +2871,22 @@ def test_leave_remove_and_role_in_any_order_never_lose_the_admin(
         assert answer.status_code in (200, 400, 401, 403, 404, 409), answer.text
         assert _wrong_with_groups(db, people) == [], (step, act)
         now = dict(db.query(main.ConnectGroup.ref, main.ConnectGroup.key_version)
-                   .filter(main.ConnectGroup.ref.in_(versions)).all())
-        seen["erased"] += len(versions) - len(now)
+                   .filter(main.ConnectGroup.ref.in_(versions),
+                           main.ConnectGroup.emptied_at.is_(None)).all())
+        seen["emptied"] += len(versions) - len(now)
         versions = {ref: v for ref, v in versions.items() if ref in now}
         assert now == versions, (step, act)
     # Or the walk proved nothing.
     for what in [(act, 200) for act in ("create", "invite", "accept", "leave",
-                                        "leave to", "remove", "role")] + [
-            ("leave to", 409), ("role", 409), "erased"]:
+                                        "leave to", "remove", "role",
+                                        "forget")] + [
+            ("leave to", 409), ("role", 409), "emptied"]:
         assert seen[what], (what, seen)
 
 
 @pg_only
 @pytest.mark.parametrize("others", [0, 2])
-def test_leave_by_the_last_two_admins_at_once_keeps_one_or_erases(
+def test_leave_by_the_last_two_admins_at_once_keeps_one_or_ends_it(
         PG, monkeypatch, others):
     monkeypatch.setattr(main, "SessionLocal", PG)
     with PG() as db:
@@ -2877,7 +2902,9 @@ def test_leave_by_the_last_two_admins_at_once_keeps_one_or_erases(
             assert [what for what, _ in _events(db, group)] == [
                 "left", "left", "made_admin"]
         else:
-            assert _members(db, group.id) == {} and _version(db, group) is None
+            assert _admins(db, group) == set() and _version(db, group) == 3
+            assert db.query(main.ConnectGroup.emptied_at).filter_by(
+                id=group.id).scalar()
 
 
 @pg_only
@@ -2911,7 +2938,7 @@ def test_role_given_up_by_both_admins_at_once_leaves_one(PG, monkeypatch):
 @pg_only
 @pytest.mark.parametrize("first", ["leave", "joining"])
 def test_leave_by_the_last_person_as_another_joins(PG, monkeypatch, first):
-    """Either the newcomer is in it and runs it, or there is no group."""
+    """Either the newcomer is in it and runs it, or the group has ended."""
     monkeypatch.setattr(main, "SessionLocal", PG)
     with PG() as db:
         asha = _person(db)
@@ -2933,8 +2960,9 @@ def test_leave_by_the_last_person_as_another_joins(PG, monkeypatch, first):
                 ("joined", ben.id), ("left", asha.id), ("made_admin", ben.id)]
         else:
             assert _told(joined) == NO_GROUP
-            assert _members(db, group.id) == {}
-            assert _list(ben) == {"groups": [], "invitations": []}
+            assert {m.status for m in _members(db, group.id).values()} == {
+                "left", "cancelled"}
+            assert _list(ben) == {"groups": [], "invitations": [], "kept": []}
 
 
 @pg_only
@@ -2945,7 +2973,7 @@ def test_leave_remove_and_role_are_the_same_on_postgres(PG, monkeypatch):
         test_leave_naming_somebody_who_cannot_take_over_writes_nothing(db)
         test_leave_with_only_deleted_accounts_left_keeps_the_group(db)
         with monkeypatch.context() as patched:
-            test_leave_by_the_last_person_erases_the_group(db, patched)
+            test_leave_by_the_last_person_ends_the_group(db, patched)
         test_remove_and_role_find_only_members(db)
         test_role_changes_hands_and_the_key_stays(db)
         test_leave_remove_and_role_in_any_order_never_lose_the_admin(
@@ -3532,7 +3560,7 @@ def test_close_hides_the_group_from_everybody(db, storage):
         lambda who, where: _remove(who, where, ben),
         lambda who, where: _set_role(who, where, ben, "admin")]
     for person in (asha, ben, cy):
-        assert _list(person) == {"groups": [], "invitations": []}
+        assert _list(person) == {"groups": [], "invitations": [], "kept": []}
         for call in old_routes + [call for call, _ in NEW_ROUTES.values()]:
             refused, made_up = call(person, group), call(person, "made-up")
             assert _told(refused) == NO_GROUP
@@ -3725,11 +3753,9 @@ def test_key_changes_when_somebody_is_removed(db):
     group = _made_by(db, asha, ben, cy)
     _, held = _keys(ben, group)
     assert _remove(asha, group, ben).status_code == 200
-    refused, made_up = _ask_key(ben, group), _ask_key(ben, "made-up")
-    assert _told(refused) == NO_GROUP
-    assert refused.content == made_up.content
     version, keys = _keys(cy, group)
     assert (version, set(keys)) == (2, {"1", "2"})
+    assert _keys(ben, group) == (1, held)        # for what he kept, no more
     assert keys["1"] == held["1"]                # what was said stays readable
     assert _opened(held["1"], _seal(keys["2"], "about Ben")) is None
 
@@ -3756,7 +3782,7 @@ def test_key_for_somebody_who_came_back_starts_at_their_return(db):
     _keys(asha, group)                           # version 2, while he is away
     _remove(asha, group, cy)
     _send_invites(asha, group, [ben])
-    assert _told(_ask_key(ben, group)) == NO_GROUP
+    assert set(_keys(ben, group)[1]) == {"1"}    # of his earlier time
     assert _answer(ben, group, "accept").status_code == 200
     version, keys = _keys(ben, group)
     assert (version, set(keys)) == (3, {"3"})
@@ -4111,8 +4137,9 @@ def test_key_asked_for_first_while_being_removed_is_never_the_next_one(
                 session.query(main.ConnectGroupMember).filter_by(
                     group_id=group.id, user_id=ben.id).one(), "removed")
 
-        assert _told(_overtaken_by(
-            PG, remove, lambda: _ask_key(ben, group))) == NO_GROUP
+        # He kept the chat, whose key nobody ever asked for.
+        assert _told(_overtaken_by(PG, remove, lambda: _ask_key(ben, group))
+                     ) == (200, {"version": 1, "keys": {}})
         assert _stored(db, group) == {}
 
         # And at the same moment, where either may be first.
@@ -4123,10 +4150,8 @@ def test_key_asked_for_first_while_being_removed_is_never_the_next_one(
         assert removed.status_code == 200
         version, keys = _keys(asha, group)
         assert version == 2
-        if asked.status_code == 200:
-            assert asked.json() == {"version": 1, "keys": {"1": keys["1"]}}
-        else:
-            assert _told(asked) == NO_GROUP and set(keys) == {"2"}
+        assert _told(asked) == (200, {"version": 1, "keys": {
+            v: key for v, key in keys.items() if v == "1"}})
 
 
 @pg_only
@@ -4789,7 +4814,8 @@ def _page(person, group, query=""):
     assert answer.status_code == 200, answer.text
     assert "@" not in answer.text and BORN not in answer.text
     told = answer.json()
-    assert set(told) == {"messages", "replies", "has_more", "last_read_id"}
+    assert set(told) - {"kept"} == {
+        "messages", "replies", "has_more", "last_read_id"}
     return told
 
 

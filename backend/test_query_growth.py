@@ -152,14 +152,14 @@ def test_more_people_cost_no_more_queries(S, read):
 
 
 def _groups(S, count):
-    """`count` more groups ME is in and as many invitations, each from somebody new
-    who said two things in it."""
+    """`count` more groups ME is in, as many invitations and as many groups ME left,
+    each from somebody new who said two things in it."""
     with S() as db:
         if not db.query(main.User).filter(main.User.email == ME).first():
             _traveller(db, ME)
         db.flush()
         me = db.query(main.User.id).filter(main.User.email == ME).scalar()
-        for status in ("active", "invited") * count:
+        for status in ("active", "invited", "left") * count:
             n = next(_seq)
             _traveller(db, f"g{n}@growth.test")
             db.flush()
@@ -173,8 +173,14 @@ def _groups(S, count):
                     group_id=group.id, user_id=uid, role="member", status=standing,
                     invited_by_id=other, first_message_id=1))
             for t in ("hello", "again"):
-                db.add(main.ConnectGroupMessage(group_id=group.id, sender_id=other,
-                                                kind="text", text=t))
+                said = main.ConnectGroupMessage(group_id=group.id, sender_id=other,
+                                                kind="text", text=t)
+                db.add(said)
+            if status == "left":
+                db.flush()
+                db.query(main.ConnectGroupMember).filter_by(
+                    group_id=group.id, user_id=me).update(
+                        {"last_message_id": said.id, "left_name": "Skye"})
         db.commit()
         return me
 
@@ -186,15 +192,16 @@ def test_more_groups_cost_no_more_queries(S, monkeypatch):
     _queries(S, read)            # every card gets its handle the first time it is seen
     before, few = _queries(S, read)
     _groups(S, 19)
-    first, _ = _queries(S, read)               # 38 cards with no handle yet
+    first, _ = _queries(S, read)               # 57 cards with no handle yet
     after, many = _queries(S, read)
 
     for out, count in ((few, 1), (many, 20)):
         assert [g["unread"] for g in out["groups"]] == [2] * count
         assert all(g["last_message"]["sender_name"] for g in out["groups"])
         assert len([i for i in out["invitations"] if i["invited_by"]]) == count
+        assert len([k for k in out["kept"] if k["last_message"]["sender_name"]]) == count
     assert after == before
-    assert first <= before + 45                # one write each, and no re-reading
+    assert first <= before + 65                # one write each, and no re-reading
 
 
 def test_more_messages_on_a_page_cost_no_more_queries(S, monkeypatch):

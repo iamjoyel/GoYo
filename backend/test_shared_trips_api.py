@@ -47,12 +47,12 @@ from sqlalchemy.orm.exc import StaleDataError  # noqa: E402
 # Fixtures among them: pytest finds those by name in this module.
 from test_groups_api import (  # noqa: E402,F401
     PG, _account, _answer, _block, _clean_up, _close, _fill, _friend, _headers,
-    _idle_maintenance, _join, _keys, _leave, _made_by, _match, _pg_factory,
+    _idle_maintenance, _join, _keys, _leave, _made_by, _match, _page, _pg_factory,
     _person, _queries, _remove, _restrict, _seal, _send, _send_invites, _sent,
     _set_member, _together, _until_blocking, client, pg_only)
 from test_groups_deletion import (  # noqa: E402
-    _ask_deletion_of, _clean as _clean_erased, _closed_for, _erase,
-    _one_after_the_other, _record)
+    _ask_deletion_of, _clean as _clean_erased, _closed_for, _emptied_for,
+    _erase, _one_after_the_other, _record)
 from test_groups_notify import _of, told  # noqa: E402,F401
 from test_groups_reports import _evidence, _report, _reports  # noqa: E402
 
@@ -1472,7 +1472,7 @@ def test_card_changes_nothing_in_a_group_without_trips(anywhere, told):
             "id": said, "kind": "text", "text": "c2VhbGVk", "encrypted": True,
             "key_version": 1, "deleted": False, "hidden": False, "mine": False,
             "sender_name": "Benedikt", "created_at": NOW}}],
-        "invitations": []})
+        "invitations": [], "kept": []})
 
 
 def test_card_is_the_same_wherever_the_message_is_shown(anywhere, told):
@@ -2986,6 +2986,21 @@ def test_erase_of_somebody_who_never_shared_counts_nothing(db, told):
     assert _trip_refs(db) == {ref} and _loose(db) == []
 
 
+def test_trip_in_a_chat_that_was_kept_opens_for_its_owner_alone(anywhere, told):
+    """Whoever left can no longer read a chat where somebody else's trip is, so
+    its card must not say that it opens."""
+    db = anywhere
+    asha, ben, _, group = _both(db)
+    hers, _ = _sent_there(asha, group)
+    his, _ = _sent_there(ben, group)
+    assert _leave(ben, group).status_code == 200
+    cards = [m["trip"] for m in _page(ben, group)["messages"] if "trip" in m]
+    assert cards == [{**main._trip_card(), "mine": False},
+                     {**cards[1], "ref": his, "shared": True, "mine": True}]
+    _not_found(ben, hers)
+    assert _opened(ben, his)["shared"] is True
+
+
 @pytest.mark.parametrize("how", ["left", "closed", "account"])
 def test_erase_of_a_group_takes_its_trips(anywhere, told, how):
     db = anywhere
@@ -3003,6 +3018,10 @@ def test_erase_of_a_group_takes_its_trips(anywhere, told, how):
             assert _leave(asha, group).status_code == 200
         else:
             _erased(db, asha)
+        # Ben kept the chat, and may still open what he shared in it.
+        assert _opened(ben, theirs)["shared"] is True
+        _emptied_for(db, group, days=31)
+        assert main.erase_closed_groups(db) == 1
     assert db.query(main.ConnectGroup).filter_by(id=group.id).count() == 0
     assert _loose(db) == []
     assert _trip_refs(db) == (set() if how == "account" else {both})
@@ -3255,7 +3274,8 @@ def test_share_racing_each_kind_of_erasure_leaves_nothing_over(
         db.rollback()
         # What went to the chat that is still there, if anything did.
         assert db.query(main.SharedTripTarget).count() == {
-            ("recipient", "share"): 2, ("last to leave", "share"): 2,
+            # Whoever left last keeps the chat, and the trip in it.
+            ("recipient", "share"): 2, ("last to leave", "share"): 3,
             ("closed group", "share"): 2}.get((what, first), 0)
         _clean(db)
 

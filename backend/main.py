@@ -2813,6 +2813,10 @@ _LATE_ADDITIVE_COLUMNS = [
     # Groups reached some databases a release before shared trips did.
     ("connect_group_messages", "shared_trip_id", "INTEGER", "INTEGER"),
     ("connect_profiles", "request_pushed_at", "VARCHAR", "VARCHAR"),
+    ("connect_groups", "emptied_at", "VARCHAR", "VARCHAR"),
+    ("connect_group_members", "last_message_id", "INTEGER", "INTEGER"),
+    ("connect_group_members", "last_key_version", "INTEGER", "INTEGER"),
+    ("connect_group_members", "left_name", "VARCHAR", "VARCHAR"),
 ]
 
 # Indexes on tables that ALREADY EXIST, on BOTH backends.
@@ -17710,6 +17714,9 @@ class ConnectGroup(Base):
     key_version = Column(Integer, default=1, nullable=False)
     created_at = Column(String)
     closed_at = Column(String, nullable=True)
+    # When the last person left. Nobody can come back to it; whoever kept it
+    # can read it until erase_closed_groups.
+    emptied_at = Column(String, nullable=True)
     __table_args__ = (UniqueConstraint("created_by_id", "client_id",
                                        name="_group_client_uc"),)
 
@@ -17744,6 +17751,13 @@ class ConnectGroupMember(Base):
     first_key_version = Column(Integer, nullable=True)
     last_read_id = Column(Integer, nullable=True)
     left_at = Column(String, nullable=True)
+    # Where the chat ends for somebody who left it or was taken out: the line
+    # that says so, the last key version they were given, and what the group was
+    # called. With them the chat is theirs to read (_keeps_group) until they
+    # delete it or join again. Not a foreign key, as above.
+    last_message_id = Column(Integer, nullable=True)
+    last_key_version = Column(Integer, nullable=True)
+    left_name = Column(String, nullable=True)
     muted = Column(Boolean, default=False)
     muted_until = Column(String, nullable=True)  # None = until unmuted
     __table_args__ = (UniqueConstraint("group_id", "user_id",
@@ -21200,7 +21214,15 @@ def connect_chat_send(match_id: int, data: ChatSendSchema,
 _GROUP_NEEDS = {"member": {social_groups.ACTIVE},
                 "admin": {social_groups.ACTIVE},
                 "invited": {social_groups.INVITED},
-                "joining": {social_groups.INVITED, social_groups.ACTIVE}}
+                "joining": {social_groups.INVITED, social_groups.ACTIVE},
+                "reader": {social_groups.ACTIVE},  # or somebody who kept it
+                "kept": set()}                     # nobody else
+
+def _keeps_group(mine: "ConnectGroupMember") -> bool:
+    """Whether somebody who is not in the group any more still has the chat to
+    read, as far as last_message_id. So too while they are invited again."""
+    return (mine.status != social_groups.ACTIVE
+            and mine.last_message_id is not None)
 
 def _takes_part():
     """The condition on users for somebody who takes part in groups: an account
@@ -21251,7 +21273,9 @@ def _group_for(db: Session, uid: int, ref: Optional[str], *,
     """The group called `ref` and the caller's own membership of it, or the
     refusal to send. `need`: "member" or "admin" of it, "invited" to it, or
     "joining" it: invited, or in it already, for a phone that asks to join
-    again because it never heard that it had.
+    again because it never heard that it had. Or "kept", for somebody who was in
+    it and still has the chat to read, and "reader", for them and any member.
+    Whatever asks for "reader" must end where they do (_group_messages_seen).
 
     Unknown, closed, never in it, no longer in it: all one 404, so nobody
     outside a group learns that it exists. So is an account that is not Active:
@@ -21279,7 +21303,9 @@ def _group_for(db: Session, uid: int, ref: Optional[str], *,
                          ConnectGroupMember.user_id == uid,
                          _takes_part()))
         mine = (row.populate_existing() if lock else row).first()
-    if mine is None or mine.status not in statuses:
+    if mine is None or not (
+            mine.status in statuses
+            or need in ("reader", "kept") and _keeps_group(mine)):
         raise HTTPException(status_code=404, detail="Group not found")
     if need == "admin" and mine.role != social_groups.ADMIN:
         raise HTTPException(status_code=403,
@@ -21932,18 +21958,24 @@ def _group_unread(db: Session, uid: int, group_ids, blocked: set) -> dict:
             db.query(mine.group_id, waiting).filter(
                 mine.user_id == uid, mine.group_id.in_(group_ids)) if count}
 
-def _group_text_out(msg: "ConnectGroupMessage", blocked: set) -> dict:
+def _group_text_out(msg: "ConnectGroupMessage", blocked: set,
+                    left_at: Optional[str] = None) -> dict:
     """What a member is shown of a message's words, wherever it is shown:
     nothing when it was deleted, or written by somebody in `blocked`, whom the
-    caller blocked."""
+    caller blocked. Nor, with `changed_after`, when it was changed since they
+    left the group at `left_at`: the new words were not said to them, and the
+    old ones are gone. In the same second counts as since."""
     hidden, deleted = msg.sender_id in blocked, bool(msg.deleted_at)
-    text = None if hidden or deleted else msg.text
+    since = bool(left_at and not hidden and not deleted
+                 and msg.edited_at and msg.edited_at >= left_at)
+    text = None if hidden or deleted or since else msg.text
     # As in connect_matches: words that are not sent are not called sealed, or
     # the phone would try to open them.
     sealed = bool(msg.encrypted) and text is not None
     return {"text": text, "encrypted": sealed,
             "key_version": msg.key_version if sealed else None,
-            "deleted": deleted, "hidden": hidden}
+            "deleted": deleted, "hidden": hidden,
+            **({"changed_after": True} if since else {})}
 
 def _group_last_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
                     people: dict, trips: dict) -> dict:
@@ -21961,9 +21993,10 @@ def _group_last_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
 
 @app.get("/api/connect/groups")
 def connect_groups(request: Request, db: Session = Depends(get_db)):
-    """The groups the caller is in, latest activity first, and the invitations
-    waiting for them, newest first. The number of queries does not grow with
-    either. Open to somebody restricted: they may read, just not act."""
+    """The groups the caller is in, latest activity first, the invitations
+    waiting for them, newest first, and the chats they kept of groups they are
+    no longer in, last left first. The number of queries does not grow with any
+    of them. Open to somebody restricted: they may read, just not act."""
     caller, uid = _group_caller(request, db)
     msg, mine = ConnectGroupMessage, ConnectGroupMember
     # The newest message this member may see, found from the end of the chat and
@@ -21982,25 +22015,31 @@ def connect_groups(request: Request, db: Session = Depends(get_db)):
     rows = (db.query(ConnectGroup.id, ConnectGroup.ref, ConnectGroup.name,
                      ConnectGroup.photo_url, mine.role, mine.status, mine.muted,
                      mine.muted_until, mine.joined_at, mine.invited_at,
-                     mine.invited_by_id, newest)
+                     mine.invited_by_id, mine.last_message_id, mine.left_name,
+                     newest)
               .join(mine, mine.group_id == ConnectGroup.id)
               .filter(mine.user_id == uid, ConnectGroup.closed_at.is_(None),
-                      mine.status.in_([social_groups.ACTIVE,
-                                       social_groups.INVITED])).all())
+                      or_(mine.status.in_([social_groups.ACTIVE,
+                                           social_groups.INVITED]),
+                          mine.last_message_id.isnot(None))).all())
     groups = sorted((r for r in rows if r.status == social_groups.ACTIVE),
                     key=lambda r: (r.last_id or 0, r.joined_at or "", r.id),
                     reverse=True)
     invitations = sorted((r for r in rows if r.status == social_groups.INVITED),
                          key=lambda r: (r.invited_at or "", r.id), reverse=True)
+    # Somebody invited back is among those above as well.
+    kept = sorted((r for r in rows if _keeps_group(r)),
+                  key=lambda r: r.last_message_id, reverse=True)
 
     blocked = _blocked_ids(db, caller)
-    sizes = _group_sizes(db, [r.id for r in rows])
+    sizes = _group_sizes(db, [r.id for r in groups + invitations])
     unread = _group_unread(db, uid, [r.id for r in groups], blocked)
     last = {m.id: m for m in db.query(
         msg.id, msg.kind, msg.text, msg.encrypted, msg.key_version,
         msg.sender_id, msg.subject_id, msg.created_at, msg.deleted_at,
         msg.shared_trip_id)
-        .filter(msg.id.in_([r.last_id for r in groups if r.last_id]))}
+        .filter(msg.id.in_([r.last_id for r in groups if r.last_id]
+                           + [r.last_message_id for r in kept]))}
     trips = _trip_cards(db, last.values(), SharedTripTarget.group_id)
     # Groups holding somebody the caller blocked, counted as _group_sizes does.
     with_blocked = {g for (g,) in db.query(mine.group_id)
@@ -22029,6 +22068,14 @@ def connect_groups(request: Request, db: Session = Depends(get_db)):
             # That there is somebody, and never who.
             "has_blocked": r.id in with_blocked or r.invited_by_id in blocked,
         } for r in invitations],
+        # Nothing of how the group is now: not its name, photo or people.
+        "kept": [{
+            "ref": r.ref, "name": r.left_name,
+            "how": last[r.last_message_id].text,
+            "left_at": last[r.last_message_id].created_at,
+            "last_message": _group_last_out(last[r.last_message_id], uid,
+                                            blocked, people, trips),
+        } for r in kept if r.last_message_id in last],
     }
 
 # ── Groups: inviting people ──────────────────────────────────────────────────
@@ -22133,12 +22180,19 @@ def connect_group_invite(ref: str, data: GroupInviteSchema, request: Request,
     try:
         # Somebody coming back has a row already. What it says about their last
         # time in the group goes, above all where they could read from; how
-        # often they declined and when they were last sent a notice stay.
+        # often they declined and when they were last sent a notice stay. And
+        # when they kept the chat of that time, so does all of that about it,
+        # until they join (connect_group_accept) or delete it.
+        def unless_kept(column):
+            return case((member.last_message_id.isnot(None), column))
+
         came_back = db.query(member).filter(
             member.group_id == group.id, member.user_id.in_(returning)).update({
-                **invitation, "joined_at": None, "first_message_id": None,
-                "first_key_version": None, "last_read_id": None,
-                "left_at": None, "muted": False, "muted_until": None},
+                **invitation, "joined_at": None,
+                **{column.key: unless_kept(column) for column in (
+                    member.first_message_id, member.first_key_version,
+                    member.last_read_id, member.left_at)},
+                "muted": False, "muted_until": None},
                 synchronize_session=False)
         # In bulk, for the reason connect_group_create gives.
         db.bulk_insert_mappings(member, [
@@ -22279,6 +22333,9 @@ def connect_group_accept(ref: str, request: Request,
         mine.joined_at = mine.responded_at
         mine.first_message_id = mine.last_read_id = line.id
         mine.first_key_version = group.key_version
+        # What they kept of an earlier time goes: a chat has one beginning.
+        mine.left_at = None
+        mine.last_message_id = mine.last_key_version = mine.left_name = None
         # Whoever invited them may have deleted their account since, and have
         # been the only admin.
         _ensure_admin(db, group)
@@ -22374,21 +22431,51 @@ def _end_membership(db: Session, group: "ConnectGroup",
 
     What is said from here on is closed to them by the version number alone:
     a new message is sealed with the group's current version, and the key of a
-    version is made when a member first asks for it. So no key is made here."""
+    version is made when a member first asks for it. So no key is made here.
+    What was said up to that line stays theirs to read (_keeps_group). Messages
+    are numbered under the same lock, so none before it is numbered after it."""
     if not social_groups.may_move(member.status, status):
         return False
     member.status = status
     member.role = social_groups.MEMBER
     member.left_at = _now_str()
-    group.key_version += 1
-    db.add(ConnectGroupMessage(group_id=group.id, kind="system", text=status,
+    line = ConnectGroupMessage(group_id=group.id, kind="system", text=status,
                                subject_id=member.user_id,
-                               created_at=member.left_at))
+                               created_at=member.left_at)
+    db.add(line)
+    db.flush()
+    member.last_message_id = line.id
+    member.last_key_version = group.key_version
+    member.left_name = group.name
+    group.key_version += 1
     return True
 
+def _is_kept(db: Session, group_id: int) -> bool:
+    """Whether anybody who is out of this group still has its chat to read, an
+    account that is deleted and may be restored included."""
+    member = ConnectGroupMember
+    db.flush()                           # to see what the caller changed
+    return db.query(member.id).filter(
+        member.group_id == group_id, member.status != social_groups.ACTIVE,
+        member.last_message_id.isnot(None)).first() is not None
+
+def _empty_group(db: Session, group: "ConnectGroup") -> set:
+    """The last person is out of the group. It ends for good, open invitations
+    with it, and stays for whoever kept the chat until erase_closed_groups.
+    Returns whose invitation went, for _group_event after the commit. Only
+    under _lock_group; does not commit."""
+    group.emptied_at = _now_str()
+    member = ConnectGroupMember
+    return set(db.execute(
+        member.__table__.update()
+        .where(member.group_id == group.id,
+               member.status == social_groups.INVITED)
+        .values(status=social_groups.CANCELLED)
+        .returning(member.user_id)).scalars())
+
 def _erase_group(db: Session, group: "ConnectGroup") -> Optional[int]:
-    """Erase a group nobody is in any more, with everything in it, open
-    invitations included. Returns what to give _run_media_job_now after the
+    """Erase a group nobody is in or can read any more, with everything in it,
+    open invitations included. Returns what to give _run_media_job_now after the
     commit, for its photo. Only under _lock_group; does not commit, and `group`
     must not be used afterwards.
 
@@ -22414,8 +22501,8 @@ def _erase_group(db: Session, group: "ConnectGroup") -> Optional[int]:
 
 @_one_at_a_time
 def _leave_group(request: Request, db: Session, ref: str,
-                 successor_id: Optional[str]) -> Optional[int]:
-    """connect_group_leave but for the file; returns _erase_group's answer."""
+                 successor_id: Optional[str]) -> None:
+    """What connect_group_leave does, one at a time."""
     _, uid = _group_caller(request, db)
     group, mine = _group_for(db, uid, ref, lock=True)
     group_id, ref = group.id, group.ref
@@ -22425,33 +22512,58 @@ def _leave_group(request: Request, db: Session, ref: str,
             and not any(p.live and p.role == social_groups.ADMIN
                         for p in others)):
         # Also when nobody else is in it: whoever they named may have left a
-        # moment ago, and they did not ask for the group to be erased.
+        # moment ago, and they did not ask for the group to end.
         successor = _account_behind(db, successor_id)
         if not any(p.live and p.user_id == successor for p in others):
             raise HTTPException(
                 status_code=409,
                 detail="Choose someone who is in the group to be its admin.")
-    job_id, invited = None, set()
+    _end_membership(db, group, mine, social_groups.LEFT)
+    invited = set()
     if others:
-        _end_membership(db, group, mine, social_groups.LEFT)
         _ensure_admin(db, group, successor)
     else:
         # The invitations go with it, so whoever has one has to hear.
-        invited = _group_everybody(db, group_id) - {uid}
-        job_id = _erase_group(db, group)
+        invited = _empty_group(db, group)
     db.commit()
     _group_event(group_id, ref, also=[uid, *invited],
                  clear=[uid, *invited])
-    return job_id
 
 @app.post("/api/connect/groups/{ref}/leave")
 def connect_group_leave(ref: str, request: Request,
                         data: Optional[GroupLeaveSchema] = None,
                         db: Session = Depends(get_db)):
     """Leave a group. Its only admin may name who takes over, and otherwise the
-    longest-standing member does; from anybody else a name is ignored. When the
-    last person leaves, the group is erased."""
-    job_id = _leave_group(request, db, ref, data and data.successor_id)
+    longest-standing member does; from anybody else a name is ignored. They keep
+    the chat to read. When the last person leaves, the group has ended, and is
+    erased CLOSED_KEPT_DAYS later."""
+    _leave_group(request, db, ref, data and data.successor_id)
+    return {"ok": True}
+
+@_one_at_a_time
+def _delete_kept_group(request: Request, db: Session, ref: str
+                       ) -> Optional[int]:
+    """connect_group_delete_kept but for the file; returns _erase_group's
+    answer."""
+    caller, uid = _group_caller(request, db)
+    group, mine = _group_for(db, uid, ref, need="kept", lock=True)
+    group_id, ref, job_id = group.id, group.ref, None
+    mine.last_message_id = mine.last_key_version = mine.left_name = None
+    mine.first_message_id = mine.first_key_version = mine.last_read_id = None
+    if group.emptied_at is not None and not _is_kept(db, group_id):
+        job_id = _erase_group(db, group)
+    db.commit()
+    # For their other phones. Nobody else has to hear of it.
+    _connect_ws.push(_socket_key(caller), {"type": "group_changed", "ref": ref})
+    return job_id
+
+@app.delete("/api/connect/groups/{ref}/kept")
+def connect_group_delete_kept(ref: str, request: Request,
+                              db: Session = Depends(get_db)):
+    """Delete the chat kept of a group the caller is no longer in, for them
+    alone. An open invitation back stays as it is. Asked again, it is not
+    found. With the last copy of a group that everybody left goes the group."""
+    job_id = _delete_kept_group(request, db, ref)
     # Out here because deleting a file can be slow, and _one_at_a_time would
     # make everybody else wait for it.
     _run_media_job_now(job_id)
@@ -22630,14 +22742,16 @@ def give_groups_an_admin(db: Session) -> int:
     return given
 
 def erase_closed_groups(db: Session) -> int:
-    """The daily sweep: erase every group that was closed CLOSED_KEPT_DAYS ago
-    or more, with everything in it. Its photo is a job that the hourly worker
-    runs. Each is locked and committed by itself. Returns how many."""
+    """The daily sweep: erase every group that was closed, or left by its last
+    member, CLOSED_KEPT_DAYS ago or more, with everything in it. Its photo is a
+    job that the hourly worker runs. Each is locked and committed by itself.
+    Returns how many."""
     # Written as _now_str writes, since the column is compared as text.
     until = (datetime.now() - timedelta(days=social_groups.CLOSED_KEPT_DAYS)
              ).strftime("%Y-%m-%d %H:%M:%S")
-    due = [i for (i,) in db.query(ConnectGroup.id).filter(
-        ConnectGroup.closed_at <= until).order_by(ConnectGroup.id)]
+    due = [i for (i,) in db.query(ConnectGroup.id).filter(or_(
+        ConnectGroup.closed_at <= until,
+        ConnectGroup.emptied_at <= until)).order_by(ConnectGroup.id)]
     db.rollback()                        # so that nothing is held meanwhile
     erased = 0
     for group_id in due:
@@ -22657,7 +22771,7 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
     invitations, likes and counted actions go. What it wrote stays as "Message
     deleted", from nobody, so that the others' answers still point at something.
     Every other mention of it is emptied, and a photo it had set comes off. A
-    group with nobody left in it is erased.
+    group with nobody left in it is erased, unless somebody kept its chat.
 
     Returns the counts; the URLs of those photos, which the caller queues for
     deletion with the account's other uploads; and, for _group_event after the
@@ -22749,6 +22863,10 @@ def _erase_from_groups(db: Session, uid: int) -> Tuple[dict, list, list]:
             people, running, ever = left[group_id]
             if row.closed_at is None and not (running if people else ever):
                 _ensure_admin(db, row)
+            unnamed += mine
+        elif row.closed_at is None and _is_kept(db, group_id):
+            if row.emptied_at is None:
+                invited = _empty_group(db, row)
             unnamed += mine
         else:
             invited = _group_everybody(db, group_id)
@@ -22960,13 +23078,16 @@ def connect_group_unmute(ref: str, request: Request,
     return _set_group_mute(request, db, ref, False, None)
 
 def _close_group(db: Session, group: "ConnectGroup") -> set:
-    """Close the group. Returns who has to hear of it and lose their bell rows
-    about it, for _group_event after the commit. Only under _lock_group; does
-    not commit."""
+    """Close the group, also for whoever kept its chat. Returns who has to hear
+    of it and lose their bell rows about it, for _group_event after the commit.
+    Only under _lock_group; does not commit."""
     # Its people, messages, keys and photo stay as they are, out of everybody's
     # reach, until erase_closed_groups.
     group.closed_at = _now_str()
-    return _group_everybody(db, group.id)
+    member = ConnectGroupMember
+    return _group_everybody(db, group.id) | {
+        uid for (uid,) in db.query(member.user_id).filter(
+            member.group_id == group.id, member.last_message_id.isnot(None))}
 
 @app.delete("/api/connect/groups/{ref}")
 @_one_at_a_time
@@ -23029,7 +23150,8 @@ def connect_group_key(ref: str, request: Request,
     """The keys a member needs: every version from the one they joined at to the
     group's current one, whose key is made here when nobody has asked before.
     Open to somebody restricted, who may still read. POST for the reason
-    connect_master_key gives.
+    connect_master_key gives. Somebody who kept the chat is given those they
+    had, up to the version they left at, and none is made for them.
 
     A version that nobody asked for while it was the current one has no key,
     and is left out. Nothing is lost by it: a phone can only seal a message
@@ -23041,15 +23163,17 @@ def connect_group_key(ref: str, request: Request,
     # it is asked again. The third time is for a key that somebody else saved
     # first, which can only happen where the lock is a no-op.
     for lock in (False, True, True):
-        group, mine = _group_for(db, uid, ref, lock=lock)
-        group_id, version = group.id, group.key_version
+        group, mine = _group_for(db, uid, ref, need="reader", lock=lock)
+        kept = _keeps_group(mine)
+        group_id = group.id
+        version = mine.last_key_version if kept else group.key_version
         first = mine.first_key_version
         # With no joining version on record, the current one and no more. One
         # that is above `version` means they joined after the group was read:
         # nothing is found, and the lock settles it.
         keys = _group_keys(db, group, version if first is None else first,
                            version)
-        if version in keys:
+        if version in keys or kept:
             break
         if lock:
             keys[version] = key_service.new_key()
@@ -23069,7 +23193,7 @@ def connect_group_key(ref: str, request: Request,
     broken = [v for v, raw in keys.items() if raw is None]
     if broken:
         _report_group_key(db, group_id, broken)
-        if keys[version] is None:
+        if keys.get(version) is None and not kept:
             raise HTTPException(status_code=500,
                                 detail="Encryption keys are unavailable")
         # An older one is left out instead: those messages cannot be read, and
@@ -23186,6 +23310,8 @@ def _group_message_here(db: Session, group: "ConnectGroup",
     # upper end is where SQLite fails instead of finding nothing.
     if first is None or not first <= message_id < 2 ** 63:
         return None
+    if mine.last_message_id is not None and message_id > mine.last_message_id:
+        return None                      # said after they left
     return db.query(msg).filter(
         msg.id == message_id, msg.group_id == group.id, msg.kind != "system",
         msg.deleted_at.is_(None)).populate_existing().first()
@@ -23216,14 +23342,16 @@ def _group_quotes(msg: "ConnectGroupMessage", first: Optional[int],
 def _group_message_out(msg: "ConnectGroupMessage", uid: int,
                        first: Optional[int], blocked: set, people: dict,
                        likes: Optional[dict] = None,
-                       trips: Optional[dict] = None) -> dict:
+                       trips: Optional[dict] = None,
+                       left_at: Optional[str] = None) -> dict:
     """One message in a group's chat, or one line the server added, as the
     member `uid` is shown it. `first` is their first_message_id, `blocked`
     _blocked_ids' answer for them, `people` _people's for everybody who wrote
     one or whom a line is about, `likes` _group_likes' and `trips`
     _trip_cards', so a page asks for each once. `msg` may be a row of its
-    columns. A line is `mine` when it is about the caller."""
-    shown = _group_text_out(msg, blocked)
+    columns. A line is `mine` when it is about the caller. `left_at` is when
+    they left, for somebody who kept the chat (_group_text_out)."""
+    shown = _group_text_out(msg, blocked, left_at)
     mine = uid == (msg.subject_id if msg.kind == "system" else msg.sender_id)
     count, liked = (likes or {}).get(msg.id, (0, False))
     return _with_trip({
@@ -23237,7 +23365,9 @@ def _group_message_out(msg: "ConnectGroupMessage", uid: int,
             "client_id": msg.client_id if mine else None,
             "reply_to_id": _group_quotes(msg, first, blocked),
             "created_at": msg.created_at,
-            "edited_at": msg.edited_at, "likes": count, "liked": liked},
+            "edited_at": (None if "changed_after" in shown
+                          else msg.edited_at),
+            "likes": count, "liked": liked},
             (trips or {}).get(msg.id))
 
 def _group_message_sent(db: Session, group_id: int, uid: int,
@@ -23324,13 +23454,16 @@ def _group_messages_seen(db: Session, mine: "ConnectGroupMember", limit: int,
     """Up to `limit` of the messages that the member `mine` may see: those next
     above `after`, or next below `before`, or the newest. Nearest first, as
     rows of their columns. The one place that says where somebody's reading
-    starts, so nothing from before they joined can be asked for."""
+    starts and, when they kept the chat, where it ends. So nothing from before
+    they joined or after they left can be asked for."""
     msg, first = ConnectGroupMessage, mine.first_message_id
     if first is None:
         return []                        # none at all, as in connect_groups
     low = first if after is None else max(first, after + 1)
     high = (_GROUP_MESSAGE_ID_MAX if before is None
             else min(before - 1, _GROUP_MESSAGE_ID_MAX))
+    if mine.last_message_id is not None:
+        high = min(high, mine.last_message_id)
     if low > high:
         return []
     # In the order of (group_id, id), which one index has, so that a page costs
@@ -23356,7 +23489,8 @@ def connect_group_messages(ref: str, request: Request,
     """A page of the chat, oldest first: the newest messages, or those next
     before the one numbered `before`, or next after `after`, for a phone that
     was away. `has_more` is about that same direction. Open to somebody
-    restricted, who may still read.
+    restricted, who may still read, and to somebody who kept the chat, whose
+    answer says under `kept` what the group was called and how they left it.
 
     Asking for what is after a message misses nothing: messages are numbered
     and saved under the group's lock, so none turns up later with a number
@@ -23365,10 +23499,17 @@ def connect_group_messages(ref: str, request: Request,
     if before is not None and after is not None:
         raise HTTPException(status_code=400,
                             detail="Ask for before or after, not both")
-    _, mine = _group_for(db, uid, ref)
+    _, mine = _group_for(db, uid, ref, need="reader")
     # Kept as plain values: _people may commit, and `mine` be read again.
     group_id, first = mine.group_id, mine.first_message_id
     last_read_id = mine.last_read_id
+    left_at, kept = None, {}
+    if _keeps_group(mine):
+        left_at = mine.left_at
+        # Their membership may say "invited" by now; the line still says how.
+        kept = {"kept": {"name": mine.left_name, "left_at": left_at,
+                         "how": db.query(ConnectGroupMessage.text).filter_by(
+                             id=mine.last_message_id).scalar()}}
     limit = min(limit, _GROUP_PAGE_MAX)
     rows = _group_messages_seen(db, mine, limit + 1, before, after)
     has_more = len(rows) > limit
@@ -23382,18 +23523,24 @@ def connect_group_messages(ref: str, request: Request,
         msg.id.in_({_group_quotes(m, first, blocked) for m in rows}
                    - here - {None})).all()
     shown = rows + quoted
-    likes = _group_likes(db, uid, [m.id for m in shown])
+    # How many like it now is not for somebody who has left.
+    likes = ({} if kept else _group_likes(db, uid, [m.id for m in shown]))
     people = _people(db, {m.sender_id for m in shown}
                      | {m.subject_id for m in shown})
     # Not of those that are only quoted: a quote is of the words.
     trips = _trip_cards(db, rows, SharedTripTarget.group_id)
+    if kept:
+        # They cannot open what others shared here (_trip_can_be_read).
+        trips.update({m.id: _trip_card() for m in rows
+                      if m.id in trips and m.sender_id != uid})
 
     def out(m):
-        return _group_message_out(m, uid, first, blocked, people, likes, trips)
+        return _group_message_out(m, uid, first, blocked, people, likes, trips,
+                                  left_at)
 
     return {"messages": [out(m) for m in rows],
             "replies": {str(m.id): out(m) for m in quoted},
-            "has_more": has_more, "last_read_id": last_read_id}
+            "has_more": has_more, "last_read_id": last_read_id, **kept}
 
 class GroupReadSchema(BaseModel):
     message_id: int
@@ -23650,7 +23797,7 @@ def connect_group_message_report(ref: str, message_id: int,
     caller, uid = _group_caller(request, db)
     # Under the lock until it is saved, so that an account being erased is not
     # reported a moment after everything about it was looked for and deleted.
-    group, mine = _group_for(db, uid, ref, lock=True)
+    group, mine = _group_for(db, uid, ref, need="reader", lock=True)
     msg = _group_message_or_404(db, group, mine, message_id)
     group_id, version = group.id, msg.key_version
     words, key_at_fault = msg.text, False
@@ -26497,6 +26644,11 @@ def _moderate_group(db: Session, group_id: int, report_id: int, action: str,
     if action == "reset-name" and now:
         # Nobody chose it, so a report about it would be about nobody.
         group.name, group.name_set_by_id = GROUP_RESET_NAME, None
+        # Nor may it stay on the chats that people kept.
+        db.query(ConnectGroupMember).filter(
+            ConnectGroupMember.group_id == group_id,
+            ConnectGroupMember.left_name.isnot(None)).update(
+                {"left_name": GROUP_RESET_NAME}, synchronize_session=False)
         db.add(ConnectGroupMessage(group_id=group_id, kind="system",
                                    text="goyo_renamed", created_at=_now_str()))
     elif action == "reset-photo" and now:

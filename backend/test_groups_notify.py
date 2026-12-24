@@ -454,7 +454,7 @@ def test_bell_forgets_an_invitation_once_it_is_settled(db, told):
     for settle in (lambda g: _answer(ben, g, "accept"),
                    lambda g: _answer(ben, g, "decline"),
                    lambda g: _cancel(asha, g, ben), lambda g: _close(asha, g),
-                   lambda g: _leave(asha, g)):   # the last one: it is erased
+                   lambda g: _leave(asha, g)):   # the last one: it ends
         for seen in (False, True):
             group = SimpleNamespace(ref=_create(asha, [ben]).json()["ref"])
             other = SimpleNamespace(ref=_create(asha, [ben]).json()["ref"])
@@ -600,11 +600,12 @@ def test_group_change_reaches_the_people_who_would_see_it(db, told, storage):
     assert _who_hears(c, told, lambda: _leave(cy, group)) == _of(
         asha, ben, cy)
     assert _send_invites(asha, group, [fay]).status_code == 200
+    # Cy too, who kept the chat until now.
     assert _who_hears(c, told, lambda: _close(asha, group)
-                      ) == _of(asha, ben, fay)
+                      ) == _of(asha, ben, cy, fay)
 
 
-def test_group_erased_by_its_last_member_is_gone_for_whoever_was_invited(
+def test_group_its_last_member_left_is_gone_for_whoever_was_invited(
         db, told):
     asha = _person(db)
     ben = _friend(db, asha)

@@ -839,6 +839,16 @@ def test_moderator_resets_the_name(db, storage, told):
     assert _rename(c.asha, c.group, "Skye").status_code == 200
 
 
+def test_moderator_resets_the_name_on_the_chats_people_kept(db, storage):
+    c = _case(db)
+    assert _leave(c.cy, c.group).status_code == 200
+    (kept,) = _list(c.cy)["kept"]
+    assert kept["name"] == "Bad taste"
+    assert _moderate(c.group, "reset-name", c.report).status_code == 200
+    (kept,) = _list(c.cy)["kept"]
+    assert kept["name"] == _page(c.cy, c.group)["kept"]["name"] == "Group"
+
+
 def test_the_name_a_group_is_reset_to_is_one_anybody_may_give(db):
     assert main._group_name(main.GROUP_RESET_NAME) == main.GROUP_RESET_NAME
 
@@ -872,7 +882,7 @@ def test_moderator_closes_the_group_as_its_own_admin_would(db, storage, told):
     assert told.heard("group_changed") == _of(c.asha, c.ben, c.cy, c.dee)
     assert _bells(db, c.dee) == []
     for person in (c.asha, c.ben, c.cy, c.dee):
-        assert _list(person) == {"groups": [], "invitations": []}
+        assert _list(person) == {"groups": [], "invitations": [], "kept": []}
         assert _told(_in_group(person, "GET", c.group, "")) == NO_GROUP
     assert _events(db, c.group)[-1] == ("goyo_closed", None)
     assert [a[1:4] for a in _audits(db, *MODERATED)] == [
@@ -1050,6 +1060,10 @@ def test_moderator_finds_a_group_that_was_erased(db, storage):
     c = _case(db)
     for person in (c.ben, c.cy, c.asha):
         assert _leave(person, c.group).status_code == 200
+    db.query(main.ConnectGroup).filter_by(id=c.group.id).update(
+        {"emptied_at": "2026-01-01 00:00:00"})
+    db.commit()
+    assert main.erase_closed_groups(db) == 1
     for action in ACTIONS:
         assert _told(_moderate(c.group, action, c.report)) == GONE
     assert _audits(db, *MODERATED) == []
