@@ -1,9 +1,11 @@
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from 'react';
-import type { ChangeEvent, CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ClipboardList, ImageOff, Paperclip, Search, Send, X } from 'lucide-react';
+import {
+  CheckCircle2, ClipboardList, ImageOff, PanelRight, RotateCcw, Search,
+} from 'lucide-react';
 import {
   api, CASE_ACCOUNT_KINDS, CASE_SOLVED, CASE_PRIORITIES, CASE_STATUSES,
   errorMessage, imageUrl,
@@ -11,20 +13,26 @@ import {
 import type {
   CaseAccountActionBody, CaseAccountKind, CaseBrief, CaseConversation, CaseDetail,
   CaseEventRow, CaseFieldsPatch, CaseFileMeta, CaseListResponse, CaseMessage,
-  CaseMessageBody, CaseNote, CaseOwner, CaseParty, CasePhoto, CasePhotoAction,
+  CaseNote, CaseOwner, CaseParty, CasePhoto, CasePhotoAction,
   CasePhotoActionBody, CasePriority, CaseQuery, CaseRecord, CaseRow, CaseStatus,
   FeedbackAssignee, ReportCategory, SupportIdentity,
 } from '../api';
+import { auth } from '../auth';
 import { AuthedImage } from '../components/AuthedImage';
-import { GoneTile, MessageFiles } from '../components/MessageFiles';
+import { Composer } from '../components/Composer';
+import { GoneTile } from '../components/MessageFiles';
+import { Transcript } from '../components/Transcript';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Lightbox } from '../components/Lightbox';
 import { LoadError } from '../components/LoadError';
 import { Pagination } from '../components/Pagination';
 import { usePerms } from '../components/perms-context';
 import { useToast } from '../components/toast-context';
+import { EMPTY_CASE_DRAFTS, MESSAGE_MAX } from '../lib/draft';
+import type { CaseDrafts } from '../lib/draft';
 import { clampPage } from '../lib/pager';
 import { pollWhileVisible } from '../lib/poll';
+import { timeAgo } from '../lib/time';
 
 /**
  * The Moderation Centre: the reports travellers send about each other's spot
@@ -132,18 +140,6 @@ const priorityAsked = (asked: string | null): CasePriority | '' =>
 type Hold = <T>(work: Promise<T>) => Promise<T>;
 const CaseHold = createContext<Hold>(work => work);
 
-const timeAgo = (iso: string | null | undefined) => {
-  if (!iso) return '—';
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return iso;
-  const mins = Math.floor((Date.now() - then) / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
-};
-
 /**
  * The status, in the admin's own words.
  *
@@ -209,16 +205,6 @@ const THUMB: CSSProperties = {
 const SOLVED: readonly CaseStatus[] = CASE_SOLVED;
 
 /**
- * `SUPPORT_FILES_PER_MESSAGE`, mirrored from the server.
- *
- * The route refuses the fourth attachment with a 400, after the admin has
- * already picked and uploaded it. Knowing the cap here lets the control stop
- * offering instead, which is the difference between "you may attach three"
- * and "that one was wasted".
- */
-const FILES_PER_MESSAGE = 3;
-
-/**
  * `CASE_NOTE_MAX`, mirrored from the server.
  *
  * `_case_note_text` refuses a longer note with a 400 -- after the admin has
@@ -226,15 +212,6 @@ const FILES_PER_MESSAGE = 3;
  * between "that is as long as a note goes" and a paragraph lost to a toast.
  */
 const NOTE_MAX = 2000;
-
-/**
- * `SUPPORT_MAX_LEN`, mirrored from the server.
- *
- * `_support_text` refuses a longer message with a 400 rather than cutting it,
- * so the box stops where the route does. The same figure the composer below
- * holds, and the same reason.
- */
-const MESSAGE_MAX = 2000;
 
 /**
  * The reason's bounds from `_issue_moderation_action`, mirrored.
@@ -269,26 +246,6 @@ const PARTY_TAB: Record<CaseParty, string> = { reporter: 'Reporter', owner: "Pho
 
 /** The same two inside a sentence: "write to the photo's owner". */
 const PARTY_WORD: Record<CaseParty, string> = { reporter: 'reporter', owner: "photo's owner" };
-
-/* The bubbles the Support inbox uses, for the contrast reasons written out
-   beside them there: --accent is a mid blue, so white on it is 3.68:1 and
-   under AA, and the outgoing bubble takes the near-black page colour
-   instead. Repeated as inline styles rather than lifted into a class,
-   because `index.css` has no rule for a chat transcript and inventing one
-   here would leave two places to keep in step with Support. */
-const BUBBLE: CSSProperties = {
-  maxWidth: '78%', padding: '9px 13px', borderRadius: 14, fontSize: 13,
-};
-const OUT_BUBBLE: CSSProperties = { ...BUBBLE, background: 'var(--accent)', color: 'var(--bg)' };
-const IN_BUBBLE: CSSProperties = { ...BUBBLE, background: 'var(--surface-3)', color: 'var(--text)' };
-
-/** Centred and quiet: the server's own line, which nobody said. */
-const SYSTEM_LINE: CSSProperties = {
-  textAlign: 'center', fontSize: 11, color: 'var(--faint)', margin: '8px 0',
-};
-
-/** Who wrote it and when, under the words. */
-const BUBBLE_FOOT: CSSProperties = { fontSize: 10, opacity: 0.7, marginTop: 4 };
 
 /**
  * A loaded case, kept beside the id it was loaded for.
@@ -333,18 +290,6 @@ export function Moderation() {
   const [loading, setLoading] = useState(false);
   /** Only the newest request may write: see `load`. */
   const requestSeq = useRef(0);
-  /** How many changes to the open case are in flight; see `CaseHold`. */
-  const changing = useRef(0);
-  const [opened, setOpened] = useState<Opened | null>(null);
-  /**
-   * The detail column's own guard, deliberately not the list's.
-   *
-   * The two races are unrelated -- a filter change and a case being opened
-   * are different requests on different endpoints -- and one counter shared
-   * between them would let a list answer invalidate a case fetch that was
-   * still the current one, and the other way round.
-   */
-  const detailSeq = useRef(0);
 
   // `/moderation/abc`, `/moderation/0` and `/moderation/1.5` are addresses no
   // case can have. Resolved here rather than sent: `Number('abc')` is NaN, and
@@ -418,96 +363,6 @@ export function Moderation() {
     let asked = false;
     return pollWhileVisible(() => { load(asked); asked = true; }, LIST_REFRESH_MS);
   }, [load]);
-
-  /**
-   * One case, which only the newest request is allowed to finish.
-   *
-   * An admin clicking down a queue leaves two detail requests in flight, and
-   * if the first answers last the column fills with the case they have
-   * already moved past. The `id` on the result is not enough by itself:
-   * opening case 7, then 8, then 7 again leaves two requests for the SAME
-   * case outstanding, and only the counter can tell the stale answer from
-   * the fresh one.
-   */
-  const loadDetail = useCallback((which: number, refresh = false) => {
-    const seq = ++detailSeq.current;
-    return api.caseDetail(which)
-      .then(found => {
-        if (seq !== detailSeq.current) return;
-        setOpened({ id: which, phase: 'loaded', detail: found });
-      })
-      .catch(err => {
-        if (seq !== detailSeq.current) return;
-        // A REFRESH that failed changes nothing on screen. There is a case
-        // here already, and replacing it with a load error over one dropped
-        // request would state a network failure as a fact about the case --
-        // and it would unmount `CaseView`, which is where every unsent word
-        // on this panel lives.
-        if (refresh) return;
-        // Remembered rather than only toasted, as the list's failure is: a
-        // column left empty behind a faded toast says the case is empty.
-        setOpened({ id: which, phase: 'failed', message: errorMessage(err, 'Could not load this case') });
-      });
-  }, []);
-
-  /**
-   * The open case, refreshed, and never over what the admin is doing.
-   *
-   * A tick that LANDS is safe by construction: `CaseView` is keyed by
-   * `case.id`, which a refresh of the same case cannot change, so React keeps
-   * the component and every draft inside it and only the data it renders is
-   * replaced. Nothing in there derives a draft from the case.
-   *
-   * Nothing is asked for while a change is in flight. That change answers
-   * with the whole case itself, and a refresh sent before it would answer
-   * with the case as it was -- `replaceCase` bumps `detailSeq` so such an
-   * answer is dropped either way, but a request that can only be stale is a
-   * request not worth making.
-   */
-  useEffect(() => {
-    if (caseId === null) return undefined;
-    let asked = false;
-    return pollWhileVisible(() => {
-      const refresh = asked;
-      asked = true;
-      if (refresh && changing.current > 0) return;
-      loadDetail(caseId, refresh);
-    }, CASE_REFRESH_MS);
-  }, [caseId, loadDetail]);
-
-  /**
-   * One change held, so the refresh above leaves it alone.
-   *
-   * `finally` rather than `then`: a refused change releases the refresh too,
-   * and the control's own `.then` still runs after this one -- a timer cannot
-   * fire between two microtasks, so the counter is back at nought before the
-   * next tick can read it.
-   */
-  const hold = useCallback(<T,>(work: Promise<T>): Promise<T> => {
-    changing.current += 1;
-    return work.finally(() => { changing.current -= 1; });
-  }, []);
-
-  /**
-   * The case as a change left it, which is the whole case.
-   *
-   * Every route that changes a case answers with `_admin_case_view`, so the
-   * open case is REPLACED rather than patched field by field. A change writes
-   * a timeline line as well as the field it was asked for -- and closing a
-   * case as a duplicate also sets its status and may post a status line into
-   * the reporter's conversation -- so a page that edited its own copy would be
-   * stale about the record and about the record of how it got there, which is
-   * the half an admin reads to decide what to do next.
-   *
-   * The detail counter is bumped with it, so a fetch for this same case that
-   * is somehow still in flight cannot land on top of an answer we already
-   * have. `loadDetail`'s own guard only ignores answers older than the newest
-   * REQUEST, and this is not a request.
-   */
-  const replaceCase = useCallback((fresh: CaseDetail) => {
-    detailSeq.current += 1;
-    setOpened({ id: fresh.case.id, phase: 'loaded', detail: fresh });
-  }, []);
 
   // The pickers, loaded once. None is remembered or toasted on failure, as on
   // Support: an empty picker offers nothing to choose from, which is no claim
@@ -614,15 +469,12 @@ export function Moderation() {
   const open = (which: number) =>
     navigate(`/moderation/${which}${search ? `?${search}` : ''}`);
 
-  /** A result, and only for the case the address names. */
-  const shown = opened?.id === caseId ? opened : null;
-
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1>Moderation Centre</h1>
-          <p>Reports on travellers' spot photos, gathered into cases to work through.</p>
+          <h1>All photo cases</h1>
+          <p>Every report on a traveller's photo, open and solved. What needs work is in the Inbox.</p>
         </div>
       </div>
 
@@ -751,30 +603,161 @@ export function Moderation() {
               <div className="empty-state">
                 <p>"{routeId}" is not a case number.</p>
               </div>
-            ) : !shown ? (
-              <div className="spinner" />
-            ) : shown.phase === 'failed' ? (
-              /* Cleared first, so the retry shows the spinner rather than
-                 leaving the failure on screen until the answer lands. */
-              <LoadError message={shown.message}
-                         onRetry={() => { setOpened(null); loadDetail(caseId); }} />
             ) : (
-              /* Keyed by the case, so moving to the next one in a queue
-                 starts its conversations clean. Without it React keeps this
-                 component's state across the swap -- and a half-written
-                 message is addressed to the people in one particular case.
-                 Carrying it into another is one Send away from telling the
-                 wrong travellers something about themselves. */
-              <CaseHold.Provider value={hold}>
-                <CaseView key={shown.detail.case.id} detail={shown.detail}
-                          identities={identities} assignees={assignees}
-                          onChanged={replaceCase} onOpen={open} />
-              </CaseHold.Provider>
+              /* Keyed by the case: an answer still on its way for the last one
+                 must not replace this one or cancel its loading. */
+              <OpenCase key={caseId} caseId={caseId} identities={identities} assignees={assignees}
+                        onOpen={open} />
             )}
           </section>
         )}
       </div>
     </div>
+  );
+}
+
+interface KeptDrafts {
+  drafts: CaseDrafts;
+  edit: (patch: (was: CaseDrafts) => CaseDrafts) => void;
+}
+
+/**
+ * One case, loaded, kept fresh and changed: the same screen from the Inbox and
+ * from the table of every case.
+ */
+export function OpenCase({
+  caseId, identities, assignees, onOpen, compact = false, kept, onChanged, onWork,
+}: {
+  caseId: number;
+  identities: SupportIdentity[];
+  assignees: FeedbackAssignee[];
+  onOpen: (which: number) => void;
+  /** Starts with the details put away, for a page that already has a list. */
+  compact?: boolean;
+  /** Where unsent replies live, for a page that moves between items. Without
+   *  it they last as long as the case is open. */
+  kept?: KeptDrafts;
+  /** Told of a change an admin made, never of a refresh. */
+  onChanged?: (fresh: CaseDetail) => void;
+  /** Told when anything written to the case has finished, kept or refused. */
+  onWork?: () => void;
+}) {
+  const [opened, setOpened] = useState<Opened | null>(null);
+  /** How many changes to the open case are in flight; see `CaseHold`. */
+  const changing = useRef(0);
+  /** Its own guard: a list request must never invalidate a case request. */
+  const detailSeq = useRef(0);
+
+  /**
+   * One case, which only the newest request is allowed to finish.
+   *
+   * An admin clicking down a queue leaves two detail requests in flight, and
+   * if the first answers last the column fills with the case they have
+   * already moved past. The `id` on the result is not enough by itself:
+   * opening case 7, then 8, then 7 again leaves two requests for the SAME
+   * case outstanding, and only the counter can tell the stale answer from
+   * the fresh one.
+   */
+  const loadDetail = useCallback((which: number, refresh = false) => {
+    const seq = ++detailSeq.current;
+    return api.caseDetail(which)
+      .then(found => {
+        if (seq !== detailSeq.current) return;
+        setOpened({ id: which, phase: 'loaded', detail: found });
+      })
+      .catch(err => {
+        if (seq !== detailSeq.current) return;
+        // A REFRESH that failed changes nothing on screen. There is a case
+        // here already, and replacing it with a load error over one dropped
+        // request would state a network failure as a fact about the case --
+        // and it would unmount `CaseView`, which is where every unsent word
+        // on this panel lives.
+        if (refresh) return;
+        // Remembered rather than only toasted, as the list's failure is: a
+        // column left empty behind a faded toast says the case is empty.
+        setOpened({ id: which, phase: 'failed', message: errorMessage(err, 'Could not load this case') });
+      });
+  }, []);
+
+  /**
+   * The open case, refreshed, and never over what the admin is doing.
+   *
+   * A tick that LANDS is safe by construction: `CaseView` is keyed by
+   * `case.id`, which a refresh of the same case cannot change, so React keeps
+   * the component and every draft inside it and only the data it renders is
+   * replaced. Nothing in there derives a draft from the case.
+   *
+   * Nothing is asked for while a change is in flight. That change answers
+   * with the whole case itself, and a refresh sent before it would answer
+   * with the case as it was -- `replaceCase` bumps `detailSeq` so such an
+   * answer is dropped either way, but a request that can only be stale is a
+   * request not worth making.
+   */
+  useEffect(() => {
+    let asked = false;
+    return pollWhileVisible(() => {
+      const refresh = asked;
+      asked = true;
+      if (refresh && changing.current > 0) return;
+      loadDetail(caseId, refresh);
+    }, CASE_REFRESH_MS);
+  }, [caseId, loadDetail]);
+
+  /**
+   * One change held, so the refresh above leaves it alone.
+   *
+   * `finally` rather than `then`: a refused change releases the refresh too,
+   * and the control's own `.then` still runs after this one -- a timer cannot
+   * fire between two microtasks, so the counter is back at nought before the
+   * next tick can read it.
+   */
+  const hold = <T,>(work: Promise<T>): Promise<T> => {
+    changing.current += 1;
+    return work.finally(() => { changing.current -= 1; onWork?.(); });
+  };
+
+  /**
+   * The case as a change left it, which is the whole case.
+   *
+   * Every route that changes a case answers with `_admin_case_view`, so the
+   * open case is REPLACED rather than patched field by field. A change writes
+   * a timeline line as well as the field it was asked for -- and closing a
+   * case as a duplicate also sets its status and may post a status line into
+   * the reporter's conversation -- so a page that edited its own copy would be
+   * stale about the record and about the record of how it got there, which is
+   * the half an admin reads to decide what to do next.
+   *
+   * The detail counter is bumped with it, so a fetch for this same case that
+   * is somehow still in flight cannot land on top of an answer we already
+   * have. `loadDetail`'s own guard only ignores answers older than the newest
+   * REQUEST, and this is not a request.
+   */
+  const replaceCase = (fresh: CaseDetail) => {
+    detailSeq.current += 1;
+    setOpened({ id: fresh.case.id, phase: 'loaded', detail: fresh });
+    onChanged?.(fresh);
+  };
+
+  /** A result, and only for the case that was asked for. */
+  const shown = opened?.id === caseId ? opened : null;
+  if (!shown) return <div className="spinner" />;
+  if (shown.phase === 'failed') {
+    /* Cleared first, so the retry shows the spinner rather than leaving the
+       failure on screen until the answer lands. */
+    return (
+      <LoadError message={shown.message}
+                 onRetry={() => { setOpened(null); loadDetail(caseId); }} />
+    );
+  }
+  return (
+    /* Keyed by the case, so moving to the next one in a queue starts its
+       conversations clean. Without it a half-written message would be one Send
+       away from telling the wrong travellers something about themselves. */
+    <CaseHold.Provider value={hold}>
+      <CaseView key={shown.detail.case.id} detail={shown.detail} identities={identities}
+                assignees={assignees} compact={compact} kept={kept}
+                onChanged={replaceCase} onOpen={onOpen} />
+    </CaseHold.Provider>
   );
 }
 
@@ -844,17 +827,22 @@ type Viewing =
  * report has no business learning either traveller's address. The assignee's
  * address is an admin's own and is labelled as such.
  */
-function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
+function CaseView({
+  detail, identities, assignees, compact, kept, onChanged, onOpen,
+}: {
+  kept: KeptDrafts | undefined;
   detail: CaseDetail;
   identities: SupportIdentity[];
   /** Today's active admins, loaded once for the page: the same list the
    *  queue's assignee filter offers, rather than a second fetch per case. */
   assignees: FeedbackAssignee[];
+  compact: boolean;
   /** Handed a change's answer, which is the whole case. */
   onChanged: (fresh: CaseDetail) => void;
   onOpen: (which: number) => void;
 }) {
   const [viewing, setViewing] = useState<Viewing | null>(null);
+  const [details, setDetails] = useState(!compact);
   const {
     case: record, photo, place, reporter, owner, evidence, conversations, events, notes,
     duplicates, related,
@@ -870,33 +858,38 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
   // Read once: narrowing `record.duplicate_of` does not survive into the
   // click handler below, and a `!` there would be a lie waiting to happen.
   const duplicateOf = record.duplicate_of;
+  // Both conversations are in this answer, so both have been seen.
+  const said = [...(conversations.reporter?.messages ?? []), ...(conversations.owner?.messages ?? [])];
+  const readTo = said.length > 0 ? Math.max(...said.map(item => item.id)) : undefined;
+  const unread = said.some(item => item.sender === 'user' && !item.read);
 
   return (
-    <>
-      <div className="panel-head">
-        <div style={{ minWidth: 0 }}>
-          <h2>{record.case_ref ?? record.label}</h2>
-          <span style={QUIET}>{record.category_label}</span>
+    <div className="case">
+      <div className="item-head">
+        <div className="item-title">
+          <h2>{place ? place.name : 'The spot this photo was taken at is gone.'}</h2>
+          <div className="item-facts" style={QUIET}>
+            <span>{record.case_ref ?? record.label}</span>
+            <span>{record.category_label}</span>
+            <span title={record.created_at}>Opened {timeAgo(record.created_at)}</span>
+          </div>
         </div>
         {/* The raw status, for the reason the table gives: `status_label` is
             what the traveller is told and is lossy on purpose. */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span className={statusBadge(record.status)}>{record.status}</span>
+        <span className={statusBadge(record.status)}>{record.status}</span>
+        {record.priority !== 'Normal' && (
           <span className={priorityBadge(record.priority)}>{record.priority}</span>
-        </div>
+        )}
+        <CaseActions record={record} assignees={assignees} readTo={readTo} unread={unread}
+                     onChanged={onChanged} />
+        <button type="button" className="btn btn-ghost btn-sm" aria-expanded={details}
+                onClick={() => setDetails(was => !was)}>
+          <PanelRight size={15} /> Details
+        </button>
       </div>
 
-      <div className="panel-body">
-        <div style={{ ...QUIET, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-          <span title={record.created_at}>Opened {timeAgo(record.created_at)}</span>
-          <span title={record.updated_at}>Last change {timeAgo(record.updated_at)}</span>
-          {/* An ADMIN's address, and said so. It is the only address a case
-              carries, and the picker that changes it is below. */}
-          <span>
-            {record.assignee_email ? `Assigned to ${record.assignee_email}` : 'Unassigned'}
-          </span>
-        </div>
-
+      <div className={`case-cols ${details ? 'with-details' : ''}`}>
+        <div className="case-main">
         {duplicateOf && (
           <p style={QUIET}>
             This case is a duplicate of{' '}
@@ -906,7 +899,7 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
           </p>
         )}
 
-        <div className="pair-cols" style={{ marginTop: 14 }}>
+        <div className="case-photo">
           <div>
             <div className="metric-label">Reported photo</div>
             {!photo ? (
@@ -940,12 +933,6 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
           </div>
 
           <div>
-            <div className="metric-label">Spot</div>
-            <p style={{ margin: '2px 0 12px' }}>
-              {place
-                ? `${place.name} · ${place.status}`
-                : 'The spot this photo was taken at is gone.'}
-            </p>
             <div className="metric-label">What the reporter wrote</div>
             <p style={{ margin: '2px 0 0', whiteSpace: 'pre-wrap' }}>
               {record.description?.trim()
@@ -955,61 +942,16 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
                    looking for words that were never written. */
                 : 'They filed the category and nothing else.'}
             </p>
+            {/* Beside the photo and the badge it reads: which of these buttons
+                exists is decided by that state. */}
+            <PhotoDecision record={record} photo={photo} readTo={readTo} onChanged={onChanged} />
           </div>
         </div>
 
-        {/* Under the photo and the badge it reads, not down with the case's
-            own fields. Which of these buttons exists is decided by the state
-            printed just above -- Restore appears for a hidden photo and for
-            nothing else -- and an admin reading a decision two panels away
-            from the badge it follows would be judging a state they can no
-            longer see. */}
-        <PhotoDecision caseId={record.id} photo={photo} onChanged={onChanged} />
-
-        <div className="pair-cols" style={{ marginTop: 16 }}>
-          {reporter ? (
-            /* Reports filed against reports upheld: a reporter with ten
-               filed and none upheld is a different proposition from one on
-               their first, and that is the whole reason this panel exists. */
-            <Party
-              title="Reporter" name={reporter.name} id={reporter.id} status={reporter.status}
-              figures={[['Reports filed', reporter.reports_made],
-                        ['Upheld', reporter.reports_upheld]]}
-            />
-          ) : (
-            <Gone title="Reporter" />
-          )}
-          {owner ? (
-            <Party
-              title="Photo's owner" name={owner.name} id={owner.id} status={owner.status}
-              figures={[['Photos', owner.photos], ['Other cases', owner.past_cases]]}
-            >
-              {owner.actions.length > 0 && (
-                <div style={{ marginTop: 8 }}>
-                  <div className="metric-label">Still in force</div>
-                  {owner.actions.map(action => (
-                    <div key={action.id} style={QUIET} title={action.created_at}>
-                      {action.kind} · {timeAgo(action.created_at)}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Party>
-          ) : (
-            <Gone title="Photo's owner" />
-          )}
-        </div>
-
-        {/* Directly under the owner's panel and the restrictions it lists:
-            what is already in force on this person is what decides whether
-            another is warranted, so the two are read together. */}
-        <AccountActions caseId={record.id} owner={owner} onChanged={onChanged} />
-
+        {evidence.length > 0 && (
         <div style={{ marginTop: 16 }}>
           <div className="metric-label">Evidence the reporter sent</div>
-          {evidence.length === 0 ? (
-            <p style={{ ...QUIET, marginTop: 4 }}>They sent no files.</p>
-          ) : (
+          {(
             /* Offers, not pictures, and never `eager`. Asking for a
                traveller's file writes an `evidence_viewed` line onto this
                case's timeline -- per admin, per file, per hour -- so a grid
@@ -1037,31 +979,77 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
             </div>
           )}
         </div>
-
-        {/* Between what there is to read and what there is to say: an admin
-            reads the photo, the spot, the two travellers and the evidence,
-            then decides where the case stands, and only then writes to
-            anybody. Putting these above the photo would push the thing being
-            judged below the controls that judge it. */}
-        <CaseControls record={record} assignees={assignees} onChanged={onChanged} />
+        )}
 
         <Conversations
           caseId={record.id}
           sensitive={record.sensitive}
           conversations={conversations}
+          notes={notes}
           /* The travellers' own names, which a message does not carry: the
              case knows them by username, and an account named by an address
              has none -- and no address of theirs is printed here anyway. */
           names={{ reporter: reporter?.name ?? null, owner: owner?.name ?? null }}
           identities={identities}
-          /* The same viewer the evidence grid opens, and the same `evidence`
-             shape: a picture on a case message is evidence too, and a second
-             Lightbox would be a second place to get the object URL's
-             lifecycle right. */
+          kept={kept}
+          /* The same viewer the evidence grid opens: a picture on a case
+             message is evidence too. */
           onView={item => setViewing({ kind: 'evidence', file: item })}
         />
+        </div>
 
-        <Notes caseId={record.id} notes={notes} />
+        {/* Hidden and not taken away: it holds half-written words -- a warning
+            to a person, a note -- and closing it must not cost any of them. */}
+        <aside className="case-details" aria-label="Case details" hidden={!details}>
+        <div style={{ ...QUIET, display: 'grid', gap: 2 }}>
+          <span title={record.updated_at}>Last change {timeAgo(record.updated_at)}</span>
+          {/* An ADMIN's address, and said so: the only one a case carries. */}
+          <span>
+            {record.assignee_email ? `Assigned to ${record.assignee_email}` : 'Unassigned'}
+          </span>
+          {place && <span>The spot is {place.status}</span>}
+        </div>
+
+        <div className="pair-cols" style={{ marginTop: 16 }}>
+          {reporter ? (
+            /* Reports filed against reports upheld: a reporter with ten
+               filed and none upheld is a different proposition from one on
+               their first, and that is the whole reason this panel exists. */
+            <Party
+              title="Reporter" name={reporter.name} id={reporter.id} status={reporter.status}
+              figures={[['Reports filed', reporter.reports_made],
+                        ['Upheld', reporter.reports_upheld]]}
+            />
+          ) : (
+            <Gone title="Reporter" />
+          )}
+          {owner ? (
+            <Party
+              title="Photo's owner" name={owner.name} id={owner.id} status={owner.status}
+              figures={[['Photos', owner.photos], ['Other cases', owner.past_cases]]}
+            >
+              {owner.actions.length > 0 && (
+                <div style={{ marginTop: 8 }}>
+                  <div className="metric-label">Still in force</div>
+                  {owner.actions.map(action => (
+                    <div key={action.id} style={QUIET} title={action.created_at}>
+                      {action.kind.replaceAll('_', ' ')} · {timeAgo(action.created_at)}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Party>
+          ) : (
+            <Gone title="Photo's owner" />
+          )}
+        </div>
+
+        {/* Directly under the owner's panel and the restrictions it lists:
+            what is already in force on this person is what decides whether
+            another is warranted, so the two are read together. */}
+        <AccountActions caseId={record.id} owner={owner} onChanged={onChanged} />
+
+        <CaseControls record={record} assignees={assignees} readTo={readTo} onChanged={onChanged} />
 
         <Timeline events={events} />
 
@@ -1074,6 +1062,7 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
              record of an answer. */
           <Briefs title="Other cases on this photo" items={related} onOpen={onOpen} />
         )}
+        </aside>
       </div>
 
       <Lightbox
@@ -1101,8 +1090,65 @@ function CaseView({ detail, identities, assignees, onChanged, onOpen }: {
           />
         ) : null}
       </Lightbox>
-    </>
+    </div>
   );
+}
+
+/** Left out rather than sent empty when nothing has been said. */
+const settle = (readTo: number | undefined) => (readTo ? { read_to: readTo } : {});
+
+/**
+ * The two changes made to nearly every case, in reach without opening the
+ * details: take it, and finish it. Both are the same request the details'
+ * own controls send.
+ */
+function CaseActions({ record, assignees, readTo, unread, onChanged }: {
+  record: CaseRecord;
+  assignees: FeedbackAssignee[];
+  readTo: number | undefined;
+  /** A traveller has written and nobody has answered. */
+  unread: boolean;
+  onChanged: (fresh: CaseDetail) => void;
+}) {
+  const toast = useToast();
+  const { can } = usePerms();
+  const hold = useContext(CaseHold);
+  const [busy, setBusy] = useState(false);
+  if (!can('case.manage')) return null;
+  const me = auth.get()?.email ?? '';
+
+  const change = (patch: CaseFieldsPatch, failed: string) => {
+    setBusy(true);
+    hold(api.updateCase(record.id, patch))
+      .then(fresh => { setBusy(false); onChanged(fresh); })
+      .catch(err => { setBusy(false); toast.error(errorMessage(err, failed)); });
+  };
+
+  return (<>
+    {!record.assignee_email && assignees.some(item => item.email === me) && (
+      <button type="button" className="btn btn-ghost btn-sm" disabled={busy}
+              onClick={() => change({ assignee_email: me }, 'Could not assign this case')}>
+        Assign to me
+      </button>
+    )}
+    {/* A solved case somebody has written to waits like any other. It can be
+        read and left solved, which reopening it could not say. */}
+    {record.solved && unread && (
+      <button type="button" className="btn btn-ghost btn-sm" disabled={busy} data-resolve=""
+              onClick={() => change({ status: record.status, ...settle(readTo) },
+                                    'Could not change this case')}>
+        <CheckCircle2 size={15} /> Mark as read
+      </button>
+    )}
+    <button type="button" className="btn btn-ghost btn-sm" disabled={busy}
+            data-resolve={record.solved && unread ? undefined : ''}
+            onClick={() => change(record.solved ? { status: 'Under Review' }
+              : { status: 'Resolved', ...settle(readTo) }, 'Could not change this case')}>
+      {record.solved
+        ? <><RotateCcw size={15} /> Reopen</>
+        : <><CheckCircle2 size={15} /> Resolve</>}
+    </button>
+  </>);
 }
 
 /**
@@ -1169,8 +1215,9 @@ const PHOTO_BUTTON: Record<CasePhotoAction, {
  * Nothing is optimistic: the route answers the whole `_admin_case_view` and
  * `onChanged` replaces the case with it, badge and timeline together.
  */
-function PhotoDecision({ caseId, photo, onChanged }: {
-  caseId: number;
+function PhotoDecision({ record, photo, readTo, onChanged }: {
+  record: CaseRecord;
+  readTo: number | undefined;
   /** Null once the photo is gone, which is every action's 409. */
   photo: CasePhoto | null;
   onChanged: (fresh: CaseDetail) => void;
@@ -1186,6 +1233,13 @@ function PhotoDecision({ caseId, photo, onChanged }: {
   const [told, setTold] = useState('');
   /** Whether Remove has been asked and not yet answered. */
   const [confirming, setConfirming] = useState(false);
+  /**
+   * Keeping or removing the photo is usually the end of the case, so the two
+   * go together unless it is unticked. Said on screen rather than done
+   * quietly: resolving tells the reporter, and starts the week after which
+   * the evidence is deleted.
+   */
+  const [finish, setFinish] = useState(true);
 
   // Both trimmed as the route trims: `_case_note_text` and `_support_text`
   // treat whitespace as nothing said, so a key is only sent when it carries
@@ -1230,6 +1284,9 @@ function PhotoDecision({ caseId, photo, onChanged }: {
   // 403, so this is a permission of its own and not part of moderating.
   if (can('photo.remove')) offered.push('remove');
 
+  const mayFinish = can('case.manage') && !record.solved;
+  const finishes = mayFinish && finish;
+
   /** One decision, and the whole case back. */
   const decide = (action: CasePhotoAction) => {
     // Built key by key rather than spread with values that may be empty, for
@@ -1239,7 +1296,16 @@ function PhotoDecision({ caseId, photo, onChanged }: {
     if (said) body.owner_message = said;
     setDeciding(action);
     // Held: the answer is the whole case, and a refresh must not race it.
-    hold(api.casePhotoAction(caseId, body))
+    hold(api.casePhotoAction(record.id, body)
+      .then(fresh => {
+        const ends = action === 'keep' || action === 'remove';
+        if (!ends || !finishes || fresh.case.solved) return fresh;
+        return api.updateCase(record.id, { status: 'Resolved', ...settle(readTo) }).catch(err => {
+          // The photo IS decided, so the case that came back with it stands.
+          toast.error(errorMessage(err, 'The photo is decided, but the case could not be resolved'));
+          return fresh;
+        });
+      }))
       .then(fresh => {
         setDeciding(null);
         setNote('');
@@ -1257,18 +1323,14 @@ function PhotoDecision({ caseId, photo, onChanged }: {
   };
 
   return (
-    <div style={{ marginTop: 16 }}>
-      <div className="metric-label">Decide this photo</div>
-      <p style={{ ...QUIET, margin: '4px 0 0' }}>
-        {offered.map(action => PHOTO_BUTTON[action].says).join(' ')}
-      </p>
-
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
+    <div style={{ marginTop: 14 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         {offered.map(action => (
           <button
             key={action}
             type="button"
-            className={action === 'remove' ? 'btn btn-danger' : 'btn btn-ghost'}
+            className={`btn btn-sm ${action === 'remove' ? 'btn-danger' : 'btn-ghost'}`}
+            title={PHOTO_BUTTON[action].says}
             disabled={working}
             // Remove is the one irreversible action on this page, so it is
             // asked for twice; the rest are a state this same group can put
@@ -1281,28 +1343,44 @@ function PhotoDecision({ caseId, photo, onChanged }: {
         ))}
       </div>
 
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
-        <Field name="Note on this decision">
-          {/* The cap the route applies, so a note is not lost to a 400 after
-              it has been written. Held while a decision is out: it belongs to
-              THAT decision, and words typed meanwhile would be cleared with
-              it. */}
-          <textarea className="input" rows={2} maxLength={NOTE_MAX}
-                    style={{ width: 280 }} disabled={working}
-                    placeholder="Optional — why, for the other admins…"
-                    value={note} onChange={e => setNote(e.target.value)} />
-        </Field>
-        <Field name="What the photo's owner is told">
-          {/* The only box on this group a traveller ever reads. It goes into
-              the owner's own conversation about this case, which the route
-              opens if this is the first thing said to them -- and if their
-              account is gone, that is a 409 rather than a message lost. */}
-          <textarea className="input" rows={2} maxLength={MESSAGE_MAX}
-                    style={{ width: 280 }} disabled={working}
-                    placeholder="Optional — sent to them in this case…"
-                    value={told} onChange={e => setTold(e.target.value)} />
-        </Field>
-      </div>
+      {mayFinish && (
+        <label className="check">
+          <input type="checkbox" checked={finish} disabled={working}
+                 onChange={e => setFinish(e.target.checked)} />
+          Keeping or removing it resolves the case
+        </label>
+      )}
+
+      {/* Put away until wanted, open for as long as either holds words: a
+          message to the owner must not go out from a box nobody can see. */}
+      <details className="more" open={note !== '' || told !== '' || undefined}>
+        <summary>Add a note, or tell the owner why</summary>
+        <p style={{ ...QUIET, margin: '6px 0 0' }}>
+          {offered.map(action => PHOTO_BUTTON[action].says).join(' ')}
+        </p>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
+          <Field name="Note on this decision">
+            {/* The cap the route applies, so a note is not lost to a 400 after
+                it has been written. Held while a decision is out: it belongs to
+                THAT decision, and words typed meanwhile would be cleared with
+                it. */}
+            <textarea className="input" rows={2} maxLength={NOTE_MAX}
+                      style={{ width: 280 }} disabled={working}
+                      placeholder="Optional — why, for the other admins…"
+                      value={note} onChange={e => setNote(e.target.value)} />
+          </Field>
+          <Field name="What the photo's owner is told">
+            {/* The only box on this group a traveller ever reads. It goes into
+                the owner's own conversation about this case, which the route
+                opens if this is the first thing said to them -- and if their
+                account is gone, that is a 409 rather than a message lost. */}
+            <textarea className="input" rows={2} maxLength={MESSAGE_MAX}
+                      style={{ width: 280 }} disabled={working}
+                      placeholder="Optional — sent to them in this case…"
+                      value={told} onChange={e => setTold(e.target.value)} />
+          </Field>
+        </div>
+      </details>
 
       <ConfirmDialog
         isOpen={confirming}
@@ -1644,8 +1722,9 @@ function Field({ name, children }: { name: string; children: ReactNode }) {
  * well have one permission and not the other, so neither line may be read as
  * covering both.
  */
-function CaseControls({ record, assignees, onChanged }: {
+function CaseControls({ record, assignees, readTo, onChanged }: {
   record: CaseRecord;
+  readTo: number | undefined;
   assignees: FeedbackAssignee[];
   onChanged: (fresh: CaseDetail) => void;
 }) {
@@ -1706,7 +1785,7 @@ function CaseControls({ record, assignees, onChanged }: {
     // Copied and then added to, rather than spread with a `note` that may be
     // undefined: a key the route can see is a key it acts on, and leaving one
     // out is how this body says "leave that field alone".
-    const patch: CaseFieldsPatch = { ...field };
+    const patch: CaseFieldsPatch = { ...field, ...(field.status ? settle(readTo) : {}) };
     if (words) patch.note = words;
     change('fields', () => api.updateCase(record.id, patch),
            'Could not change this case', () => setNote(''));
@@ -1748,7 +1827,8 @@ function CaseControls({ record, assignees, onChanged }: {
    * it would throw away a note the admin still means to record.
    */
   const markDuplicate = () =>
-    change('duplicate', () => api.markCaseDuplicate(record.id, named),
+    change('duplicate', () => (readTo ? api.markCaseDuplicate(record.id, named, readTo)
+             : api.markCaseDuplicate(record.id, named)),
            'Could not mark this case a duplicate', () => setReference(''));
 
   if (!can('case.manage')) {
@@ -1858,19 +1938,6 @@ function CaseControls({ record, assignees, onChanged }: {
   );
 }
 
-/** A picture uploaded and waiting for the message that will claim it. */
-interface Attached {
-  /** From `uploadSupportFile`; a token nothing claims is swept after a day. */
-  token: string;
-  name: string;
-}
-
-/** One party's composer. */
-interface Draft {
-  text: string;
-  files: Attached[];
-}
-
 /**
  * What this page has sent into one party's conversation, and which
  * conversation it landed in.
@@ -1890,11 +1957,6 @@ interface Started {
   messages: CaseMessage[];
 }
 
-const EMPTY_DRAFTS: Record<CaseParty, Draft> = {
-  reporter: { text: '', files: [] },
-  owner: { text: '', files: [] },
-};
-
 /**
  * The reporter's conversation and the photo owner's, one at a time.
  *
@@ -1904,270 +1966,105 @@ const EMPTY_DRAFTS: Record<CaseParty, Draft> = {
  * sitting in front of the owner's transcript, one Send away from handing one
  * traveller what was said about the other.
  */
-function Conversations({ caseId, sensitive, conversations, names, identities, onView }: {
+function Conversations({
+  caseId, sensitive, conversations, notes, names, identities, kept, onView,
+}: {
   caseId: number;
+  kept: KeptDrafts | undefined;
   /** Reported as explicit or hateful: the tiles say so before they load. */
   sensitive: boolean;
   conversations: Record<CaseParty, CaseConversation | null>;
+  /** The case's, not a party's, so they stand in both conversations. */
+  notes: CaseNote[];
   names: Record<CaseParty, string | null>;
   identities: SupportIdentity[];
   onView: (file: CaseFileMeta) => void;
 }) {
-  const toast = useToast();
   const { can } = usePerms();
   const hold = useContext(CaseHold);
   const [party, setParty] = useState<CaseParty>('reporter');
   const [sent, setSent] = useState<Partial<Record<CaseParty, Started>>>({});
-  const [drafts, setDrafts] = useState<Record<CaseParty, Draft>>(EMPTY_DRAFTS);
-  /** The sender name an admin chose, or '' while they have chosen none. */
-  const [picked, setPicked] = useState('');
-  const [sending, setSending] = useState(false);
-  const [attaching, setAttaching] = useState(false);
-
-  const draft = drafts[party];
-  const edit = (patch: (was: Draft) => Draft) =>
-    setDrafts(all => ({ ...all, [party]: patch(all[party]) }));
-
-  // Only the names that are switched on: `_usable_identity` answers 400 for a
-  // retired one, so offering it would be offering a message that cannot send.
-  const usable = identities.filter(item => item.enabled);
-  // Resolved in render rather than written into state by an effect, which
-  // would be a setState in an effect body and a second thing able to disagree
-  // with the list. The default is the one the admins marked `is_default`,
-  // which is also what the server falls back to when a message names no
-  // sender; any enabled name if none is marked, so that the select always
-  // shows the name the message will actually go out under instead of a blank
-  // the server quietly decides for us.
-  const fallback = usable.find(item => item.is_default) ?? usable[0];
-  const identity = usable.some(item => item.key === picked) ? picked : (fallback?.key ?? '');
+  const [own, setOwn] = useState(EMPTY_CASE_DRAFTS);
+  const drafts = kept?.drafts ?? own;
+  const editDrafts = kept?.edit ?? setOwn;
+  /** Notes made here. The route answers a note with the note alone. */
+  const [added, setAdded] = useState<CaseNote[]>([]);
 
   const conv = conversations[party];
   const started = sent[party];
   // The loaded stretch of the transcript, then whatever we have added to it
   // that it does not already carry. The case refreshes every ten seconds, so
-  // it comes back holding a message this page sent moments ago -- and both
-  // halves would then hold one message, printed twice under one React key.
+  // it comes back holding a message this page sent moments ago.
   const loaded = conv?.messages ?? [];
   const already = new Set(loaded.map(item => item.id));
   const messages = [
     ...loaded, ...(started?.messages ?? []).filter(item => !already.has(item.id)),
   ];
+  const known = new Set(notes.map(item => item.id));
+  const allNotes = [...notes, ...added.filter(item => !known.has(item.id))];
   const ref = conv?.ref ?? started?.conversation.ref;
   const exists = conv !== null || started !== undefined;
-  const full = draft.files.length >= FILES_PER_MESSAGE;
-  // Mirrors the route's own "Message is empty": neither words nor a picture is
-  // a 400, so the control says so before the round trip.
-  const sendable = !sending && !attaching
-    && (draft.text.trim().length > 0 || draft.files.length > 0);
-
-  const attach = (event: ChangeEvent<HTMLInputElement>) => {
-    const chosen = [...(event.target.files ?? [])];
-    // Cleared so that picking the same picture again still fires a change.
-    event.target.value = '';
-    const room = FILES_PER_MESSAGE - draft.files.length;
-    if (chosen.length > room) {
-      toast.error(`A message carries at most ${FILES_PER_MESSAGE} pictures.`);
-    }
-    const take = chosen.slice(0, room);
-    if (take.length === 0) return;
-    setAttaching(true);
-    // All or none: a part-failed batch would leave an admin guessing which of
-    // their pictures is attached. The tokens of any that did upload are swept
-    // after a day, unclaimed and readable by nobody.
-    Promise.all(take.map(picture =>
-      api.uploadSupportFile(picture).then(up => ({ token: up.file_token, name: picture.name }))))
-      .then(ups => {
-        setAttaching(false);
-        edit(was => ({ ...was, files: [...was.files, ...ups].slice(0, FILES_PER_MESSAGE) }));
-      })
-      .catch(err => {
-        setAttaching(false);
-        toast.error(errorMessage(err, 'Could not attach that picture'));
-      });
-  };
-
-  const send = () => {
-    // Built key by key: the route takes a message with words, with pictures,
-    // or with both, and an empty `text` or `file_tokens` says something the
-    // admin did not.
-    const body: CaseMessageBody = { party };
-    if (identity) body.identity = identity;
-    const words = draft.text.trim();
-    if (words) body.text = words;
-    if (draft.files.length > 0) body.file_tokens = draft.files.map(item => item.token);
-    const to = party;
-    setSending(true);
-    // Held, though the answer is one message rather than the case: the send
-    // writes a timeline line and may open a conversation, and a refresh that
-    // crossed it would describe a case the message had not reached yet. The
-    // upload above is NOT held -- it changes nothing about the case, and a
-    // picture can take a while.
-    hold(api.sendCaseMessage(caseId, body))
-      .then(answer => {
-        setSending(false);
-        setSent(all => ({
-          ...all,
-          [to]: {
-            conversation: answer.conversation,
-            messages: [...(all[to]?.messages ?? []), answer.message],
-          },
-        }));
-        setDrafts(all => ({ ...all, [to]: { text: '', files: [] } }));
-      })
-      .catch(err => {
-        setSending(false);
-        // The server's own words, and the draft left exactly as it was typed.
-        // A 409 here means the traveller's account is gone: that is something
-        // an admin acts on, not a failure to retry, and clearing the box
-        // would throw away the only copy of what they had written.
-        toast.error(errorMessage(err, 'Could not send this message'));
-      });
-  };
 
   return (
-    <div style={{ marginTop: 18 }}>
-      <div className="seg" role="group" aria-label="Conversation">
-        {PARTIES.map(which => (
-          <button key={which} type="button" aria-pressed={party === which}
-                  className={party === which ? 'active' : ''}
-                  onClick={() => setParty(which)}>
-            {PARTY_TAB[which]}
-          </button>
-        ))}
+    <div className="case-talk">
+      <div className="talk-head">
+        <div className="seg" role="group" aria-label="Conversation">
+          {PARTIES.map(which => (
+            <button key={which} type="button" aria-pressed={party === which}
+                    className={party === which ? 'active' : ''}
+                    onClick={() => setParty(which)}>
+              {PARTY_TAB[which]}
+            </button>
+          ))}
+        </div>
+        {/* The reference the traveller's app quotes. */}
+        {ref && <span style={QUIET}>Conversation {ref}</span>}
       </div>
-      {/* The reference the traveller's app quotes, which is the half of the
-          conversation's identity worth showing an admin. */}
-      {ref && <div style={{ ...QUIET, marginTop: 6 }}>Conversation {ref}</div>}
 
-      <div className="panel-scroll-sm" style={{ marginTop: 10 }}>
-        {!exists ? (
-          /* Not an error and not an empty transcript. The owner's
-             conversation is made by the first message, so until then the key
-             is there with a null value -- and a blank panel would read as a
-             conversation whose messages had gone missing. */
-          <p style={QUIET}>
-            There is no conversation with the {PARTY_WORD[party]} yet —
-            the first message starts one.
-          </p>
-        ) : messages.length === 0 ? (
-          <p style={QUIET}>Nothing has been said in this conversation yet.</p>
-        ) : messages.map(item => (
-          <Entry key={item.id} message={item} traveller={names[party]}
-                 sensitive={sensitive} onView={onView} />
-        ))}
-      </div>
+      {!exists ? (
+        /* Not an error and not an empty transcript: the first message makes
+           the owner's conversation. */
+        <p style={QUIET}>
+          There is no conversation with the {PARTY_WORD[party]} yet —
+          the first message starts one.
+        </p>
+      ) : messages.length === 0 && (
+        <p style={QUIET}>Nothing has been said in this conversation yet.</p>
+      )}
+      <Transcript messages={messages} notes={allNotes} traveller={names[party]}
+                  sensitive={sensitive} onView={onView} />
 
       {!can('case.message') ? (
-        /* A Read-only admin may read a case. Offering them a composer would
-           be offering a control the route can only answer with 403, so it
-           says why instead of leaving a gap. */
+        /* A Read-only admin may read a case. A composer would be a control the
+           route can only answer with 403, so it says why instead. */
         <p style={{ ...QUIET, marginTop: 10 }}>
           Your admin role may read this conversation but not write to it.
         </p>
       ) : (
-        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <textarea
-            className="input"
-            rows={3}
-            maxLength={2000}
-            aria-label={`Message to the ${PARTY_WORD[party]}`}
-            placeholder={`Write to the ${PARTY_WORD[party]}…`}
-            value={draft.text}
-            onChange={e => edit(was => ({ ...was, text: e.target.value }))}
-          />
-          {draft.files.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {draft.files.map(item => (
-                <span key={item.token} className="chip">
-                  {item.name}
-                  <button type="button" aria-label={`Remove ${item.name}`}
-                          onClick={() => edit(was => ({
-                            ...was, files: was.files.filter(f => f.token !== item.token),
-                          }))}>
-                    <X size={13} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <select className="input" style={{ width: 190 }} aria-label="Send as"
-                    value={identity} onChange={e => setPicked(e.target.value)}>
-              {usable.map(item => (
-                <option key={item.key} value={item.key}>{item.display_name}</option>
-              ))}
-            </select>
-            {full ? (
-              <span style={QUIET}>
-                {FILES_PER_MESSAGE} pictures — the most a message can carry.
-              </span>
-            ) : (
-              /* Narrowed: `.file-drop` is a full-width drop zone, and this
-                 one sits in a row of controls. */
-              <label className="file-drop" style={{ padding: '8px 12px' }}>
-                <Paperclip size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
-                {attaching
-                  ? 'Attaching…'
-                  : `Attach a picture (${draft.files.length} of ${FILES_PER_MESSAGE})`}
-                <input type="file" accept="image/*" multiple
-                       disabled={attaching} onChange={attach} />
-              </label>
-            )}
-            <button type="button" className="btn btn-primary" disabled={!sendable} onClick={send}>
-              <Send size={15} style={{ verticalAlign: -2, marginRight: 6 }} />
-              {sending ? 'Sending…' : 'Send'}
-            </button>
-          </div>
-        </div>
+        /* Keyed by party, so an upload or a send still on its way reports to
+           the box it was started from. */
+        <Composer
+          key={party}
+          draft={drafts[party]}
+          edit={patch => editDrafts(all => ({ ...all, [party]: patch(all[party]) }))}
+          label={`Message to the ${PARTY_WORD[party]}`}
+          placeholder={`Write to the ${PARTY_WORD[party]}…`}
+          person={names[party]}
+          identities={identities}
+          // Held, though the answer is one message rather than the case: a
+          // refresh that crossed it would describe a case it had not reached.
+          onSend={body => hold(api.sendCaseMessage(caseId, { party, ...body }))
+            .then(answer => setSent(all => ({
+              ...all,
+              [party]: {
+                conversation: answer.conversation,
+                messages: [...(all[party]?.messages ?? []), answer.message],
+              },
+            })))}
+          onNote={text => hold(api.addCaseNote(caseId, text))
+            .then(made => setAdded(was => [...was, made]))}
+        />
       )}
-    </div>
-  );
-}
-
-/** One line of a transcript: somebody's message, or the server's own. */
-function Entry({ message, traveller, sensitive, onView }: {
-  message: CaseMessage;
-  /** The traveller's username, when the case knows one. */
-  traveller: string | null;
-  sensitive: boolean;
-  onView: (file: CaseFileMeta) => void;
-}) {
-  if (message.kind === 'status') {
-    /* Not anybody's words: the line the server posts when the case moves on.
-       Centred and quiet, the treatment the Support inbox gives it, because
-       as a reply bubble it would read as GoYo having said this to the
-       traveller -- and attributing it to a sender name would say an admin
-       typed it. */
-    return (
-      <div data-kind="status" style={SYSTEM_LINE} title={message.created_at}>
-        {message.text}
-      </div>
-    );
-  }
-
-  const mine = message.sender === 'support';
-  // A traveller's message carries no name of its own; the case knows them by
-  // username, and an account named by an address has none -- so a neutral
-  // word rather than the address, which this panel never prints.
-  const from = mine
-    ? (message.sender_name ?? 'GoYo Chat Support')
-    : (traveller ?? 'The traveller');
-
-  return (
-    <div
-      data-kind="text"
-      style={{
-        display: 'flex', justifyContent: mine ? 'flex-end' : 'flex-start', marginBottom: 8,
-      }}
-    >
-      <div style={mine ? OUT_BUBBLE : IN_BUBBLE}>
-        {message.text && <div style={{ whiteSpace: 'pre-wrap' }}>{message.text}</div>}
-        <MessageFiles files={message.files} sensitive={sensitive}
-                      spaced={Boolean(message.text)} onView={onView} />
-        <div style={BUBBLE_FOOT} title={message.created_at}>
-          {from} · {timeAgo(message.created_at)}
-        </div>
-      </div>
     </div>
   );
 }
@@ -2229,107 +2126,6 @@ function Briefs({ title, items, onOpen }: {
           <span style={QUIET}> · {brief.status} · {timeAgo(brief.created_at)}</span>
         </div>
       ))}
-    </div>
-  );
-}
-
-/**
- * What admins have written to each other about this case.
- *
- * Internal, always, and said so on screen: the message composer that DOES
- * reach a traveller is a few lines up the same panel, and the difference
- * between the two boxes is one wrong click and a traveller reading an admin's
- * working notes about them.
- */
-function Notes({ caseId, notes }: { caseId: number; notes: CaseNote[] }) {
-  const toast = useToast();
-  const { can } = usePerms();
-  const hold = useContext(CaseHold);
-  /** What this page has added, kept beside what came with the case. */
-  const [added, setAdded] = useState<CaseNote[]>([]);
-  const [text, setText] = useState('');
-  const [saving, setSaving] = useState(false);
-
-  // What came with the case, then what we have added that it does not
-  // already carry: the refresh catches up with a note this page appended, and
-  // both halves holding it would print it twice under one React key.
-  const already = new Set(notes.map(item => item.id));
-  const all = [...notes, ...added.filter(item => !already.has(item.id))];
-  // Mirrors the route's own "Note is empty", which trims before it decides.
-  const words = text.trim();
-
-  const add = () => {
-    setSaving(true);
-    // Held, as the message send is, and for the same reason: a note is a
-    // write to the case and leaves a line on its timeline.
-    hold(api.addCaseNote(caseId, words))
-      .then(made => {
-        setSaving(false);
-        // Appended, not re-fetched. This is the one case mutation that does
-        // not answer with the whole case -- it sends `{note}` alone -- and
-        // asking for the case again to learn what we have just been handed
-        // would throw away both composers' drafts and whichever party's
-        // transcript was open.
-        setAdded(was => [...was, made]);
-        setText('');
-      })
-      .catch(err => {
-        setSaving(false);
-        // The words stay in the box: they are the only copy of them.
-        toast.error(errorMessage(err, 'Could not add that note'));
-      });
-  };
-
-  return (
-    <div style={{ marginTop: 18 }}>
-      <div className="metric-label">Internal notes</div>
-      <p style={{ ...QUIET, margin: '4px 0 0' }}>
-        For admins only — never shown to a traveller. The composer above is the
-        one that writes to them.
-      </p>
-
-      {all.length === 0 ? (
-        <p style={{ ...QUIET, marginTop: 8 }}>No notes on this case yet.</p>
-      ) : (
-        <div className="panel-scroll-sm" style={{ marginTop: 8 }}>
-          {all.map(item => (
-            <div key={item.id} style={{ marginBottom: 10 }}>
-              <div style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{item.text}</div>
-              {/* An ADMIN's address, as the assignee's is. A note carries no
-                  other name of its author. */}
-              <span style={QUIET} title={item.created_at}>
-                {item.author_email} · {timeAgo(item.created_at)}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* The server wants case.message for a note, the same permission as a
-          message to a traveller, so a Read-only admin's box could only ever be
-          answered with a 403. Nothing is said in its place: the composer above
-          has already told them their role is read-only, and saying it twice on
-          one screen is noise. */}
-      {can('case.message') && (
-        <div style={{
-          marginTop: 10, display: 'flex', flexDirection: 'column',
-          gap: 8, alignItems: 'flex-start',
-        }}>
-          <textarea
-            className="input"
-            rows={2}
-            maxLength={NOTE_MAX}
-            aria-label="Internal note"
-            placeholder="A note for the other admins…"
-            value={text}
-            onChange={e => setText(e.target.value)}
-          />
-          <button type="button" className="btn btn-ghost"
-                  disabled={saving || words.length === 0} onClick={add}>
-            {saving ? 'Adding…' : 'Add note'}
-          </button>
-        </div>
-      )}
     </div>
   );
 }

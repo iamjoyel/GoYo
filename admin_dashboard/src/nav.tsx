@@ -1,6 +1,6 @@
 import {
   MessageSquare, LayoutDashboard, BarChart3, Users, UserX, FileText,
-  MapPin, Settings, Coins, Inbox, ShieldAlert, Images, ClipboardList,
+  MapPin, Settings, Coins, Inbox, ShieldAlert, ClipboardList,
   SlidersHorizontal,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -37,12 +37,18 @@ export interface NavItem {
    * own its subtree says so here.
    */
   prefix?: boolean;
+  /** Reached from another page and left out of the sidebar. It is still here
+   *  because the heading and the route come from this list. */
+  unlisted?: true;
 }
 
 // An absent `area` means 'panel': the general panel, which a Moderator and a
 // Support Agent cannot enter at all. Only the three casework/moderation pages
 // below say otherwise, so a new page is gated the strictest way by default.
 export const NAV: NavItem[] = [
+  // First, because it is where the work is. Casework: every role has some, and
+  // the server sends each only the kinds it may open.
+  { path: '/inbox', name: 'Inbox', icon: <Inbox size={18} />, group: 'Overview', area: 'casework', prefix: true },
   { path: '/', name: 'Dashboard', icon: <LayoutDashboard size={18} />, group: 'Overview' },
   { path: '/analytics', name: 'Analytics', title: 'Analytics & Reports', icon: <BarChart3 size={18} />, group: 'Overview' },
   { path: '/users', name: 'Users', title: 'User Management', icon: <Users size={18} />, group: 'Overview' },
@@ -50,17 +56,16 @@ export const NAV: NavItem[] = [
   { path: '/deletion-requests', name: 'Deletion Requests', icon: <UserX size={18} />, group: 'Overview' },
   { path: '/content', name: 'Content Manager', icon: <FileText size={18} />, group: 'Content' },
   { path: '/locations', name: 'Locations', title: 'Map Locations', icon: <MapPin size={18} />, group: 'Content' },
-  { path: '/support', name: 'Support', icon: <MessageSquare size={18} />, group: 'Content', area: 'casework' },
   // Panel, not casework, however much it looks like casework: _CASEWORK grants
   // only GET /api/admin/feedback/assignees, not /api/admin/feedback, so the
   // page itself would 403 for a Moderator.
-  { path: '/feedback', name: 'Feedback', title: 'Tester feedback', icon: <Inbox size={18} />, group: 'Content' },
-  { path: '/safety', name: 'Safety', title: 'Safety & moderation', icon: <ShieldAlert size={18} />, group: 'Content', area: 'moderation' },
-  { path: '/photo-review', name: 'Photo review', title: 'Traveller photo review', icon: <Images size={18} />, group: 'Content', area: 'moderation' },
+  { path: '/feedback', name: 'Feedback', title: 'Tester feedback', icon: <MessageSquare size={18} />, group: 'Content' },
+  // The full, searchable tables behind the Inbox, reached from its More menu.
+  { path: '/safety', name: 'Safety records', icon: <ShieldAlert size={18} />, group: 'Content', area: 'moderation', unlisted: true },
   // Casework, not moderation: /api/admin/cases is under _CASEWORK, so a
   // Support Agent -- who has no photo-review and no safety -- still works
   // cases and must be able to reach them.
-  { path: '/moderation', name: 'Moderation Centre', icon: <ClipboardList size={18} />, group: 'Content', area: 'casework', prefix: true },
+  { path: '/moderation', name: 'All photo cases', icon: <ClipboardList size={18} />, group: 'Content', area: 'casework', prefix: true, unlisted: true },
   { path: '/settings', name: 'Settings', icon: <Settings size={18} />, group: 'System' },
   // Casework, not moderation, however much `settings.moderation` sounds like
   // the latter. The two answer different questions. The permission says who
@@ -74,7 +79,7 @@ export const NAV: NavItem[] = [
   // Support Agent for no reason the server gives, and the `_MODERATION`
   // regexes (photo-review, photo-reports, safety) are routes this page never
   // calls. What they may do once inside is `can`'s business, not this gate's.
-  { path: '/settings/moderation', name: 'Moderation setup', icon: <SlidersHorizontal size={18} />, group: 'System', area: 'casework' },
+  { path: '/settings/moderation', name: 'Inbox setup', icon: <SlidersHorizontal size={18} />, group: 'System', area: 'casework' },
 ];
 
 export const NAV_GROUPS: NavItem['group'][] = ['Overview', 'Content', 'System'];
@@ -97,7 +102,7 @@ export const NAV_GROUPS: NavItem['group'][] = ['Overview', 'Content', 'System'];
  * everybody.
  */
 export const navFor = (role: string | null | undefined): NavItem[] =>
-  NAV.filter(item => canEnter(role, item.area ?? 'panel'));
+  NAV.filter(item => !item.unlisted && canEnter(role, item.area ?? 'panel'));
 
 /**
  * The topbar heading for a path. An unknown path gets "Not found" rather than

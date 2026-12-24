@@ -179,7 +179,10 @@ reports table. The design and the task list are in `.claude/workflow/case-suppor
 | 12533–12680 | Sweeps in `run_deletion_maintenance`: `expire_case_files` (7 days after the case's `solved_at` or the general thread's `resolved_at`, and each file a week old itself; per-case row lock), `sweep_unclaimed_case_files` (24 h), `sweep_orphaned_case_objects` (R2 only) |
 | 13374–13700 | Case constants (`CASE_STATUSES`, `CASE_STATUS_LABELS` is what travellers read, `CASE_FILE_KEEP_DAYS` = 7), `seed_case_defaults` (insert-only, at startup), `_claim_case_files`, `report_visit_photo` (opens the case, the reporter's conversation and its receipt message; `client_ref` makes a retry safe; the old `{reason}` body still works), `GET /api/app/report-categories` |
 | 13926–14790 | **Moderation Centre**: `_set_case_status` (solving sets `solved_at` and `closed_at`, resolves both conversations; reopening undoes it), `GET /api/admin/cases` (+ `/attention` for the bell), `GET`/`PATCH /api/admin/cases/{id}`, `…/notes`, `…/photo` (keep / hide / restore (from hidden only) / remove), `…/account-action`, `…/duplicate`, `…/messages` |
-| 14590–14790 | **The bell**: `GET /api/admin/attention` (every figure in one request, replacing the two the panel used to make — `/cases/attention` plus the whole deletion-requests table downloaded to count Pending in the browser) and `POST …/attention/seen`. `_attention_counts` splits WORK WAITING (`dot`, clears only when an admin acts) from `since_seen` (how much of that arrived after the last look, by the same condition, so it never exceeds its count); a reported photo and its case are one item in `dot`; Safety's Open reports and Open appeals are their own groups; a group this role could not open is **absent, not zero**. `seen` counts against the previous mark and stores the new one after, or every `since_seen` is zero by construction. Both self-gate, so `_SELF` in admin_roles grants them to every role; `/cases/attention` is kept for cached panel builds |
+| `# ── the inbox` | `GET /api/admin/inbox`: one ordered list over general support threads, photo cases, Safety reports, appeals and held photos. One reader per kind (`_INBOX_READERS`), each ordered the same way, then merged, so a page is exact. A role is told only of kinds whose GET it may open (`INBOX_KINDS`). `todo` is urgent or waiting; what is in hand is in the other views. `_aware_iso` puts the zone on each kind's stamps: cases and photos are written with utcnow(), the rest with now() |
+| `# ── the bell` | `GET /api/admin/attention` and `POST …/seen`. The number is `_inbox_todo_count` plus feedback and deletions, so it always equals the page it opens. `since_seen` counts what arrived since this admin's last look by the same condition as the figure beside it; a group a role could not open is **absent, not zero**. `seen` counts against the previous mark and stores the new one after |
+| `# ── Saved replies` | `GET/POST/PATCH/DELETE /api/admin/saved-replies`; `{name}` is filled in by the panel. Changing them needs `settings.moderation` |
+| `_settle_unread` | Resolving marks read what the admin had on screen (`read_to`), so a "Thank you!" does not wait for a reply for ever and a message landing at that moment still does |
 | 14791–14990 | Report categories and sender names (`/api/admin/report-categories`, `/api/admin/support-identities`; written by Super Admins only, never deleted) |
 | 20229–20245 | `_refuse_unless_may_lift` (lifting a suspension needs `account.suspend`), `_refuse_if_photos_restricted` (spot photo add/replace) |
 | 21689 | `_issue_moderation_action`: shared by the Safety page and the case account action; `photos_restricted` is a new `ACTION_KINDS` entry |
@@ -291,6 +294,7 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
 - **Cases & support (2026-12-06)** `photo_reports` (the case) `report_categories`
   `support_conversations` `case_files` `case_events` `internal_notes` `support_identities`
   `app_feedback` `feedback_events` (per-item triage history) `telemetry_events`
+- **Inbox (2026-12-24)** `support_saved_replies` (title, text, order)
 - **Admin bell (2026-12-24)** `admin_bell_seen` — one row per admin, keyed by
   `users.id` (never the address: an admin may change the one they sign in
   with). Each mark is the highest **id** that source had reached, never a
@@ -764,12 +768,14 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
 - `main.tsx` → `App.tsx` (86): login gate (`auth.ts`, localStorage + Bearer),
   then `ToastProvider` → `PermissionsProvider` → the routes: `/` Dashboard ·
   `/analytics` · `/users` · `/coins` · `/deletion-requests` · `/content` ·
-  `/locations` · `/support` · `/feedback` · `/safety` · `/photo-review` ·
+  `/inbox` · `/inbox/:kind/:id` · `/locations` · `/feedback` · `/safety` ·
   `/moderation` · `/moderation/:id` · `/settings` · `/settings/moderation`,
   plus a catch-all `NotFound` inside `Layout`, so an unknown path keeps the nav.
   **`nav.tsx` (130) is the one description of the navigation**: the sidebar and
   the topbar heading both read `NAV`, so a page cannot be half-registered (the
-  old title map drifted twice). `/moderation` is the one `prefix: true` entry,
+  old title map drifted twice). `/support` and `/photo-review` redirect to the
+  Inbox; `/safety` and `/moderation` are `unlisted`, reached from its More menu.
+  A role that cannot load the Dashboard is sent from `/` to the Inbox. `/inbox` and `/moderation` are the `prefix: true` entries,
   so `/moderation/42` is headed by the Centre while `/users/42` stays
   "Not found"; `titleFor` tries an exact match first and then the longest
   `/`-bounded prefix.
@@ -791,38 +797,38 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   interceptor attaches the token and auto-logs-out on 401. `CasePatch` is a
   union whose branches carry `escalate?: never` / `status?: never`, because the
   server 400s if `escalate` arrives beside a status or priority.
-- `pages/`: `Moderation.tsx` 2604 (**the Moderation Centre**: one component for
-  both the list and one case, so opening a case does not unmount the list;
+- `pages/`: `Inbox.tsx` (**where the work is done**: the server's list on the
+  left, one open item on the right, and finishing one opens the next; filters
+  and the open item live in the address; `seen` keeps an answered item open
+  after it leaves the list; clicks are ignored for a moment after a move, so a
+  double click cannot decide the next item; shortcuts press the pane's own
+  buttons). Its panes are `OpenCase` (`Moderation.tsx`), `ReportBody` and
+  `AppealBody` (`Safety.tsx`), and its own `MessagePane` and `HeldPhoto`.
+  `Moderation.tsx` (**All photo cases**: the searchable table, and `OpenCase`;
   9-button status segment with whole-table counts, quick filters, search,
   category/assignee filters, the filter mirrored in the query string; the case
   pane holds evidence, the two conversations, internal notes, the timeline, the
-  photo decision and the account action; 10 s poll that never swaps the view out
+  photo decision, which resolves the case unless unticked, and the account action; 10 s poll that never swaps the view out
   on a failed tick), `Feedback.tsx` 1475 (**server-driven triage board**: the
   server filters, sorts, counts and pages, the browser holds one page; filter
   bar, sortable headers, bulk bar, detail sheet, CSV export fetched as a blob
-  with the Authorization header), `Support.tsx` 1567 (**paginated inbox** with
-  resolve/assign, now `kind=all` so case conversations list beside the general
-  threads; rows are tagged keys, `general:<email>` / `conv:<id>`; a case
-  conversation shows the case it belongs to and writes back to it; Notes tab;
-  the notice composer is Super-Admin-only, because `/api/admin/notices`
-  predates roles and matches no `_RULES` pattern), `Locations.tsx` 1181 (place
+  with the Authorization header), `Locations.tsx` 1181 (place
   CRUD + review approve/reject; "Enable trailheads" box),
   `components/TrailheadsPanel.tsx` (a spot's trailheads + routes, drift warning
   when a route no longer starts/ends where it should) and
   `components/RouteEditor.tsx` (OSM / GPX / paste / draw tabs, preview before
   Save; Leaflet map in lazy `RouteMap.tsx`, its own chunk; GPX parsed in the
-  browser by `lib/trailPoints.ts`), `Safety.tsx` 1,123 (**reports queue, actions,
+  browser by `lib/trailPoints.ts`), `Safety.tsx` (**Safety records**: reports, actions,
   appeals**: evidence words only through an audited POST with a written reason,
   rendered as plain text; the action form says when a restriction can reach an
   offline phone; appeals flag self-review), `ContentManager.tsx` 597,
-  `ModerationSettings.tsx` 608 (`/settings/moderation`: the report-reason list
-  and the sender names — two lists the whole panel reads, so a page of its own
+  `ModerationSettings.tsx` (**Inbox setup**, `/settings/moderation`: saved replies,
+  sender names and report reasons — lists the whole panel reads, so a page of its own
   rather than a section of Settings; keys are read-only, editing needs
   `settings.moderation`), `Users.tsx` 455 (+ the panel-role `<select>`; an
   admin cannot change their own role), `Analytics.tsx` 423 (hand-built SVG
   charts, no charting dependency; "Active tester devices"), `Settings.tsx` 388,
-  `PhotoReview.tsx` 199 (the uncertain-photo queue; its Reports tab is gone —
-  reports are cases now, so it links to the Centre), `Coins.tsx` 187,
+  `Coins.tsx` 187,
   `Dashboard.tsx` 164 (real-time "Online Now" from WS presence, polls
   `/api/admin/stats` every 15 s), `DeletionRequests.tsx` 157, `Login.tsx` 146
   (emailed 6-digit code only: the password route refuses the Admin role),
@@ -835,16 +841,19 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   nothing), Modal, ConfirmDialog, Toast
   (+ `toast-context.ts`), Charts (+ `chart-colors.ts`), Pagination, Thumb,
   TravellerPhotosPanel, `MessageFiles` (+ `GoneTile`: the pictures sent with
-  a support message, shared by all three transcripts — ours load at once,
+  a support message — ours load at once,
   a traveller's wait to be activated because each fetch writes an
   `evidence_viewed` line), `AuthedImage` (280 — fetches a blob **with** the
   Authorization header, and **never** before it is activated, because the
   server writes an `evidence_viewed` audit line per file ref; `ref_`, not
-  `ref`), `Lightbox` (one picture, big enough to judge), `LoadError` (what a
+  `ref`), `Transcript` (messages with the private notes in place) and
+  `Composer` (reply and note as separate drafts, saved replies, pasted
+  pictures, Ctrl+Enter), both shared by messages and cases, `Lightbox` (one picture, big enough to judge), `LoadError` (what a
   list shows when it failed to load: a failure is never drawn as an empty
   list).
 - `lib/`: `permissions.ts`, `pager.ts` (the one place page arithmetic lives),
-  `poll.ts`, `photoReview.ts`, `trailPoints.ts`, `visitPhotos.ts`.
+  `poll.ts`, `time.ts` (**a stamp with no zone is UTC**, the server's clock:
+  read as local it was 5½ hours out in India), `draft.ts`, `photoReview.ts`, `trailPoints.ts`, `visitPhotos.ts`.
 - **No tester email crosses the admin API** — feedback carries `from_account`
   (a boolean) and the pseudonymous `install_id`; the only address returned is an
   admin's own, for assignment.
@@ -859,7 +868,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   `.btn`, weaker than the ghost Reject beside it. The panel classes are
   `.panel` / `.panel-head` / `.panel-body`, and the only approve-coloured
   button is `.btn-success`.
-- Tests: Vitest + Testing Library, 29 files / 474 tests. `userEvent` deadlocks
+- Tests: Vitest + Testing Library. `userEvent` deadlocks
   under fake timers (its inter-keystroke `setTimeout` never resolves) — use
   `fireEvent`, and `act`-based settling rather than `waitFor`, which does not
   recognise vitest's clock.

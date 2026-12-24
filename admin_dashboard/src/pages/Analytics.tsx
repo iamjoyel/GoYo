@@ -5,6 +5,7 @@ import type { Analytics as AnalyticsData, AuditEntry, DayPoint } from '../api';
 import { DonutChart, BarList, AreaChart, Sparkline } from '../components/Charts';
 import { LoadError } from '../components/LoadError';
 import { pollWhileVisible } from '../lib/poll';
+import { serverTime } from '../lib/time';
 
 type Series = 'sessions_by_day' | 'dau_by_day' | 'visits_by_day' | 'active_installs_by_day';
 const SERIES_LABEL: Record<Series, string> = {
@@ -33,7 +34,7 @@ function sevColor(sev: string) {
   return sev === 'critical' ? 'var(--danger)' : sev === 'warning' ? 'var(--warning)' : 'var(--muted)';
 }
 function timeAgo(iso: string) {
-  const t = new Date(iso).getTime();
+  const t = serverTime(iso).getTime();
   if (isNaN(t)) return iso;
   const s = Math.floor((Date.now() - t) / 1000);
   if (s < 60) return `${s}s ago`;

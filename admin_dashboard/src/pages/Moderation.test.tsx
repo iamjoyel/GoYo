@@ -1256,6 +1256,8 @@ describe("the case's internal notes", () => {
   const NOTED = 'Reporter has nine filed and two upheld; weighing it that way.';
   const noteBox = () => screen.getByLabelText('Internal note');
   const addButton = () => caseView().getByRole('button', { name: /Add note/ });
+  /** Notes are written in the reply box, in its other mode. */
+  const startNote = () => fireEvent.click(caseView().getByRole('button', { name: 'Note' }));
 
   it('shows each note, who wrote it and when, and says they stay internal', async () => {
     mocks.caseDetail.mockResolvedValue(detail({
@@ -1277,14 +1279,29 @@ describe("the case's internal notes", () => {
       .toMatch(/dana@goyo\.com/);
     // An admin has to be able to tell this box from the one that reaches a
     // traveller without reading the code.
-    expect(view.getByText(/never shown to a traveller/i)).toBeInTheDocument();
+    expect(view.getAllByText(/only admins see this/i)).toHaveLength(2);
+    expect(view.getByText(NOTED).closest('[data-kind]')).toHaveAttribute('data-kind', 'note');
   });
 
-  it('says so rather than showing an empty list when there are no notes', async () => {
+  /**
+   * One box writes both, so the draft for one must never go out as the other.
+   */
+  it('keeps the reply and the note apart in the one box', async () => {
+    const press = userEvent.setup();
     renderCase();
     await openCase();
 
-    expect(caseView().getByText(/no notes on this case yet/i)).toBeInTheDocument();
+    await press.type(screen.getByLabelText('Message to the reporter'), 'Thank you.');
+    startNote();
+    expect(noteBox()).toHaveValue('');
+    await press.type(noteBox(), 'Ninth report from them.');
+    await press.click(addButton());
+
+    await waitFor(() => expect(mocks.addCaseNote)
+      .toHaveBeenCalledWith(OPEN_ID, 'Ninth report from them.'));
+    expect(mocks.sendCaseMessage).not.toHaveBeenCalled();
+    await press.click(caseView().getByRole('button', { name: 'Reply' }));
+    expect(screen.getByLabelText('Message to the reporter')).toHaveValue('Thank you.');
   });
 
   /** The server requires case.message for a note, so a Read-only admin's box
@@ -1311,6 +1328,7 @@ describe("the case's internal notes", () => {
     renderCase();
     await openCase();
 
+    startNote();
     await press.type(noteBox(), 'Holding the photo while they answer.');
     await press.click(addButton());
 
@@ -1332,6 +1350,7 @@ describe("the case's internal notes", () => {
     renderCase();
     await openCase();
 
+    startNote();
     expect(addButton()).toBeDisabled();
 
     await press.type(noteBox(), '   ');
@@ -1348,6 +1367,7 @@ describe("the case's internal notes", () => {
     renderCase();
     await openCase();
 
+    startNote();
     expect(noteBox()).toHaveAttribute('maxlength', '2000');
   });
 
@@ -1359,6 +1379,7 @@ describe("the case's internal notes", () => {
     const { toasts } = renderCase();
     await openCase();
 
+    startNote();
     await press.type(noteBox(), 'Worth keeping.');
     await press.click(addButton());
 
@@ -1920,6 +1941,56 @@ describe('the photo decision', () => {
   });
 
   /**
+   * Deciding the photo usually ends the case. It is a tick on screen because
+   * resolving tells the reporter and starts the clock that deletes evidence.
+   */
+  it.each([
+    ['Keep', true, 1], ['Keep', false, 0], ['Hide', true, 0],
+  ])('%s with the box ticked %s resolves the case %i times', async (name, ticked, times) => {
+    const press = userEvent.setup();
+    await openPhoto({ state: 'visible' }, [...REMOVE, 'case.manage']);
+    const box = caseView().getByRole('checkbox', { name: /resolves the case/ });
+    expect(box).toBeChecked();
+    if (!ticked) await press.click(box);
+    await press.click(button(name));
+    await waitFor(() => expect(mocks.casePhotoAction).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(button(name)).toBeEnabled());
+    expect(mocks.updateCase).toHaveBeenCalledTimes(times);
+    if (times) expect(mocks.updateCase).toHaveBeenCalledWith(OPEN_ID, { status: 'Resolved' });
+  });
+
+  it('settles what was said in either conversation, and only when solving', async () => {
+    const press = userEvent.setup();
+    const talk = (id: number, message_id: number) => conversation({
+      id, messages: [message({ id: message_id, sender: 'user', text: `Said ${message_id}`, read: false })] });
+    const solved = (status: 'New' | 'Resolved') => detail({
+      case: record({ id: OPEN_ID, status, solved: status === 'Resolved' }),
+      conversations: { reporter: talk(1, 41), owner: talk(2, 57) } });
+    mocks.caseDetail.mockResolvedValue(solved('New'));
+    mocks.updateCase.mockResolvedValue(solved('Resolved'));
+    renderCase(String(OPEN_ID), [...REMOVE, 'case.manage']);
+    await openCase();
+    fireEvent.change(screen.getByLabelText('Priority'), { target: { value: 'High' } });
+    await waitFor(() => expect(mocks.updateCase).toHaveBeenLastCalledWith(OPEN_ID, { priority: 'High' }));
+    await press.click(await caseView().findByRole('button', { name: 'Mark as read' }));
+    expect(mocks.updateCase).toHaveBeenLastCalledWith(OPEN_ID, { status: 'Resolved', read_to: 57 });
+    await press.click(button('Reopen'));
+    expect(mocks.updateCase).toHaveBeenLastCalledWith(OPEN_ID, { status: 'Under Review' });
+  });
+
+  it('keeps the decision on screen when only the resolving fails', async () => {
+    const press = userEvent.setup();
+    mocks.casePhotoAction.mockResolvedValue(detail({ photo: photo({ state: 'visible' }) }));
+    mocks.updateCase.mockRejectedValue(refusal(409, 'Try again'));
+    mocks.caseDetail.mockResolvedValue(detail({ photo: photo({ state: 'held' }) }));
+    const { toasts } = renderCase(String(OPEN_ID), [...REMOVE, 'case.manage']);
+    await openCase();
+    await press.click(button('Keep'));
+    expect(await caseView().findByText('Visible in the app')).toBeInTheDocument();
+    expect(toasts.error).toHaveBeenCalledWith('Try again');
+  });
+
+  /**
    * The 409 the Restore button exists to avoid, asserted in all three states.
    *
    * A held photo is the one worth spelling out: it is NOT in the app, so
@@ -2420,7 +2491,7 @@ describe("the action on the photo owner's account", () => {
     await take(press, 'Restrict photos', 'Restrict their photos');
 
     await waitFor(() => expect(caseView().getByText('Still in force')).toBeInTheDocument());
-    expect(caseView().getByText(/photos_restricted ·/)).toBeInTheDocument();
+    expect(caseView().getByText(/photos restricted ·/)).toBeInTheDocument();
     // The timeline came back with it, which is the other half a patched copy
     // of the case would have been wrong about.
     expect(caseView().getByText(/acted on the photo owner's account: photos_restricted \(7 days\)/))
@@ -2643,6 +2714,7 @@ describe('the refresh', () => {
     renderCase(String(OPEN_ID), EVERYTHING);
     await settle();
 
+    press(caseView().getByRole('button', { name: 'Note' }));
     for (const [name, typed] of boxes) typeInto(screen.getByLabelText(name), typed);
 
     mocks.caseDetail.mockResolvedValue(changed('A colleague rewrote this.'));
@@ -2816,6 +2888,7 @@ describe('the refresh', () => {
     renderCase();
     await settle();
 
+    press(caseView().getByRole('button', { name: 'Note' }));
     typeInto(screen.getByLabelText('Internal note'), NOTED);
     press(caseView().getByRole('button', { name: /Add note/ }));
     await settle();

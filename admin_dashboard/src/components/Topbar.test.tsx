@@ -53,7 +53,8 @@ const agentView: AdminAttention = {
 };
 
 function Where() {
-  return <span data-testid="where">{useLocation().pathname + useLocation().search}</span>;
+  const { pathname, search, state } = useLocation();
+  return <span data-testid="where" data-state={JSON.stringify(state)}>{pathname + search}</span>;
 }
 
 const renderBell = () => render(
@@ -177,8 +178,8 @@ describe('the notification bell', () => {
   });
 
   it.each([
-    [/3 safety reports to review . 1 new/i, '/safety'],
-    [/2 appeals to decide/i, '/safety?tab=appeals'],
+    [/3 safety reports to review . 1 new/i, '/inbox?kind=report'],
+    [/2 appeals to decide/i, '/inbox?kind=appeal'],
   ])('opens the Safety queue behind %s', async (name, to) => {
     const view = full({ reports: { open: 3, since_seen: 1 }, appeals: { open: 2, since_seen: 0 } });
     mocks.attention.mockResolvedValue(view);
@@ -188,6 +189,8 @@ describe('the notification bell', () => {
     await press.click(bell());
     await press.click(await screen.findByRole('button', { name }));
     expect(screen.getByTestId('where').textContent).toBe(to);
+    // So the Inbox drops a search typed before the link was followed.
+    expect(screen.getByTestId('where')).toHaveAttribute('data-state', '{"fresh":true}');
   });
 
   it('marks the bell read on opening, and takes that answer', async () => {
@@ -272,6 +275,6 @@ describe('the notification bell', () => {
     await waitFor(() => expect(mocks.attention).toHaveBeenCalled());
     await press.click(bell());
     await press.click(await screen.findByText(/new cases to triage/i));
-    expect(screen.getByTestId('where')).toHaveTextContent('/moderation?status=New');
+    expect(screen.getByTestId('where')).toHaveTextContent('/inbox?kind=case');
   });
 });

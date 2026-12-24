@@ -407,24 +407,38 @@ def test_what_a_colleague_already_dealt_with_is_not_new(world):
 
 
 def test_one_reported_photo_is_one_item_of_work(world):
-    """It is on two lists, and deciding either closes both."""
-    pid = _photo("approved")
-    _case(photo_id=pid)
+    """Its case carries the photo's decision, so the photo is not a second
+    item -- not even when its reports are what is holding it."""
+    _case(photo_id=_photo("approved"))
+    _case(photo_id=_photo("pending"))
     body = _bell()
-    assert body["cases"]["new"] == 1
-    assert body["photos"]["waiting"] == 1
-    assert body["dot"] == 1
+    assert body["cases"]["new"] == 2
+    assert body["photos"]["waiting"] == 0
+    assert body["dot"] == 2
     _photo("pending")                      # held, and nobody's case
-    assert _bell()["dot"] == 2
+    assert _bell()["dot"] == 3
 
 
-def test_a_photo_whose_case_the_dot_skips_still_counts(world):
-    """Under Review and not urgent is outside the cases figure, so the photo
-    still waiting for a decision has to be counted as itself."""
-    _case(status="Under Review", photo_id=_photo("approved"))
-    body = _bell()
-    assert body["cases"]["total"] == 0
-    assert body["dot"] == 1
+@pytest.mark.parametrize("email", [SUPER, MOD, AGENT, RO])
+def test_the_dot_is_the_inbox_count_and_the_pages_outside_it(world, email):
+    """The bell opens the inbox. Two ways of counting the same work would
+    show an admin a 5 that opens a list of 4."""
+    _case()
+    _case(status="Under Review")
+    _unread_support()
+    _photo("pending")
+    _safety_report()
+    _appeal(1)
+    _feedback()
+    _deletion()
+    r = client.get("/api/admin/inbox", headers=_h(email))
+    assert r.status_code == 200, r.text
+    body = _bell(email)
+    outside = (body.get("feedback", {}).get("new", 0)
+               + body.get("deletions", {}).get("pending", 0))
+    assert body["dot"] == r.json()["todo"] + outside
+    assert r.json()["todo"] == len(r.json()["items"]) == {
+        SUPER: 5, RO: 5, MOD: 5, AGENT: 2}[email]
 
 
 def test_the_time_of_the_look_says_which_zone_it_is_in(world):

@@ -16,6 +16,7 @@ import { Modal } from '../components/Modal';
 import { usePerms } from '../components/perms-context';
 import { useToast } from '../components/toast-context';
 import { lastPageOf } from '../lib/pager';
+import { serverTime, timeAgo } from '../lib/time';
 
 /**
  * Safety: the one queue for every report, and the decisions taken on them.
@@ -35,20 +36,8 @@ import { lastPageOf } from '../lib/pager';
 
 const PAGE_SIZE = 25;
 
-const timeAgo = (iso: string | null | undefined) => {
-  if (!iso) return '—';
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return iso;
-  const mins = Math.floor((Date.now() - then) / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
-};
-
 const dateOnly = (iso: string | null | undefined) =>
-  iso ? new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : 'until revoked';
+  iso ? serverTime(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : 'until revoked';
 
 const SOURCE_LABEL: Record<string, string> = {
   nearby: 'Nearby', nearby_legacy: 'Nearby (old app)', connect: 'Connect',
@@ -132,8 +121,8 @@ function SafetyTabs({ initial }: { initial: Tab }) {
     <div>
       <div className="page-header">
         <div>
-          <h1>Safety</h1>
-          <p>Reports from Nearby and Connect, the actions taken on them, and appeals.</p>
+          <h1>Safety records</h1>
+          <p>Every report about a person, every appeal, and the actions in force.</p>
         </div>
         <div className="seg">
           <button className={tab === 'reports' ? 'active' : ''} onClick={() => setTab('reports')}>Reports</button>
@@ -344,6 +333,19 @@ function ReportsTab() {
 }
 
 function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => void; onChanged: () => void }) {
+  return (
+    <Modal isOpen title={`Report #${id}`} onClose={onClose} width={720} closeOnEscape>
+      <ReportBody id={id} onChanged={onChanged} />
+    </Modal>
+  );
+}
+
+/** One report about a person: in the dialog above, and as the Inbox's pane. */
+export function ReportBody({ id, onChanged }: {
+  id: number;
+  /** After a change was saved, with the status it left the report in. */
+  onChanged: (status: SafetyStatus | undefined) => void;
+}) {
   const toast = useToast();
   const [detail, setDetail] = useState<SafetyReportDetail | null>(null);
   const [error, setError] = useState('');
@@ -369,8 +371,8 @@ function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => v
     const seq = ++requestSeq.current;
     const asOf = groupSeq.current;
     return api.safetyReport(id)
-      .then(d => show(d, seq, asOf))
-      .catch(err => {
+      .then(d => { show(d, seq, asOf); return d.report.status; })
+      .catch((err): undefined => {
         if (seq > shownSeq.current) setError(errorMessage(err, 'Could not load the report'));
       });
   }, [id, show]);
@@ -381,8 +383,7 @@ function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => v
     try {
       await api.updateSafetyReport(id, patch);
       toast.success('Saved');
-      await load();
-      onChanged();
+      onChanged(await load());
     } catch (err) {
       toast.error(errorMessage(err, 'Could not save the change'));
     } finally { setBusy(false); }
@@ -412,7 +413,7 @@ function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => v
 
   const r = detail?.report;
   return (
-    <Modal isOpen title={`Report #${id}`} onClose={onClose} width={720} closeOnEscape>
+    <>
       {error && <LoadError message={error} onRetry={load} />}
       {!detail || !r ? !error && <div className="spinner" />
         : (<>
@@ -499,9 +500,9 @@ function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => v
           ))}
 
           <TriageControls report={r} busy={busy} onSave={save} />
-          <IssueActionForm report={r} onIssued={async () => { await load(); onChanged(); }} />
+          <IssueActionForm report={r} onIssued={async () => onChanged(await load())} />
         </>)}
-    </Modal>
+    </>
   );
 }
 
@@ -950,6 +951,17 @@ function AppealsTab() {
 function AppealDecision({ appeal, onClose, onDecided }: {
   appeal: ModerationAppeal; onClose: () => void; onDecided: () => Promise<void>;
 }) {
+  return (
+    <Modal isOpen title={`Appeal #${appeal.id}`} onClose={onClose} width={640} closeOnEscape>
+      <AppealBody appeal={appeal} onDecided={onDecided} />
+    </Modal>
+  );
+}
+
+/** One appeal: in the dialog above, and as the Inbox's pane. */
+export function AppealBody({ appeal, onDecided }: {
+  appeal: ModerationAppeal; onDecided: () => Promise<void> | void;
+}) {
   const toast = useToast();
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -972,7 +984,7 @@ function AppealDecision({ appeal, onClose, onDecided }: {
 
   const a = appeal.action;
   return (
-    <Modal isOpen title={`Appeal #${appeal.id}`} onClose={onClose} width={640} closeOnEscape>
+    <>
       {a && (
         <div className="panel" style={{ padding: 12, marginBottom: 12 }}>
           <div className="metric-label">The action</div>
@@ -1023,7 +1035,7 @@ function AppealDecision({ appeal, onClose, onDecided }: {
         }}
         onCancel={() => setConfirming(null)}
       />
-    </Modal>
+    </>
   );
 }
 

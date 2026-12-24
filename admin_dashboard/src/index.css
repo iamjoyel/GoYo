@@ -168,12 +168,12 @@ p  { color: var(--muted); }
 
 .page {
   padding: 28px;
-  max-width: 1280px;
+  max-width: 1440px;
   width: 100%;
   margin: 0 auto;
 }
 
-.page-header { margin-bottom: 24px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.page-header { margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .page-header p { margin-top: 4px; font-size: 0.875rem; }
 .page-actions { display: flex; gap: 10px; flex-shrink: 0; }
 
@@ -247,7 +247,7 @@ p  { color: var(--muted); }
 .btn-success { background: var(--success-tint); color: var(--success); border-color: rgba(52, 211, 153, 0.25); }
 .btn-success:hover:not(:disabled) { background: var(--success); color: #06281c; }
 
-.btn-sm { padding: 6px 12px; font-size: 0.8rem; }
+.btn-sm { min-height: 32px; padding: 5px 12px; font-size: 0.8rem; }
 
 .icon-btn {
   display: grid;
@@ -345,7 +345,7 @@ textarea.input { resize: vertical; }
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding: 16px 20px;
+  padding: 13px 20px;
   border-bottom: 1px solid var(--border);
   /* Panel headers carry a title plus controls (search, filters, buttons).
      Without wrapping, the title was the thing that gave, breaking a two-word
@@ -451,7 +451,7 @@ textarea.input { resize: vertical; }
 .panel-scroll-sm thead th { position: sticky; top: 0; z-index: 1; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th {
-  padding: 12px 20px;
+  padding: 9px 14px;
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.07em;
@@ -462,7 +462,7 @@ th {
   white-space: nowrap;
 }
 td {
-  padding: 14px 20px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   font-size: 0.875rem;
   vertical-align: middle;
@@ -498,6 +498,11 @@ tbody tr:last-child td { border-bottom: none; }
 .badge-accent  { background: var(--surface-3); color: var(--muted); }
 .badge-warning { background: var(--surface-3); color: var(--warning); }
 .badge-danger  { background: var(--surface-3); color: var(--danger); }
+
+/* The first and last cells keep the panel's own gutter, so a table still
+   lines up with the heading above it. */
+th:first-child, td:first-child { padding-left: 20px; }
+th:last-child, td:last-child { padding-right: 20px; }
 
 /* ---------- Dropdown menu ---------- */
 .dropdown { position: relative; }
@@ -829,6 +834,157 @@ tbody tr:last-child td { border-bottom: none; }
 .meter-top span:last-child { font-weight: 600; }
 .meter-bar { height: 6px; background: var(--surface-3); border-radius: 3px; overflow: hidden; }
 .meter-fill { height: 100%; border-radius: 3px; background: var(--accent); transition: width 0.4s ease; }
+
+/* ---------- Inbox ---------- */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.quiet { font-size: 0.8rem; color: var(--muted); }
+.dropdown-menu.up { top: auto; bottom: calc(100% + 8px); right: auto; left: 0; max-height: 320px; overflow-y: auto; min-width: 240px; }
+
+/* The page fills the window and its two halves scroll by themselves, so the
+   reply box is always in view. The negative margins take back .page's gutter:
+   this is the one page that is not a column of panels. */
+.inbox {
+  display: grid;
+  grid-template-columns: 364px minmax(0, 1fr);
+  height: calc(100dvh - var(--topbar-h));
+  margin: -28px calc(50% - (100vw - var(--sidebar-w)) / 2);
+  width: calc(100vw - var(--sidebar-w));
+  max-width: none;
+}
+.inbox-list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
+.inbox-top { display: flex; align-items: center; justify-content: space-between; padding: 16px 12px 8px 20px; }
+.inbox-search { margin: 0 16px; }
+.inbox-search .input { border-color: transparent; }
+.inbox-tabs { display: flex; padding: 10px 12px 8px; overflow-x: auto; flex-shrink: 0; scrollbar-width: none; }
+.inbox-tabs button {
+  min-height: 32px; padding: 4px 9px; border: 0; border-radius: var(--radius-sm); background: none;
+  color: var(--muted); font: inherit; font-size: 0.83rem; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.inbox-tabs button:hover { background: var(--surface-2); color: var(--text); }
+.inbox-tabs button.active { background: var(--surface-3); color: var(--text); font-weight: 600; }
+.inbox-tabs span { margin-left: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.inbox-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 0 16px 8px; }
+.inbox-done {
+  display: flex; align-items: center; gap: 8px; margin: 0 16px 8px; padding: 8px 12px;
+  border-radius: var(--radius-sm); background: var(--success-tint); font-size: 0.8rem;
+}
+.inbox-done svg { color: var(--success); flex-shrink: 0; }
+.inbox-done span { flex: 1; min-width: 0; }
+.inbox-items { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; }
+.inbox-row {
+  display: grid; gap: 1px; width: 100%; padding: 10px 12px; border: 0; border-radius: 10px;
+  background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.inbox-row:hover { background: var(--surface); }
+.inbox-row.open { background: var(--accent-tint); }
+.inbox-row-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.inbox-row-top strong, .inbox-row-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-row-top strong { font-weight: 600; }
+.inbox-row time { font-size: 0.75rem; color: var(--faint); font-variant-numeric: tabular-nums; }
+.inbox-row time.late { color: var(--warning); font-weight: 600; }
+.inbox-row-line { color: var(--muted); font-size: 0.83rem; min-height: 1.5em; }
+.inbox-row-facts, .item-facts { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 0.75rem; color: var(--faint); }
+.item-facts { color: var(--muted); font-size: 0.8rem; }
+.urgent { color: var(--danger); font-weight: 600; }
+
+.inbox-item { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; }
+.inbox-back { display: none; align-self: flex-start; margin: 12px 16px 0; }
+.item-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.item-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 24px; }
+.item-title { flex: 1 1 200px; min-width: 0; }
+.item-title h2 { overflow-wrap: anywhere; }
+.item-head .input { width: 170px; padding: 6px 10px; font-size: 0.8rem; }
+.item-body { padding: 4px 24px 28px; max-width: 860px; }
+.item-talk { flex: 1; min-height: 120px; overflow-y: auto; padding: 0 24px; }
+.item-pane > .composer, .item-pane > .quiet { margin: 8px 24px 20px; }
+.held-photo { display: block; max-width: 100%; max-height: 62vh; border-radius: var(--radius); margin-bottom: 12px; }
+
+/* ---------- One photo case ---------- */
+.case .item-head { border-bottom: 1px solid var(--border); }
+.case-cols { display: grid; grid-template-columns: minmax(0, 1fr); }
+.case-cols.with-details { grid-template-columns: minmax(0, 1fr) 340px; }
+.case-main { padding: 18px 24px 24px; min-width: 0; }
+.case-details { padding: 18px 20px 28px; border-left: 1px solid var(--border); min-width: 0; }
+.case-details[hidden] { display: none; }
+.case-details .pair-cols { grid-template-columns: minmax(0, 1fr); }
+.case-details .input { width: 100% !important; }
+.case-photo { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 20px; }
+.case-photo .metric-label { margin-bottom: 2px; }
+/* No box of its own, so the reply box below sticks to the foot of the whole
+   column and is in view however long the case above it is. */
+.case-talk { display: contents; }
+.case-talk .talk-head { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.case-talk .composer { position: sticky; bottom: 16px; box-shadow: 0 0 0 16px var(--bg); }
+/* Opaque: words scroll behind it. */
+.case-talk .composer.noting { background: #221f19; }
+.panel .case-talk .composer { box-shadow: 0 0 0 16px var(--surface); }
+.more { margin-top: 10px; }
+.more summary { font-size: 0.8rem; color: var(--accent-hover); cursor: pointer; width: fit-content; }
+.check { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 0.83rem; color: var(--muted); cursor: pointer; }
+
+/* ---------- Conversations ---------- */
+.talk-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; }
+.talk { display: flex; flex-direction: column; gap: 3px; padding: 4px 0 12px; font-size: 0.875rem; overflow-wrap: anywhere; }
+.talk-day, .talk-status { text-align: center; font-size: 0.75rem; color: var(--faint); margin: 12px 0 6px; }
+.talk-row { display: flex; flex-direction: column; align-items: flex-start; }
+.talk-row.ours { align-items: flex-end; }
+.talk-who { font-size: 0.75rem; color: var(--faint); margin: 9px 4px 3px; }
+.talk-bubble { max-width: min(78%, 560px); padding: 8px 13px; border-radius: 16px; background: var(--surface-3); white-space: pre-wrap; }
+/* White on the accent is 3.7:1, too little for text this size. This darker
+   blue is 6.6:1. */
+.ours .talk-bubble { background: #3a56c4; color: #fff; }
+.talk-foot { font-size: 0.69rem; opacity: 0.75; margin-top: 3px; }
+.talk-note { margin: 8px 0; padding: 8px 13px; border-radius: 10px; background: var(--warning-tint); white-space: pre-wrap; }
+.talk-note .talk-foot { margin: 0 0 3px; color: var(--warning); opacity: 1; }
+
+.composer { border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface); padding: 8px; }
+.composer:focus-within { border-color: var(--accent); }
+.composer.noting { background: var(--warning-tint); border-color: rgba(251, 191, 36, 0.45); }
+.composer textarea {
+  display: block; width: 100%; min-height: 54px; max-height: 34vh; padding: 4px 8px; border: 0; outline: 0;
+  background: none; color: var(--text); font: inherit; resize: vertical; field-sizing: content;
+}
+.composer textarea::placeholder { color: var(--faint); }
+.composer-files { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
+.composer-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
+.composer-bar .input { width: auto; max-width: 180px; padding: 6px 8px; font-size: 0.8rem; border-color: transparent; }
+.composer-bar input[type="file"] { display: none; }
+.composer-gap { flex: 1; }
+.composer-hint { font-size: 0.75rem; color: var(--muted); }
+
+.keys { display: grid; grid-template-columns: auto 1fr; gap: 10px 18px; align-items: center; }
+kbd { padding: 2px 7px; border-radius: 5px; background: var(--surface-3); font: 600 0.75rem ui-monospace, monospace; }
+.reply-row { display: flex; align-items: flex-start; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.reply-row > div { flex: 1; min-width: 0; }
+.reply-row p { font-size: 0.83rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reply-editor { padding: 14px 0; }
+
+@media (max-width: 1500px) {
+  .case-cols.with-details { grid-template-columns: minmax(0, 1fr) 290px; }
+  .with-details .case-photo { grid-template-columns: 120px minmax(0, 1fr); gap: 16px; }
+  .case-details { padding: 18px 16px 28px; }
+}
+@media (max-width: 1240px) {
+  .inbox { grid-template-columns: 330px minmax(0, 1fr); }
+  .inbox-tabs button { padding: 4px 7px; }
+  .case-cols.with-details { grid-template-columns: minmax(0, 1fr); }
+  .case-details { border-left: 0; border-top: 1px solid var(--border); }
+}
+@media (max-width: 900px) {
+  .inbox { margin: -20px calc(50% - 50vw); width: 100vw; }
+}
+@media (max-width: 760px) {
+  .inbox { grid-template-columns: minmax(0, 1fr); }
+  .inbox-item, .inbox.has-item .inbox-list { display: none; }
+  .inbox.has-item .inbox-item { display: flex; }
+  .inbox-back { display: inline-flex; }
+  .item-head, .item-body, .item-talk, .case-main, .case-details { padding-left: 16px; padding-right: 16px; }
+  .item-pane > .composer, .item-pane > .quiet { margin-left: 16px; margin-right: 16px; }
+  .case-photo { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* ---------- Reduced motion ---------- */
 /* Nothing that moves in this panel is load-bearing — it is all polish, so all
