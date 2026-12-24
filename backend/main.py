@@ -24669,7 +24669,31 @@ def connect_trip_link_stop(token: str, request: Request,
     db.commit()
     return {"ok": True}
 
+def _connect_if_both_asked(db: Session, caller: str, link) -> bool:
+    """Connect the caller and whoever made the link if each likes the other;
+    whether they are. Looked at each time and not only when the second one asks,
+    because that request may not have got as far: the server stopped, both asked
+    at once, or one was shadowbanned then. Only under _PAIR_LOCK, and with
+    nothing unsaved."""
+    card, swipe = ConnectProfile, SwipeAction
+    me = db.query(card).filter(card.user_email == caller).first()
+    them = db.query(card).filter(func.lower(card.user_email) == link.owner
+                                 ).first()
+    if me is None or them is None or me.shadowbanned or them.shadowbanned:
+        return False
+    for by, to in ((caller, them.user_email), (them.user_email, caller)):
+        if db.query(swipe.id).filter(
+                swipe.swiper_email == by, swipe.target_email == to,
+                swipe.action.in_(("like", "star"))).first() is None:
+            return False
+    try:
+        _create_match(db, caller, me, them.user_email, them)
+    except IntegrityError:               # they did, at the same moment
+        db.rollback()
+    return True
+
 @app.post("/api/connect/trip-links/{token}/open")
+@_one_at_a_time
 def connect_trip_link_open(token: str, request: Request,
                            db: Session = Depends(get_db)):
     """What the caller may do with a link (_trip_link), and with "open" the ref
@@ -24679,6 +24703,8 @@ def connect_trip_link_open(token: str, request: Request,
     _ration("trip_link", request, _TRIP_LINK_TRIES_PER_HOUR,
             _TRIP_LINK_TRIES_PER_HOUR, 3600.0)
     link, state = _trip_link(db, uid, caller, token)
+    if state == "waiting" and _connect_if_both_asked(db, caller, link):
+        state = "open"
     if state == "open" and link.owner_id != uid:
         try:
             _came_by_link(db, link.id, uid)
@@ -24703,6 +24729,8 @@ def connect_trip_link_ask(token: str, request: Request,
             _TRIP_LINK_TRIES_PER_HOUR, 3600.0)
     link, state = _trip_link(db, uid, caller, token)
     answer = _trip_link_answer(db, link, state)          # it may commit
+    if state == "waiting" and _connect_if_both_asked(db, caller, link):
+        return _trip_link_answer(db, link, "open")
     if state != "ask":
         return answer
     # The address first and then the account, as an address change takes them.
@@ -24718,7 +24746,6 @@ def connect_trip_link_ask(token: str, request: Request,
             status_code=429,
             detail=(f"You can ask up to {_TRIP_LINK_ASKS_PER_DAY} people a day "
                     "to connect through a link. Try again tomorrow."))
-    me = _my_profile_or_404(db, caller)
     target = db.query(ConnectProfile).filter(
         func.lower(ConnectProfile.user_email) == link.owner).first()
     if target is None:
@@ -24728,7 +24755,6 @@ def connect_trip_link_ask(token: str, request: Request,
     if (theirs is not None and theirs.action == "pass"
             and theirs.created_at < link.created_at):
         db.delete(theirs)
-        theirs = None
     mine = db.query(swipe).filter(
         swipe.swiper_email == caller,
         swipe.target_email == target.user_email).first()
@@ -24737,9 +24763,7 @@ def connect_trip_link_ask(token: str, request: Request,
                      action="like", created_at=now, source="link"))
     elif mine.action == "pass":
         mine.action, mine.created_at, mine.source = "like", now, "link"
-    liked = theirs is not None and theirs.action in ("like", "star")
-    at_once = liked and not me.shadowbanned and not target.shadowbanned
-    target_id, target_email = target.id, target.user_email
+    target_id = target.id
     try:
         _came_by_link(db, link.id, uid, asked_at=now)
         db.commit()
@@ -24747,8 +24771,7 @@ def connect_trip_link_ask(token: str, request: Request,
         db.rollback()                    # request got in first
         link, state = _trip_link(db, uid, caller, token)
         return _trip_link_answer(db, link, state)
-    if at_once:
-        _create_match(db, caller, me, target_email, target)
+    if _connect_if_both_asked(db, caller, link):
         return _trip_link_answer(db, link, "open")
     _connect_notify_request(target_id, caller)
     return {**answer, "state": "waiting"}
@@ -24784,7 +24807,7 @@ def connect_trip_report(ref: str, data: GroupMessageReportSchema,
         raise _trip_not_found()
     if not _report_rate_ok(caller):
         return {"status": "received"}    # as connect_report answers
-    reported = found.email
+    reported = other                     # as their card and a chat's match do
     note, reason = (sanitize_text(text or "").encode("utf-8", "replace")
                     .decode().strip()[:500] for text in (data.note, data.reason))
     try:
@@ -24968,8 +24991,10 @@ def _erase_trips_of(db: Session, uid: int) -> Tuple[int, int, int, int]:
     openers). Does not commit."""
     mine = SharedTrip.owner_id == uid
     link, opener = SharedTripLink, SharedTripLinkOpener
+    # Before what hangs on them, as the sweep takes them (_erase_unshared_trip).
     links = [i for (i,) in db.query(link.id).join(
-        SharedTrip, SharedTrip.id == link.shared_trip_id).filter(mine)]
+        SharedTrip, SharedTrip.id == link.shared_trip_id).filter(mine)
+        .order_by(link.id).with_for_update(of=link)]
     # All of them locked first, in one order: two who opened each other's links
     # may be erased at the same moment, and each would wait for the other.
     (db.query(opener.id).filter(or_(opener.user_id == uid,
@@ -26025,6 +26050,8 @@ def nearby_blocked_keys(request: Request, db: Session = Depends(get_db)):
 
 class ConnectMuteSchema(BaseModel):
     until: Optional[str] = None
+    # Instead of `until`, and right whatever the phone's clock says.
+    hours: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 @app.put("/api/connect/mutes/{match_id}")
@@ -26036,11 +26063,20 @@ def connect_mute(match_id: int, data: ConnectMuteSchema, request: Request,
     UTC), stored as this server's local time like every other time it
     compares."""
     email = _caller(request)
-    # A match names an account as it spells itself; a mute, in lower case.
-    account = _caller_account(request, db)
-    _match_or_403(db, match_id, account.email)
+    # A match names an account as it spells itself, or in lower case when it
+    # came of an offline "Add on Connect". A mute is in lower case.
+    lower = db.query(ConnectMatch.id).filter(
+        ConnectMatch.id == match_id,
+        or_(ConnectMatch.user_a == email, ConnectMatch.user_b == email)).first()
+    _match_or_403(db, match_id,
+                  email if lower else _caller_account(request, db).email)
     until = None
-    if data.until:
+    if data.hours is not None:
+        try:
+            until = (datetime.now() + timedelta(hours=data.hours)).isoformat()
+        except OverflowError:            # past the last year there is
+            raise HTTPException(status_code=422, detail="Malformed time")
+    elif data.until:
         parsed = _client_time(data.until)
         if parsed is None:
             raise HTTPException(status_code=422, detail="Malformed time")

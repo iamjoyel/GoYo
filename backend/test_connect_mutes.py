@@ -259,6 +259,38 @@ def test_the_chat_list_says_what_is_muted(monkeypatch):
     assert muted() == {mid: False, other: False}
 
 
+def test_a_mute_can_say_for_how_many_hours(monkeypatch):
+    a, b = "hours_a@goyo.test", "hours_b@goyo.test"
+    mid = _pair(a, b)
+
+    def put(**body):
+        return client.put(f"/api/connect/mutes/{mid}", json=body,
+                          headers=headers(b))
+    before = datetime.now()
+    r = put(hours=8)
+    assert r.status_code == 200, r.text
+    assert before < datetime.fromisoformat(r.json()["until"]) - timedelta(
+        hours=8) < datetime.now()
+    assert _say(monkeypatch, a, b, mid)[0] == []
+    assert put(hours=None).json()["until"] is None
+    for odd in (0, -1, "x", 1e300):
+        assert put(hours=odd).status_code == 422, odd
+
+
+def test_a_match_in_lower_case_of_an_account_with_capitals(monkeypatch):
+    # An offline "Add on Connect" makes them so.
+    a, b = "lower_a@goyo.test", "Lower_B@goyo.test"
+    mid = _pair(a, b)
+    with main.SessionLocal() as db:
+        db.query(main.ConnectMatch).filter_by(id=mid).update(
+            {"user_a": a, "user_b": b.lower()})
+        db.commit()
+    for call in (lambda u, h: client.put(u, json={}, headers=h),
+                 lambda u, h: client.delete(u, headers=h)):
+        r = call(f"/api/connect/mutes/{mid}", headers(b))
+        assert r.status_code == 200, r.text
+
+
 def test_an_account_spelled_with_capitals_can_mute(monkeypatch):
     a, b = "caps_a@goyo.test", "Caps_B@goyo.test"
     mid = _pair(a, b)

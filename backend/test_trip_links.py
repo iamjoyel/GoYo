@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sys
+import threading
 import uuid
 from datetime import datetime, timedelta
 
@@ -168,7 +169,15 @@ def _of(person):
 def _swipes(db):
     db.rollback()
     return sorted((s.swiper_email, s.target_email, s.action, s.source)
-                  for s in db.query(main.SwipeAction))
+                  for s in db.query(main.SwipeAction)
+                  # Other files leave theirs in a database that all of them use.
+                  if s.swiper_email.endswith("@groups.test"))
+
+
+def _matches(db):
+    db.rollback()
+    return db.query(main.ConnectMatch).filter(
+        main.ConnectMatch.user_a.like("%@groups.test")).count()
 
 
 def _wants(person):
@@ -558,7 +567,7 @@ def test_somebody_shadowbanned_waits_and_reaches_nobody(db, told):
     assert _state(_ask(dee, token)) == {"state": "waiting", "from": _of(asha)}
     assert _state(_open(dee, token))["state"] == "waiting"
     assert (told.pushes, told.live, _wants(asha)) == ([], [], {})
-    assert db.query(main.ConnectMatch).count() == 0
+    assert _matches(db) == 0
 
 
 def test_whoever_was_liked_already_is_connected_at_once(anywhere, told):
@@ -569,7 +578,56 @@ def test_whoever_was_liked_already_is_connected_at_once(anywhere, told):
     ref = _ref(db, token)
     assert _state(_ask(dee, token)) == {"state": "open", "ref": ref}
     assert _opened(dee, ref)
-    assert db.query(main.ConnectMatch).count() == 1
+    assert _matches(db) == 1
+
+
+@pytest.mark.parametrize("again", [_open, _ask])
+def test_two_who_asked_are_connected_though_it_failed_then(anywhere, told,
+                                                           monkeypatch, again):
+    db = anywhere
+    asha, dee = _person(db), _person(db, "Dee")
+    _liked(db, asha, dee)
+    token = _made(asha)
+    ref = _ref(db, token)
+
+    def down(*_):
+        raise RuntimeError("the server stopped")
+    with monkeypatch.context() as broken:
+        broken.setattr(main, "_create_match", down)
+        with pytest.raises(RuntimeError):
+            _ask(dee, token)
+    assert _state(again(dee, token)) == {"state": "open", "ref": ref}
+    assert _opened(dee, ref)
+    assert _matches(db) == 1
+
+
+def test_a_shadowban_that_is_lifted_lets_the_request_through(db, told):
+    asha, dee = _person(db), _person(db, "Dee")
+    _card(db, dee, shadowbanned=True)
+    _liked(db, asha, dee)
+    token = _made(asha)
+    assert _state(_ask(dee, token))["state"] == "waiting"
+    _card(db, dee, shadowbanned=False)
+    assert _state(_open(dee, token))["state"] == "open"
+
+
+def test_waiting_connects_nobody_who_was_not_liked(db, told):
+    asha, dee = _person(db), _person(db, "Dee")
+    token = _made(asha)
+    for _ in range(2):
+        assert _state(_ask(dee, token))["state"] == "waiting"
+        assert _state(_open(dee, token))["state"] == "waiting"
+    assert _matches(db) == 0
+
+
+def test_two_who_asked_each_other_get_the_trip_they_asked_for(db, told):
+    asha, dee = _person(db), _person(db, "Dee")
+    hers, theirs = _made(asha), _made(dee)
+    assert _state(_ask(dee, hers))["state"] == "waiting"
+    told.clear()
+    assert _state(_ask(asha, theirs)) == {
+        "state": "open", "ref": _ref(db, theirs)}
+    assert _state(_open(dee, hers)) == {"state": "open", "ref": _ref(db, hers)}
 
 
 def test_an_earlier_like_or_pass_of_their_own_becomes_a_request(db, told):
@@ -626,12 +684,12 @@ def test_two_who_ask_each_other_at_once_are_connected_once(PG, monkeypatch, told
             assert [a.status_code for a in answers] == [200, 200]
             session.rollback()
             pair = {asha.email, dee.email}
+            # If neither saw the other's, whoever looks next connects them.
+            assert _state(_open(dee, hers))["state"] == "open"
+            assert _state(_open(asha, theirs))["state"] == "open"
+            session.rollback()
             assert len([m for m in session.query(main.ConnectMatch)
-                        if {m.user_a, m.user_b} == pair]) <= 1
-            # Whoever looks next is connected, or one of them still can be.
-            assert sorted(s[:2] for s in _swipes(session)
-                          if set(s[:2]) == pair) == sorted(
-                [(asha.email, dee.email), (dee.email, asha.email)])
+                        if {m.user_a, m.user_b} == pair]) == 1
         _clean_links(session)
 
 
@@ -668,6 +726,28 @@ def test_a_trip_opened_by_a_link_can_be_reported(anywhere, told, since):
         asha.email, "harassment", "it is about me")
     assert db.query(main.ConnectReport).filter_by(
         reporter_email=ben.email, reported_email=asha.email).count() == 1
+
+
+def test_a_report_counts_against_somebody_spelled_with_capitals(db, told):
+    asha, (ben, _) = (a := _person(db)), _pair(db, a)
+    token, address = _made(asha), asha.email
+    ref = _ref(db, token)
+    assert _state(_open(ben, token))["state"] == "open"
+
+    def trust():
+        db.rollback()
+        return db.query(main.ConnectProfile.trust_score).filter_by(
+            user_email=address).scalar()
+    before = trust()
+    db.query(main.User).filter_by(id=asha.id).update(
+        {"email": address.capitalize()})
+    db.commit()
+    for _ in range(2):
+        assert _report(ben, ref).status_code == 200
+    db.rollback()
+    assert [r.reported_email for r in db.query(main.ConnectReport).filter_by(
+        reporter_email=ben.email)] == [address]
+    assert trust() == before - main.TRUST_REPORT_PENALTY
 
 
 def test_only_whoever_could_open_it_by_a_link_can_report_it(db, told):
@@ -763,6 +843,44 @@ def test_two_who_opened_each_others_links_are_erased_at_once(PG, monkeypatch,
                 assert list(pool.map(erase, (asha, dee))) == [1, 1]
         session.rollback()
         assert session.query(main.SharedTripLinkOpener).count() == 0
+        _clean_links(session)
+
+
+@pg_only
+def test_the_sweep_and_the_erasure_of_whoever_made_it(PG, monkeypatch, told):
+    """Each stops where it is about to take what hangs on the link."""
+    monkeypatch.setattr(main, "SessionLocal", PG)
+    from concurrent.futures import ThreadPoolExecutor
+    from test_shared_trips_api import _ask_deletion_of
+    with PG() as session:
+        asha, dee = _person(session), _person(session, "Dee")
+        token = _made(asha)
+        _ask(dee, token)
+        _link(session, token, stopped_at=_ago(days=31))
+        _ask_deletion_of(session, asha)
+        both, real = threading.Barrier(2), main._erase_trip_links
+
+        def meet(session, links):
+            try:
+                both.wait(timeout=5)
+            except threading.BrokenBarrierError:
+                pass                     # one of them waits for the other
+            return real(session, links)
+        monkeypatch.setattr(main, "_erase_trip_links", meet)
+
+        def erase():
+            with PG() as mine:
+                return _erase(mine, asha)["users"]
+
+        def sweep():
+            with PG() as mine:
+                return main.erase_unshared_trips(mine)
+        with ThreadPoolExecutor(2) as pool:
+            erased, swept = pool.submit(erase), pool.submit(sweep)
+            assert erased.result() == 1
+            assert swept.result() in (0, 1)
+        session.rollback()
+        assert session.query(main.SharedTripLink).count() == 0
         _clean_links(session)
 
 
