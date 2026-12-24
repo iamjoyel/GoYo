@@ -12087,6 +12087,22 @@ def purge_personal_data(db: Session, email: str,
         raise RuntimeError("address has another holder")
     user = (db.query(User).filter(User.id == user_id).first()
             if user_id is not None else None)
+    # Whose rows a stored address stands for. Older rows keep it as it was
+    # typed, so case is ignored -- unless another account's address differs
+    # from this one only by case (legacy; ux_users_email_lower refuses new
+    # ones). Then only the account's own spelling is provably its, and with no
+    # account to take a spelling from, nothing is.
+    twin = (db.query(User.id).filter(func.lower(User.email) == email,
+                                     User.id != (user_id or 0))
+            .first() is not None)
+    if twin and user is None:
+        raise RuntimeError("address has another holder")
+    own_spelling = user.email if twin else None
+
+    def _theirs(column):
+        same = func.lower(column) == email
+        return and_(same, column == own_spelling) if twin else same
+
     if user is not None:
         doomed_media.append(user.profile_image_url)
 
@@ -12100,9 +12116,8 @@ def purge_personal_data(db: Session, email: str,
             return db.query(model).filter(literal(False))
         return db.query(model).filter(model.user_id == owner)
 
-    profile = (db.query(ConnectProfile)
-               .filter(ConnectProfile.user_email == email).first())
-    if profile is not None:
+    for profile in (db.query(ConnectProfile)
+                    .filter(_theirs(ConnectProfile.user_email)).all()):
         doomed_media += [profile.main_image_url, profile.profile_image_url,
                          profile.traveler_image_url]
 
@@ -12116,15 +12131,15 @@ def purge_personal_data(db: Session, email: str,
     # ── Connect: a 1:1 conversation with a deleted account has no future, and
     # keeping it would retain both sides' messages. Matches go with it.
     match_ids = [m.id for m in db.query(ConnectMatch)
-                 .filter((ConnectMatch.user_a == email) |
-                         (ConnectMatch.user_b == email)).all()]
+                 .filter(_theirs(ConnectMatch.user_a) |
+                         _theirs(ConnectMatch.user_b)).all()]
     # Voice objects live in the bucket, not the table. Deleting the rows alone
     # would leave recordings of a deleted person's voice sitting in R2 with
     # nothing left pointing at them — unreachable, unaccounted for, and still
     # there. Collect the keys before the rows that name them are gone.
     doomed_audio = [m.audio_url for m in db.query(ConnectMessage)
                     .filter(or_(ConnectMessage.match_id.in_(match_ids or [-1]),
-                                ConnectMessage.sender_email == email))
+                                _theirs(ConnectMessage.sender_email)))
                     .all() if m.audio_url]
     doomed_media += doomed_audio
     if doomed_audio:
@@ -12143,50 +12158,50 @@ def purge_personal_data(db: Session, email: str,
            .filter(ConnectMessage.match_id.in_(match_ids))
            .delete(synchronize_session=False))
     _n("connect_messages_orphaned", db.query(ConnectMessage)
-       .filter(ConnectMessage.sender_email == email)
+       .filter(_theirs(ConnectMessage.sender_email))
        .delete(synchronize_session=False))
     _n("connect_chat_keys_owned", db.query(ChatKey)
-       .filter(ChatKey.user_email == email)
+       .filter(_theirs(ChatKey.user_email))
        .delete(synchronize_session=False))
     _n("connect_master_key", db.query(UserMasterKey)
-       .filter(UserMasterKey.user_email == email)
+       .filter(_theirs(UserMasterKey.user_email))
        .delete(synchronize_session=False))
     _n("connect_matches", db.query(ConnectMatch)
-       .filter((ConnectMatch.user_a == email) | (ConnectMatch.user_b == email))
+       .filter(_theirs(ConnectMatch.user_a) | _theirs(ConnectMatch.user_b))
        .delete(synchronize_session=False))
     _n("connect_swipes", db.query(SwipeAction)
-       .filter((SwipeAction.swiper_email == email) |
-               (SwipeAction.target_email == email))
+       .filter(_theirs(SwipeAction.swiper_email) |
+               _theirs(SwipeAction.target_email))
        .delete(synchronize_session=False))
     _n("connect_intros", db.query(IntroMessage)
-       .filter((IntroMessage.sender_email == email) |
-               (IntroMessage.target_email == email))
+       .filter(_theirs(IntroMessage.sender_email) |
+               _theirs(IntroMessage.target_email))
        .delete(synchronize_session=False))
     _n("connect_blocks", db.query(ConnectBlock)
-       .filter((ConnectBlock.blocker_email == email) |
-               (ConnectBlock.blocked_email == email))
+       .filter(_theirs(ConnectBlock.blocker_email) |
+               _theirs(ConnectBlock.blocked_email))
        .delete(synchronize_session=False))
     _n("connect_image_hashes", db.query(ConnectImageHash)
-       .filter(ConnectImageHash.user_email == email)
+       .filter(_theirs(ConnectImageHash.user_email))
        .delete(synchronize_session=False))
     _n("connect_notifications", db.query(ConnectNotification)
-       .filter(ConnectNotification.user_email == email)
+       .filter(_theirs(ConnectNotification.user_email))
        .delete(synchronize_session=False))
     _n("connect_profiles", db.query(ConnectProfile)
-       .filter(ConnectProfile.user_email == email)
+       .filter(_theirs(ConnectProfile.user_email))
        .delete(synchronize_session=False))
 
     # Reports ABOUT this user lose their subject; reports BY this user keep
     # their substance with the reporter anonymised.
     _n("connect_reports", db.query(ConnectReport)
-       .filter(ConnectReport.reported_email == email)
+       .filter(_theirs(ConnectReport.reported_email))
        .delete(synchronize_session=False))
     _n("connect_reports_anonymised", db.query(ConnectReport)
-       .filter(ConnectReport.reporter_email == email)
+       .filter(_theirs(ConnectReport.reporter_email))
        .update({ConnectReport.reporter_email: ANONYMOUS_ACTOR},
                synchronize_session=False))
     _n("mesh_reports_anonymised", db.query(MeshReport)
-       .filter(MeshReport.reporter_email == email)
+       .filter(_theirs(MeshReport.reporter_email))
        .update({MeshReport.reporter_email: ANONYMOUS_ACTOR},
                synchronize_session=False))
 
@@ -12201,34 +12216,34 @@ def purge_personal_data(db: Session, email: str,
     # deleted account has nothing left to restrict, and the reasons name them.
     # Connect tables keep addresses as typed, so every match ignores case.
     their_keys = [k for (k,) in db.query(NearbyDeviceKey.ed_pub)
-                  .filter(func.lower(NearbyDeviceKey.user_email) == email)]
+                  .filter(_theirs(NearbyDeviceKey.user_email))]
     _n("nearby_device_keys", db.query(NearbyDeviceKey)
-       .filter(func.lower(NearbyDeviceKey.user_email) == email)
+       .filter(_theirs(NearbyDeviceKey.user_email))
        .delete(synchronize_session=False))
     _n("nearby_key_challenges", db.query(NearbyKeyChallenge)
-       .filter(func.lower(NearbyKeyChallenge.user_email) == email)
+       .filter(_theirs(NearbyKeyChallenge.user_email))
        .delete(synchronize_session=False))
     _n("nearby_preferences", db.query(NearbyPreference)
-       .filter(func.lower(NearbyPreference.user_email) == email)
+       .filter(_theirs(NearbyPreference.user_email))
        .delete(synchronize_session=False))
     _n("nearby_blocks", db.query(NearbyBlock)
-       .filter(func.lower(NearbyBlock.blocker_email) == email)
+       .filter(_theirs(NearbyBlock.blocker_email))
        .delete(synchronize_session=False))
     # Other people's blocks on their keys stay: an account deleted from the
     # web can leave its keys on a phone, and those blocks are what keep it
     # refused. Only the address in them goes.
     _n("nearby_blocks_unnamed", db.query(NearbyBlock)
-       .filter(func.lower(NearbyBlock.blocked_email) == email)
+       .filter(_theirs(NearbyBlock.blocked_email))
        .update({NearbyBlock.blocked_email: None}, synchronize_session=False))
     _n("connect_mutes", db.query(ConnectMute)
-       .filter(func.lower(ConnectMute.user_email) == email)
+       .filter(_theirs(ConnectMute.user_email))
        .delete(synchronize_session=False))
     _n("nearby_link_consents", db.query(NearbyLinkConsent)
-       .filter((func.lower(NearbyLinkConsent.uploaded_by) == email) |
+       .filter(_theirs(NearbyLinkConsent.uploaded_by) |
                NearbyLinkConsent.key_lo.in_(their_keys or [""]) |
                NearbyLinkConsent.key_hi.in_(their_keys or [""]))
        .delete(synchronize_session=False))
-    about_them = (func.lower(SafetyReport.reported_email) == email) |         SafetyReport.reported_key.in_(their_keys or [""])
+    about_them = _theirs(SafetyReport.reported_email) |         SafetyReport.reported_key.in_(their_keys or [""])
     about_ids = [i for (i,) in db.query(SafetyReport.id).filter(about_them)]
     if about_ids:
         _n("safety_evidence", db.query(SafetyEvidence)
@@ -12237,23 +12252,23 @@ def purge_personal_data(db: Session, email: str,
     _n("safety_reports", db.query(SafetyReport).filter(about_them)
        .delete(synchronize_session=False))
     _n("safety_reports_anonymised", db.query(SafetyReport)
-       .filter(func.lower(SafetyReport.reporter_email) == email)
+       .filter(_theirs(SafetyReport.reporter_email))
        .update({SafetyReport.reporter_email: ANONYMOUS_ACTOR,
                 SafetyReport.client_report_id:
                     literal("anon-") + cast(SafetyReport.id, String)},
                synchronize_session=False))
     _n("risk_signals", db.query(RiskSignal)
-       .filter((func.lower(RiskSignal.subject_email) == email) |
+       .filter(_theirs(RiskSignal.subject_email) |
                RiskSignal.subject_key.in_(their_keys or [""]))
        .delete(synchronize_session=False))
     their_actions = [i for (i,) in db.query(ModerationAction.id)
-                     .filter(func.lower(ModerationAction.subject_email) == email)]
+                     .filter(_theirs(ModerationAction.subject_email))]
     _n("moderation_appeals", db.query(ModerationAppeal)
-       .filter((func.lower(ModerationAppeal.user_email) == email) |
+       .filter(_theirs(ModerationAppeal.user_email) |
                (ModerationAppeal.action_id.in_(their_actions or [0])))
        .delete(synchronize_session=False))
     _n("moderation_actions", db.query(ModerationAction)
-       .filter(func.lower(ModerationAction.subject_email) == email)
+       .filter(_theirs(ModerationAction.subject_email))
        .delete(synchronize_session=False))
     # App feedback is product input, like a report filed: it keeps its
     # substance and loses its sender -- including any address or number the
@@ -12305,7 +12320,7 @@ def purge_personal_data(db: Session, email: str,
     # A support chat is a private conversation -- and it was the one personal
     # table this sweep had missed.
     _n("support_messages", db.query(SupportMessage)
-       .filter(SupportMessage.user_email == email)
+       .filter(_theirs(SupportMessage.user_email))
        .delete(synchronize_session=False))
     # The admin side of that same conversation, keyed on the TRAVELLER's
     # address as well. Deleted, not anonymised like the reports and feedback
@@ -12315,7 +12330,7 @@ def purge_personal_data(db: Session, email: str,
     # the second purged traveller and raise in the middle of a sweep that
     # has already deleted half of someone's data.
     _n("support_threads", db.query(SupportThread)
-       .filter(SupportThread.user_email == email)
+       .filter(_theirs(SupportThread.user_email))
        .delete(synchronize_session=False))
     # Reports this traveller made go with them. Reports other people made
     # about their photos stay (they name nobody), let go of the photo.
@@ -12341,7 +12356,7 @@ def purge_personal_data(db: Session, email: str,
     # Deleting the account revoked its sessions, and that already took its
     # phones (_bump_token_version). This is the purge not leaning on it.
     _n("push_devices", db.query(PushDevice)
-       .filter(PushDevice.user_email == email)
+       .filter(_theirs(PushDevice.user_email))
        .delete(synchronize_session=False))
     # The learning layer. Both are personal data -- what someone saved and
     # what we concluded from it -- so both go with the account, and the
@@ -12362,21 +12377,21 @@ def purge_personal_data(db: Session, email: str,
     _n("generated_itineraries", _owned_rows(GeneratedItinerary)
        .delete(synchronize_session=False))
     _n("login_codes", db.query(LoginCode)
-       .filter(LoginCode.email == email)
+       .filter(_theirs(LoginCode.email))
        .delete(synchronize_session=False))
     _n("deletion_requests", db.query(DeletionRequest)
-       .filter(DeletionRequest.email == email)
+       .filter(_theirs(DeletionRequest.email))
        .delete(synchronize_session=False))
     _n("referrals", db.query(Referral)
-       .filter((Referral.referrer_email == email) |
-               (Referral.referred_email == email))
+       .filter(_theirs(Referral.referrer_email) |
+               _theirs(Referral.referred_email))
        .delete(synchronize_session=False))
     _n("user_coins", _owned_rows(UserCoin)
        .delete(synchronize_session=False))
 
     # Public map contributions survive, de-attributed.
     _n("places_deattributed", db.query(Place)
-       .filter(Place.created_by == email)
+       .filter(_theirs(Place.created_by))
        .update({Place.created_by: None}, synchronize_session=False))
 
     if user is not None:
@@ -12385,7 +12400,7 @@ def purge_personal_data(db: Session, email: str,
     # The media job lands in the same commit as the deleted rows, tied to this
     # account's ledger row so account_media_state() can tell when it is done.
     ledger = (db.query(DeletedAccount)
-              .filter(func.lower(DeletedAccount.email) == email,
+              .filter(_theirs(DeletedAccount.email),
                       DeletedAccount.restored.isnot(True))
               .order_by(DeletedAccount.id.desc()).first())
     if enqueue_media_deletion(db, doomed_media, reason="account_purge",
