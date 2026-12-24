@@ -55,6 +55,7 @@ from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main  # noqa: E402
+import erasure_leftovers_check as leftovers  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 client = TestClient(main.app)
@@ -945,6 +946,96 @@ def test_erased_travellers_who_reported_the_same_person_do_not_collide(
             main.ConnectReport.reported_email == reported).all()
         assert {k.reason for k in kept} == set(reporters.values())
         assert all(k.reporter_email.endswith("@goyo.invalid") for k in kept)
+
+
+# ── erasure_leftovers_check.py: what earlier erases missed ───────────────────
+
+def _found(rec_id):
+    """What the check says of one record: (its leftovers, not judged, overdue)."""
+    with main.engine.connect() as conn:
+        found = leftovers.find(conn)
+    return (found["leftovers"].get(rec_id), rec_id in found["reused"],
+            rec_id in {r["id"] for r in found["overdue"]})
+
+
+def _erased_before_the_fix(db, email):
+    """An account erased when rows typed in capitals were still missed."""
+    account = _account(db, email)
+    rid = _delete(db, email)
+    db.query(main.DeletedAccount).filter(main.DeletedAccount.id == rid).update(
+        {"purged_at": "2026-11-01T00:00:00"})
+    for model in (main.SavedItinerary, main.UserCoin):
+        db.query(model).filter(model.user_id == account).delete()
+    db.query(main.User).filter(main.User.id == account).delete()
+    db.commit()
+    return rid
+
+
+def test_the_check_finds_every_row_and_file_an_erase_missed(capsys):
+    email = _email("missed").title()
+    with main.SessionLocal() as db:
+        rid = _erased_before_the_fix(db, email)
+        assert _found(rid) == (None, False, False)
+        _rows_at(db, email)
+    found, reused, _ = _found(rid)
+    assert not reused
+    # A login code is not one: anybody can ask for a code after the erase.
+    assert _all_columns() - {"login_codes.email"} == set(found["rows"])
+    # The planted chat, its two messages and its two keys, whoever wrote them.
+    assert found["chat_messages"] == 2
+    assert found["files"] == 5                     # three photos, two clips
+    assert leftovers.main([]) == 1                 # same database as main
+    out = capsys.readouterr().out
+    assert f"record {rid}:" in out and "connect_messages.sender_email" in out
+    assert email.lower() not in out.lower()
+    with main.SessionLocal() as db:                # and it changed nothing
+        assert _left_at(db, email) == _all_columns()
+
+
+def test_the_check_is_clean_after_an_erase(monkeypatch):
+    email = _email("clean").title()
+    with main.SessionLocal() as db:
+        _account(db, email)
+        rid = _delete(db, email)
+        _rows_at(db, email)
+    _at(LATE, monkeypatch)
+    with main.SessionLocal() as db:
+        main.run_deletion_maintenance(db)
+        assert _record(db, rid)[1]
+    assert _found(rid) == (None, False, False)
+
+
+def test_the_check_does_not_judge_an_address_in_use_again():
+    """The rows under it may be the new account's own."""
+    email = _email("again")
+    with main.SessionLocal() as db:
+        rid = _erased_before_the_fix(db, email)
+        _account(db, email.title())
+        _rows_at(db, email)
+    assert _found(rid) == (None, True, False)
+
+
+def test_the_check_names_an_erase_that_never_happened():
+    """What the collision between two reporters left: past its date, not erased.
+    One that is only just due is the next sweep's."""
+    now = datetime.now(timezone.utc)
+    with main.SessionLocal() as db:
+        late, due, open_ = (_email(t) for t in ("late", "due", "open"))
+        ids = []
+        for email, until in ((late, now - timedelta(days=9)),
+                             (due, now - timedelta(hours=2)),
+                             (open_, now + timedelta(days=9))):
+            _account(db, email)
+            ids.append(_delete(db, email, restore_until=until))
+    assert [_found(i)[2] for i in ids] == [True, False, False]
+
+
+def test_the_check_looks_everywhere_an_address_is_kept():
+    """A new address column has to be added to the check, or be staff's."""
+    staff = {"assignee_email", "assigned_to"}
+    expected = {(m.__tablename__, c) for m, c, kind in main.ACCOUNT_EMAIL_COLUMNS
+                if kind in ("OWNED", "MOVED") and c not in staff}
+    assert set(leftovers.ADDRESSES) == expected | {("deletion_requests", "email")}
 
 
 # ── Real Postgres: the sweep racing sign-ins ─────────────────────────────────
