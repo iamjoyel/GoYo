@@ -112,6 +112,37 @@ def test_message_without_a_match_id_carries_neither_id_nor_tag():
     assert "tag" not in msg["android"]["notification"]
 
 
+def test_a_trip_push_is_a_message_push_that_says_it_is_a_trip():
+    """Beside its wording only `kind` is new, which an app already installed
+    does not read: `type` and `match_id` open the chat there as ever."""
+    trip = build_message(_TOKEN, "message", {"match_id": 42, "kind": "trip"})
+    assert trip == {
+        "message": {
+            "token": _TOKEN,
+            "notification": {"title": "Someone shared a trip with you",
+                             "body": ""},
+            "data": {"type": "message", "match_id": "42", "kind": "trip"},
+            "android": {
+                "priority": "HIGH",
+                "notification": {"channel_id": CHANNEL_CONNECT,
+                                 "tag": "chat-42"},
+            },
+        }
+    }
+
+
+@pytest.mark.parametrize("kind", [None, "", "TRIP", "trip ", 7, True, ["trip"],
+                                  {"trip": 1}, "group_message"])
+def test_a_message_push_passes_on_no_other_kind(kind):
+    assert build_message(_TOKEN, "message", {"match_id": 42, "kind": kind}) == (
+        build_message(_TOKEN, "message", {"match_id": 42}))
+
+
+def test_only_a_message_can_be_a_trip():
+    assert build_message(_TOKEN, "match", {"match_id": 7, "kind": "trip"}) == (
+        build_message(_TOKEN, "match", {"match_id": 7}))
+
+
 def test_intro_shape():
     msg = build_message(_TOKEN, "intro", {})["message"]
     assert msg["notification"] == {"title": "Someone said hi",
@@ -221,6 +252,7 @@ def test_an_unknown_kind_sends_nothing(kind):
 @pytest.mark.parametrize("kind,payload", [
     ("match", {"match_id": 7}),
     ("message", {"match_id": 7}),
+    ("message", {"match_id": 7, "kind": "trip"}),
     ("intro", {}),
     ("admin", {"title": "Hello", "body": "World"}),
     ("place_rejected", {"place_name": "Fort Kochi"}),
@@ -241,8 +273,10 @@ _EMAIL = "priya.r@example.com"
 _TEXT = "meet me at the fort gate at six"
 
 
-@pytest.mark.parametrize("kind", ["match", "message", "intro"])
-def test_connect_pushes_never_carry_a_name_an_email_or_text(kind):
+@pytest.mark.parametrize("kind, about", [
+    ("match", None), ("message", None), ("message", "trip"), ("intro", None),
+    ("connection_request", None)])
+def test_connect_pushes_never_carry_a_name_an_email_or_text(kind, about):
     """Whatever the caller hands in, a Connect push says only that something
     happened. Every field a careless caller might pass is here -- the other
     traveller's card, a top-level name and address, the message text."""
@@ -258,6 +292,7 @@ def test_connect_pushes_never_carry_a_name_an_email_or_text(kind):
         "message": {"text": _TEXT},
         "title": _NAME,
         "body": _TEXT,
+        "kind": about,
     }
     wire = json.dumps(build_message(_TOKEN, kind, payload), ensure_ascii=False)
     for secret in (_NAME, "Priya", "Raghunathan", _EMAIL, "example.com",
@@ -292,6 +327,83 @@ def test_a_match_id_of_digits_is_kept_as_text():
     msg = build_message(_TOKEN, "message", {"match_id": "42"})
     assert msg["message"]["data"]["match_id"] == "42"
     assert msg["message"]["android"]["notification"]["tag"] == "chat-42"
+
+
+_GROUP_REF = "Zk3_-" * 4 + "aB"           # the shape of token_urlsafe(16)
+
+
+@pytest.mark.parametrize("kind,title,body,tag", [
+    ("group_invite", "Group invitation", "You have been invited to a group.",
+     f"group-invite-{_GROUP_REF}"),
+    ("group_message", "New group message",
+     "You have a new message in a group.", f"group-{_GROUP_REF}"),
+])
+def test_a_group_push_is_the_same_whatever_it_is_about(kind, title, body, tag):
+    """The payload a careless caller might pass; only the ref gets through."""
+    payload = {"ref": _GROUP_REF, "match_id": 9, "title": _NAME, "body": _TEXT,
+               "name": _NAME, "email": _EMAIL, "text": _TEXT, "type": _TEXT}
+    assert build_message(_TOKEN, kind, payload) == {
+        "message": {
+            "token": _TOKEN,
+            "notification": {"title": title, "body": body},
+            "data": {"type": "intro", "kind": kind, "ref": _GROUP_REF},
+            "android": {
+                "priority": "HIGH",
+                "notification": {"channel_id": CHANNEL_CONNECT, "tag": tag},
+            },
+        }
+    }
+
+
+@pytest.mark.parametrize("kind", ["group_invite", "group_message"])
+@pytest.mark.parametrize("ref", [None, 7, True, "", "general", "short",
+                                 "has a space in it, see", "x" * 41,
+                                 "x" * 22 + "\n", "../../etc/passwd0000",
+                                 "caf\u00e9-caf\u00e9-caf\u00e9-caf\u00e9", ["x" * 22]])
+def test_a_group_ref_that_is_not_one_is_dropped(kind, ref):
+    msg = build_message(_TOKEN, kind, {"ref": ref})["message"]
+    assert msg["data"] == {"type": "intro", "kind": kind}
+    assert "tag" not in msg["android"]["notification"]
+    assert build_message(_TOKEN, kind, None)["message"] == msg
+
+
+def test_a_connection_request_is_the_same_whoever_it_is_from():
+    """Not even that there is more to know: no id, count or star gets through."""
+    payload = {"ref": _GROUP_REF, "match_id": 9, "title": _NAME, "body": _TEXT,
+               "name": _NAME, "email": _EMAIL, "count": 3, "starred": True,
+               "kind": _TEXT, "type": _TEXT}
+    for given in (payload, {}, None):
+        assert build_message(_TOKEN, "connection_request", given) == {
+            "message": {
+                "token": _TOKEN,
+                "notification": {
+                    "title": "New connection request",
+                    "body": "Someone would like to connect with you."},
+                "data": {"type": "intro", "kind": "connection_request"},
+                "android": {
+                    "priority": "HIGH",
+                    "notification": {"channel_id": CHANNEL_CONNECT,
+                                     "tag": "connection-request"},
+                },
+            }
+        }
+
+
+@pytest.mark.parametrize("kind", ["group_invite", "group_message",
+                                  "connection_request"])
+def test_a_group_push_opens_the_chats_list_in_an_app_already_installed(kind):
+    """Its `type` has to be one that openFromNotification in the app's
+    app_routing.dart has always known, and one it does not look for a chat
+    under. Anything newer would leave the tap where it was."""
+    routing = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                           "flutter_app", "lib", "services", "app_routing.dart")
+    data = build_message(_TOKEN, kind, {"ref": _GROUP_REF})["message"]["data"]
+    assert data["type"] in ("match", "message", "intro", "place_rejected",
+                            "support", "admin")
+    with open(routing, encoding="utf-8") as source:
+        case = source.read().split(f"case '{data['type']}':")[1]
+    assert "goToChatsList();" in case.split("return ")[0]
+    assert all(isinstance(v, str) for v in data.values())
 
 
 # ── classify: which replies delete a token ───────────────────────────────────

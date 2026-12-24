@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
 
 import '../api_config.dart';
+import '../groups/group_api.dart';
 import '../widgets/biometric_auth_sheet.dart';
 import 'auth_service.dart';
 import 'secure_http.dart' as http;
@@ -72,9 +73,23 @@ class ConnectCrypto {
   static Uint8List? _master;
   static final Map<int, Uint8List> _chatKeys = {};
 
+  /// {a group's ref: its keys}, the fetches on their way, and whether what the
+  /// keystore holds has been read into the first.
+  static final Map<String, _GroupKeys> _groupKeys = {};
+  static final Map<String, Future<_GroupKeys>> _groupFetches = {};
+  static bool _groupKeysRead = false;
+
+  /// Goes up whenever the keys are dropped. A fetch that began before must not
+  /// bring one back.
+  static int _dropped = 0;
+
   static String get _masterCacheKey => 'goyo_master_key_${_account ?? ""}';
   static String _chatCacheKey(int matchId) =>
       'goyo_chat_key_${_account ?? ""}_$matchId';
+
+  /// One entry for all of them, so that signing out finds those too that were
+  /// not opened since the last lock.
+  static String get _groupCacheKey => 'goyo_group_keys_${_account ?? ""}';
 
   // ── Biometric gate ────────────────────────────────────────────────────────
 
@@ -324,6 +339,7 @@ class ConnectCrypto {
     _unlockedAt = null;
     _master = null;
     _chatKeys.clear();
+    _dropGroupKeys();
     for (final f in onLock) {
       try {
         f();
@@ -358,6 +374,7 @@ class ConnectCrypto {
     _account = next.isEmpty ? null : next;
     _master = null;
     _chatKeys.clear();
+    _dropGroupKeys();
     _unlockedAt = null;
     // Default to LOCKED for the window between here and the read below.
     // `_gateEnabled` is static: without this, signing in as someone who
@@ -383,6 +400,7 @@ class ConnectCrypto {
     try {
       await _store.delete(key: _unlockedAtKey);
       await _store.delete(key: _masterCacheKey);
+      await _store.delete(key: _groupCacheKey);
       for (final id in keys) {
         await _store.delete(key: _chatCacheKey(id));
       }
@@ -514,18 +532,22 @@ class ConnectCrypto {
     final key = await _chatKey(matchId);
     if (key == null) return null;
     try {
-      final box = await _cipher.encrypt(data, secretKey: SecretKey(key));
-      // [nonceLen][nonce][macLen][mac][cipher]
-      final out = BytesBuilder()
-        ..addByte(box.nonce.length)
-        ..add(box.nonce)
-        ..addByte(box.mac.bytes.length)
-        ..add(box.mac.bytes)
-        ..add(box.cipherText);
-      return out.toBytes();
+      return await _seal(key, data);
     } catch (_) {
       return null;
     }
+  }
+
+  static Future<Uint8List> _seal(Uint8List key, List<int> data) async {
+    final box = await _cipher.encrypt(data, secretKey: SecretKey(key));
+    // [nonceLen][nonce][macLen][mac][cipher]
+    final out = BytesBuilder()
+      ..addByte(box.nonce.length)
+      ..add(box.nonce)
+      ..addByte(box.mac.bytes.length)
+      ..add(box.mac.bytes)
+      ..add(box.cipherText);
+    return out.toBytes();
   }
 
   /// Open a sealed message. Null when it cannot be read.
@@ -554,7 +576,11 @@ class ConnectCrypto {
   static Future<Uint8List?> decryptBytes(int matchId, List<int> blob) async {
     if (!isUnlocked) throw const ConnectLockedException();
     final key = await _chatKey(matchId);
-    if (key == null) return null;
+    return key == null ? null : _open(key, blob);
+  }
+
+  /// Null when [key] does not open it, or it is not a sealed blob at all.
+  static Future<Uint8List?> _open(Uint8List key, List<int> blob) async {
     try {
       var i = 0;
       final nLen = blob[i++];
@@ -571,6 +597,137 @@ class ConnectCrypto {
     } catch (_) {
       return null;
     }
+  }
+
+  // ── Groups ────────────────────────────────────────────────────────────────
+  // A group has one key for each version, and a new version whenever somebody
+  // leaves. Everybody in it is given the same ones, by the server, so this is
+  // no more end-to-end than the rest. Neither of these ever answers with
+  // "no key, so send it as it is": a group takes sealed words only.
+
+  /// Seal [text] with the key the group uses now, as far as this phone knows.
+  ///
+  /// The server answers `key_changed` when it uses another by now. Then
+  /// [refreshGroupKey], seal the words again and send them once more.
+  ///
+  /// Throws [ConnectLockedException], and [GroupFailure] when there is no key
+  /// and none can be fetched.
+  static Future<({String text, int keyVersion})> encryptGroup(
+      String ref, String text) async {
+    var held = await _groupKeysOf(ref);
+    if (held.keys[held.version] == null) held = await _groupKeysOf(ref, null, true);
+    final key = held.keys[held.version];
+    if (key == null) throw const GroupFailure(GroupFailure.serverMessage);
+    return (
+      text: base64Encode(await _seal(key, utf8.encode(text))),
+      keyVersion: held.version,
+    );
+  }
+
+  /// Open words sealed with the group's key of [version]. Null when they cannot
+  /// be read for good. Throws [ConnectLockedException], and [GroupFailure] when
+  /// the key could not be fetched just now, which is worth another try later
+  /// and not one for each message on the screen.
+  static Future<String?> decryptGroup(
+      String ref, int version, String blob) async {
+    final key = (await _groupKeysOf(ref, version)).keys[version];
+    if (key == null) return null;
+    try {
+      final clear = await _open(key, base64Decode(blob));
+      return clear == null ? null : utf8.decode(clear);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Ask the server again which key the group uses.
+  static Future<void> refreshGroupKey(String ref) =>
+      _groupKeysOf(ref, null, true);
+
+  /// The group's keys: from memory, then the keystore, then the server, which is
+  /// asked when this phone has never heard of [version], or when [fresh].
+  static Future<_GroupKeys> _groupKeysOf(String ref,
+      [int? version, bool fresh = false]) async {
+    if (!isUnlocked) throw const ConnectLockedException();
+    final then = _dropped;
+    if (!_groupKeysRead) await _readGroupKeys();
+    if (then != _dropped) throw const ConnectLockedException();
+    final held = _groupKeys[ref];
+    if (!fresh &&
+        held != null &&
+        (version == null ||
+            held.keys.containsKey(version) ||
+            // Asked already since the app was opened, and it has none.
+            (held.asked && version <= held.version))) {
+      return held;
+    }
+    // One request, however many messages are waiting for it.
+    final fetch = _groupFetches[ref] ??= _fetchGroupKeys(ref);
+    try {
+      return await fetch;
+    } finally {
+      if (identical(_groupFetches[ref], fetch)) _groupFetches.remove(ref);
+    }
+  }
+
+  static Future<_GroupKeys> _fetchGroupKeys(String ref) async {
+    final then = _dropped;
+    final answer = await const GroupApi().keys(ref);
+    // Locked meanwhile, or somebody else is signed in.
+    if (then != _dropped) throw const ConnectLockedException();
+    final got = _GroupKeys.read(answer.version, answer.keys, asked: true);
+    _groupKeys[ref] = got;
+    unawaited(_writeGroupKeys());
+    return got;
+  }
+
+  static Future<void> _readGroupKeys() async {
+    final then = _dropped;
+    Object? found;
+    try {
+      found = jsonDecode(await _store.read(key: _groupCacheKey) ?? '{}');
+    } catch (_) {
+      // Unreadable is as good as empty: the server has them all.
+    }
+    if (then != _dropped) return;
+    _groupKeysRead = true;
+    if (found is! Map) return;
+    for (final MapEntry(key: ref, :value) in found.entries) {
+      if (value case {'version': final int version, 'keys': final Map keys}) {
+        _groupKeys.putIfAbsent(
+            '$ref',
+            () => _GroupKeys.read(version, {
+                  for (final MapEntry(:key, :value) in keys.entries)
+                    if (int.tryParse('$key') case final int number
+                        when value is String)
+                      number: value,
+                }));
+      }
+    }
+  }
+
+  static Future<void> _writeGroupKeys() async {
+    try {
+      await _store.write(
+          key: _groupCacheKey,
+          value: jsonEncode({
+            for (final MapEntry(key: ref, value: held) in _groupKeys.entries)
+              ref: {
+                'version': held.version,
+                'keys': {
+                  for (final MapEntry(:key, :value) in held.keys.entries)
+                    '$key': base64Encode(value),
+                },
+              },
+          }));
+    } catch (_) {}
+  }
+
+  static void _dropGroupKeys() {
+    _dropped++;
+    _groupKeys.clear();
+    _groupFetches.clear();
+    _groupKeysRead = false;
   }
 
   /// A short code identifying this conversation's key.
@@ -593,6 +750,33 @@ class ConnectCrypto {
       groups.add(digits.substring(i, i + 4 > digits.length ? digits.length : i + 4));
     }
     return groups.join(' ');
+  }
+}
+
+/// One group's keys, as far as this phone may have them.
+class _GroupKeys {
+  /// The version words are sealed with now.
+  final int version;
+  final Map<int, Uint8List> keys;
+
+  /// The server said so since the app was opened, and not only the keystore.
+  final bool asked;
+
+  const _GroupKeys(this.version, this.keys, this.asked);
+
+  /// What is not a key of ours is left out, as if it had not been sent.
+  factory _GroupKeys.read(int version, Map<int, String> keys,
+      {bool asked = false}) {
+    final read = <int, Uint8List>{};
+    for (final MapEntry(:key, :value) in keys.entries) {
+      try {
+        final raw = base64Decode(value);
+        if (raw.length == 32) read[key] = raw;
+      } on FormatException {
+        continue;
+      }
+    }
+    return _GroupKeys(version, read, asked);
   }
 }
 

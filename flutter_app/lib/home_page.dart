@@ -628,10 +628,12 @@ class _HomePageState extends State<HomePage> {
     final ticksLoaded = g.beginTrip(
       historyId: onDevice ? null : id,
       localSaveId: onDevice ? id : null,
+      sharedRef: rec['shared_ref'] as String?,
       completedDays: (rec['completed_days'] as List? ?? []).cast<int>(),
     );
     // The trip's own answers -- area, dates, daily window -- so "Edit trip"
     // shows what it was built from instead of an empty questionnaire.
+    if (rec['shared_ref'] != null) forgetTripAnswers();
     restoreTripAnswers(g.lastPayload);
     ProximityAlertService.instance.syncWithPlan();
     // Its stop ticks come from prefs: open once they are in, so the timeline
@@ -1059,6 +1061,14 @@ class _HomePageState extends State<HomePage> {
           'You and ${other['first_name'] ?? 'a traveller'} are now connected — say hi!',
         );
       case 'message':
+        if (payload['kind'] == 'trip') {
+          return (
+            Icons.map_rounded,
+            GoYo.accent,
+            'Someone shared a trip with you',
+            'Open the chat to see it.',
+          );
+        }
         return (
           Icons.chat_bubble_rounded,
           GoYo.accent,
@@ -1073,6 +1083,32 @@ class _HomePageState extends State<HomePage> {
           payload['text']?.toString() ?? 'Someone said hi without connecting.',
         );
       case 'admin':
+        // These are 'admin' too, so that an app that does not know them shows
+        // them at all. The body that came with them is for that app: it says
+        // to update.
+        switch (payload['kind']) {
+          case 'group_message':
+            return (
+              Icons.forum_rounded,
+              GoYo.accent,
+              'New group message',
+              'You have a new message in a group.',
+            );
+          case 'group_invite':
+            return (
+              Icons.group_add_rounded,
+              GoYo.accent,
+              'Group invitation',
+              'You have been invited to a group.',
+            );
+          case 'connection_request':
+            return (
+              Icons.person_add_rounded,
+              GoYo.accent,
+              'New connection request',
+              'Someone would like to connect with you.',
+            );
+        }
         {
           // One admin row is also a conversation with us. The server keeps
           // the type 'admin' on purpose, so a build that knows nothing of

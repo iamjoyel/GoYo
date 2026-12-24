@@ -90,6 +90,9 @@ class ItineraryGlobalState {
   int? activeHistoryId;
   // The trip's copy under the Save button (LocalItineraryStore), if any.
   int? activeLocalSaveId;
+  // Set while the trip is a saved copy of one somebody shared: the ref of that
+  // one. A second save has to carry it too (LocalItineraryStore.save).
+  String? activeSharedRef;
   // Bumped by every trip switch, so work started for one trip -- its
   // History save, a load of its ticks -- can tell the traveller moved on.
   int tripGeneration = 0;
@@ -117,12 +120,14 @@ class ItineraryGlobalState {
   Future<void> beginTrip({
     int? historyId,
     int? localSaveId,
+    String? sharedRef,
     Iterable<int> completedDays = const [],
     Iterable<String> completedSpots = const [],
   }) {
     tripGeneration++;
     activeHistoryId = historyId;
     activeLocalSaveId = localSaveId;
+    activeSharedRef = sharedRef;
     this.completedDays
       ..clear()
       ..addAll(completedDays);
@@ -263,6 +268,7 @@ class ItineraryGlobalState {
     completedSpots.clear();
     activeHistoryId = null;
     activeLocalSaveId = null;
+    activeSharedRef = null;
     tripGeneration++;
     quickLocationController.text = '';
     party = 'solo';
@@ -466,6 +472,41 @@ String tripHistoryLabel({
   return 'My trip';
 }
 
+
+/// Drop the answers that say where and when the last trip was.
+///
+/// For a copy of a trip somebody else shared, before [restoreTripAnswers]. What
+/// they kept to themselves is missing from it, their stay above all, and
+/// restoring only replaces what is there: the first edit would have planned
+/// their trip around this traveller's last hotel.
+void forgetTripAnswers() {
+  final g = ItineraryGlobalState.instance;
+  g.startDate = null;
+  g.endDate = null;
+  g.startTime = const TimeOfDay(hour: 9, minute: 0);
+  g.endTime = const TimeOfDay(hour: 18, minute: 0);
+  g.stayController.text = '';
+  g.stayLat = 55.95;
+  g.stayLon = -3.20;
+  g.stayIsSet = false;
+  g.endController.text = '';
+  g.endLat = null;
+  g.endLon = null;
+  g.areaName = null;
+  g.areaOsmType = null;
+  g.areaOsmId = null;
+  g.areaBbox = null;
+  g.areaLat = null;
+  g.areaLon = null;
+  g.areaSpotCount = null;
+  g.selectedItineraryPlaceIds.clear();
+  g.mustSeePlaceIds.clear();
+  g.avoidPlaceIds.clear();
+  g.dayStartTimes.clear();
+  g.dayEndTimes.clear();
+  g.dayStartLocs.clear();
+  g.dayEndLocs.clear();
+}
 
 /// Put a stored trip's own answers back into the global state.
 ///

@@ -9,6 +9,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api_config.dart';
 import 'app_theme.dart';
 import 'connect_search_page.dart';
+import 'groups/create_group_page.dart';
+import 'groups/group_api.dart';
+import 'groups/group_chat_page.dart';
+import 'groups/group_lines.dart';
+import 'groups/group_models.dart';
+import 'groups/group_tiles.dart';
 import 'help_page.dart';
 import 'personal_info_page.dart' show dobChangeRequestDraft;
 import 'nearby_mesh_page.dart';
@@ -20,6 +26,8 @@ import 'services/message_filter.dart';
 import 'services/app_routing.dart';
 import 'services/server_time.dart';
 import 'services/tab_refresh.dart';
+import 'trips/shared_trip.dart';
+import 'trips/trip_actions.dart';
 import 'widgets/action_popover.dart';
 import 'services/voice_note_service.dart';
 import 'widgets/message_bubble.dart';
@@ -28,6 +36,7 @@ import 'services/people_cache.dart';
 import 'widgets/user_avatar.dart';
 import 'widgets/people_image.dart';
 import 'widgets/place_image.dart';
+import 'widgets/report_reasons.dart';
 import 'widgets/soft.dart';
 import 'widgets/support_identity.dart';
 import 'services/location_access.dart';
@@ -100,6 +109,7 @@ class _ConnectPageState extends State<ConnectPage> {
     _init();
     AppRouting.openChatMatchId.addListener(_handleChatIntent);
     AppRouting.openChatsList.addListener(_handleChatsListIntent);
+    AppRouting.openGroupRef.addListener(_handleGroupIntent);
     // Redraw when the gate opens or shuts. Answering the challenge at the
     // door has to reach the list that is already built and showing "Locked".
     ConnectCrypto.lockState.addListener(_onLockChanged);
@@ -108,6 +118,7 @@ class _ConnectPageState extends State<ConnectPage> {
     // is set. Without this the very first redirect of a session is dropped.
     _handleChatIntent();
     _handleChatsListIntent();
+    _handleGroupIntent();
     TabRefresh.request.addListener(_onTabRefresh);
   }
 
@@ -128,6 +139,29 @@ class _ConnectPageState extends State<ConnectPage> {
     if (!AppRouting.openChatsList.value) return;
     AppRouting.consumeChatsList();
     if (mounted) setState(() => _subPage = 1);
+    // What was tapped may be newer than the list, and waits at its top.
+    _chatsKey.currentState
+      ?..refresh()
+      ..showTop();
+  }
+
+  void _handleGroupIntent() {
+    final ref = AppRouting.openGroupRef.value;
+    if (ref == null) return;
+    AppRouting.consumeGroup();
+    if (!mounted) return;
+    setState(() => _subPage = 1);
+    _openGroup(ref);
+  }
+
+  /// The page looks the group up itself: it may be one they are no longer in.
+  Future<void> _openGroup(String ref) async {
+    // This can run from initState, where nothing can be pushed yet.
+    await Future<void>.value();
+    if (!mounted) return;
+    await Navigator.push(context,
+        MaterialPageRoute<void>(builder: (_) => GroupChatPage(ref: ref)));
+    _chatsKey.currentState?.refresh();
   }
 
   Future<void> _handleChatIntent() async {
@@ -177,6 +211,7 @@ class _ConnectPageState extends State<ConnectPage> {
   void dispose() {
     AppRouting.openChatMatchId.removeListener(_handleChatIntent);
     AppRouting.openChatsList.removeListener(_handleChatsListIntent);
+    AppRouting.openGroupRef.removeListener(_handleGroupIntent);
     ConnectCrypto.lockState.removeListener(_onLockChanged);
     TabRefresh.request.removeListener(_onTabRefresh);
     _eventSub?.cancel();
@@ -324,6 +359,23 @@ class _ConnectPageState extends State<ConnectPage> {
             '${sender['first_name'] ?? 'Someone'} sent you an intro message!'),
         duration: const Duration(seconds: 2),
       ));
+    } else if (const {
+      'message_changed', 'group_message', 'group_message_changed',
+      'group_changed', 'group_invite', ConnectService.ready,
+    }.contains(event['type'])) {
+      _chatsKey.currentState?.refreshSoon();
+      // Neither says in which group, for the reason given above.
+      final said = event['type'] == 'group_invite'
+          ? 'You have been invited to a group'
+          : ConnectService.isUnread(event)
+              ? 'New group message'
+              : null;
+      if (said != null && _subPage != 1) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(said),
+          duration: const Duration(seconds: 2),
+        ));
+      }
     }
   }
 
@@ -3899,10 +3951,20 @@ class ProfileCard extends StatelessWidget {
 // ═══════════════════════════════════════════════════════════════════════════
 // Chats — matches list + real-time conversation
 // ═══════════════════════════════════════════════════════════════════════════
+/// The Chats list on its own, for tests: the page around it wants a session
+/// and a profile first.
+@visibleForTesting
+Widget connectChatsForTest(String email, http.Client client) =>
+    _ChatsView(email: email, client: client);
+
 class _ChatsView extends StatefulWidget {
   final String email;
 
-  const _ChatsView({super.key, required this.email});
+
+  /// What the lists are fetched with, in tests.
+  final http.Client? client;
+
+  const _ChatsView({super.key, required this.email, this.client});
 
   @override
   State<_ChatsView> createState() => _ChatsViewState();
@@ -3915,12 +3977,77 @@ class _ChatsViewState extends State<_ChatsView> {
   /// faces above the conversations so a mutual interest does not depend on the
   /// deck happening to deal the right card.
   List<Map<String, dynamic>> _likedYou = [];
-  bool _loading = true;
+  List<GroupSummary> _groups = [];
+  Map<String, String> _groupLines = {};
+  List<GroupInvitation> _invitations = [];
+
+  /// The refs of the invitations whose answer is on its way.
+  final Set<String> _answering = {};
+
+  /// The last time, one of them did not come. What was there before stays.
+  bool _matchesFailed = false;
+  bool _groupsFailed = false;
+
+  /// Until there is something to show, or both have been answered.
+  bool get _loading =>
+      (_chatsFrom == 0 || _groupsFrom == 0) &&
+      _matches.isEmpty && _intros.isEmpty && _likedYou.isEmpty &&
+      _groups.isEmpty && _invitations.isEmpty;
+
+  /// Counts the reloads, and which of them the chats and the groups on the
+  /// screen are from, so that an answer changes nothing once a later one has
+  /// come. One that was only overtaken still counts: in a lively group there is
+  /// always another on its way.
+  int _reload = 0;
+  int _chatsFrom = 0;
+  int _groupsFrom = 0;
+  Timer? _soon;
+
+  /// Something happened while nobody could see the list.
+  bool _due = false;
+  final _scroll = ScrollController();
 
   @override
   void initState() {
     super.initState();
     refresh();
+  }
+
+  @override
+  void dispose() {
+    _soon?.cancel();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// For live events, which come in bursts: one reload for all of them, and
+  /// none while another tab or page is in front, such as the very chat it all
+  /// happens in.
+  void refreshSoon() {
+    if (_soon?.isActive ?? false) return;
+    if (_inFront) {
+      _soon = Timer(ConnectService.burst, refresh);
+    } else {
+      _due = true;
+    }
+  }
+
+  bool get _inFront =>
+      (ModalRoute.of(context)?.isCurrent ?? true) &&
+      TickerMode.valuesOf(context).enabled;
+
+  /// Hears of it when the list comes to the front again.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_inFront && _due) refreshSoon();
+  }
+
+  void showTop() {
+    if (_scroll.hasClients) {
+      _scroll.animateTo(0,
+          duration: GoYoMotion.quick, curve: GoYoMotion.settleCurve);
+    }
   }
 
   /// The list's pull-to-refresh, so a hold on the tab can show the same
@@ -3941,14 +4068,39 @@ class _ChatsViewState extends State<_ChatsView> {
   }
 
   Future<void> refresh() async {
+    _soon?.cancel();
+    _due = false;
+    final reload = ++_reload;
+    // Neither waits for the other: a group whose key is slow to come must not
+    // keep the chats away.
+    await Future.wait([_readChats(reload), _readGroups(reload)]);
+  }
+
+  Future<void> _readGroups(int reload) async {
+    final groups = await _groupList();
+    if (!mounted || reload < _groupsFrom) return;
+    setState(() {
+      _groupsFrom = reload;
+      _groupsFailed = groups == null;
+      _groups = groups?.groups ?? _groups;
+      _invitations = groups?.invitations ?? _invitations;
+    });
+    if (groups == null) return;
+    final lines = await groupPreviews(groups.groups);
+    if (mounted && reload == _groupsFrom) setState(() => _groupLines = lines);
+  }
+
+  Future<void> _readChats(int reload) async {
     try {
       // Side by side: one after another, the list waited on the sum of all
       // three. Each may fail on its own (a throw comes back null) — before,
       // a dropped intros request threw the matches away with it. The
       // matches still decide whether anything is applied.
-      Future<http.Response?> list(String what) => http
+      Future<http.Response?> list(String what) =>
+          (widget.client ?? http.pinnedClient)
           .get(Uri.parse('${ApiConfig.baseUrl}/api/connect/$what/'
               '${Uri.encodeComponent(widget.email)}'))
+          .timeout(http.kRequestTimeout)
           .then<http.Response?>((r) => r, onError: (Object _) => null);
       final replies = await Future.wait(
           [list('matches'), list('intros'), list('likes')]);
@@ -3994,22 +4146,73 @@ class _ChatsViewState extends State<_ChatsView> {
             : _likedYou;
         // ConnectCrypto.decrypt above is awaited per message, so the earlier
         // `mounted` check is stale by the time we get here.
-        if (!mounted) return;
+        if (!mounted || reload < _chatsFrom) return;
         setState(() {
+          _chatsFrom = reload;
+          _matchesFailed = false;
           _matches = matchList;
           _intros = intros;
           _likedYou = likedYou;
         });
+        return;
       }
     } catch (_) {
-      // Nothing to add here; the finally clears the spinner either way.
+      // An answer nothing could be read from is not an empty list.
+    }
+    // Whatever was not a 200 comes here as well: a 401 from an expired session,
+    // a 404 or a 500 once left the spinner turning for good.
+    if (mounted && reload >= _chatsFrom) {
+      setState(() {
+        _chatsFrom = reload;
+        _matchesFailed = true;
+      });
+    }
+  }
+
+  /// Null when it did not come, which is not the same as having none.
+  Future<GroupList?> _groupList() async {
+    try {
+      return await const GroupApi().list();
+    } on GroupFailure {
+      return null;
+    }
+  }
+
+  Future<void> _openGroup(String ref) async {
+    await Navigator.push(context,
+        MaterialPageRoute<void>(builder: (_) => GroupChatPage(ref: ref)));
+    refresh();
+  }
+
+  Future<void> _createGroup() async {
+    final made = await Navigator.push<GroupSummary>(
+        context,
+        MaterialPageRoute(
+            builder: (_) => CreateGroupPage(email: widget.email)));
+    if (made != null && mounted) await _openGroup(made.ref);
+  }
+
+  Future<void> _answer(GroupInvitation invitation, {required bool join}) async {
+    const api = GroupApi();
+    setState(() => _answering.add(invitation.ref));
+    try {
+      if (join) {
+        await api.accept(invitation.ref);
+      } else {
+        await api.decline(invitation.ref);
+      }
+      if (!mounted) return;
+      setState(() => _invitations.remove(invitation));
+      if (join) await _openGroup(invitation.ref);
+    } on GroupFailure catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e.gone
+              ? 'This invitation is no longer open.'
+              : e.message)));
     } finally {
-      // Only the 200 branch and the catch used to clear this, so a 401 from an
-      // expired session, a 404 or a 500 left _loading true and the Chats tab
-      // showed a CircularProgressIndicator that never stopped. The chat screen
-      // had this same bug fixed, with a comment naming it; this copy was
-      // missed.
-      if (mounted) setState(() => _loading = false);
+      _answering.remove(invitation.ref);
+      if (mounted) unawaited(refresh());
     }
   }
 
@@ -4359,23 +4562,65 @@ class _ChatsViewState extends State<_ChatsView> {
   /// Whatever Chats has to show under the support row: the conversations, or
   /// the empty state when there are none of any kind.
   Widget _conversations() {
-    if (_matches.isEmpty && _intros.isEmpty && _likedYou.isEmpty) {
-      return const Center(
-        child: SoftEmptyState(
-          icon: Icons.chat_bubble_outline_rounded,
-          title: 'No matches yet',
-          message:
-              'When you and another traveller both swipe right,\nyour chat opens here.',
+    final failed = _matchesFailed || _groupsFailed;
+    if (_matches.isEmpty && _intros.isEmpty && _likedYou.isEmpty &&
+        _groups.isEmpty && _invitations.isEmpty && !failed) {
+      return Center(
+        child: SingleChildScrollView(
+          child: SoftEmptyState(
+            icon: Icons.chat_bubble_outline_rounded,
+            title: 'No chats yet',
+            message: 'When you and another traveller both swipe right, your '
+                'chat opens here. Then you can make a group with your friends.',
+            action: SoftButton.secondary(
+              label: 'New group',
+              icon: Icons.group_add_rounded,
+              onPressed: _createGroup,
+            ),
+          ),
         ),
       );
     }
+    final chats = latestFirst(_matches, _groups);
     return RefreshIndicator(
       key: _pullKey,
       onRefresh: refresh,
       color: GoYo.accent,
       child: ListView(
+        controller: _scroll,
+        // The pull has to work when all of it fits, and after a failure.
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
         children: [
+          if (failed)
+            Padding(
+              padding: const EdgeInsets.only(bottom: GoYoSpace.md),
+              child: SoftNotice.warning(
+                message: _groupsFailed && !_matchesFailed
+                    ? "Your groups couldn't be loaded just now."
+                    : "Your chats couldn't be loaded just now.",
+                action: SoftButton.secondary(
+                    label: 'Try again', compact: true, onPressed: refresh),
+              ),
+            ),
+          if (_invitations.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: GoYoSpace.sm, bottom: 8),
+              child: Text('Group invitations', style: GoYoType.strong),
+            ),
+            for (final invitation in _invitations)
+              Padding(
+                key: ValueKey(invitation.ref),
+                padding: const EdgeInsets.only(bottom: GoYoSpace.md),
+                child: GroupInvitationCard(
+                  invitation: invitation,
+                  answering: _answering.contains(invitation.ref),
+                  onJoin: () => _answer(invitation, join: true),
+                  onDecline: () => _answer(invitation, join: false),
+                ),
+              ),
+            const SizedBox(height: 8),
+          ],
           if (_likedYou.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -4411,16 +4656,36 @@ class _ChatsViewState extends State<_ChatsView> {
             ..._intros.map(_introTile),
             const SizedBox(height: 8),
           ],
-          if (_matches.isNotEmpty && _intros.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text('Matches',
-                  style: GoYoType.strong),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            // One under the other when the text is too large for both.
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('Chats', style: GoYoType.strong),
+                SoftButton.tertiary(
+                  label: 'New group',
+                  icon: Icons.group_add_rounded,
+                  compact: true,
+                  onPressed: _createGroup,
+                ),
+              ],
             ),
-          if (_matches.isNotEmpty)
+          ),
+          if (chats.isNotEmpty)
             SoftGroup(
               dividerIndent: 76,
-              children: [for (final m in _matches) _matchTile(m)],
+              children: [
+                for (final chat in chats)
+                  chat is GroupSummary
+                      ? GroupTile(
+                          group: chat,
+                          preview: _groupLines[chat.ref],
+                          onTap: () => _openGroup(chat.ref),
+                        )
+                      : _matchTile(chat as Map<String, dynamic>),
+              ],
             ),
         ],
       ),
@@ -4429,80 +4694,35 @@ class _ChatsViewState extends State<_ChatsView> {
 
   Widget _matchTile(Map<String, dynamic> m) {
     final other = Map<String, dynamic>.from(m['other'] ?? {});
-          // 'dp' is the account picture the API returns; a 'profile' key
-          // never existed server-side, so this avatar was always empty.
-          final img = (other['images'] ?? {})['dp'] ??
-              (other['images'] ?? {})['main'];
-          final last = m['last_message'];
-          final unread = m['unread'] ?? 0;
-          return SoftPressable(
-            onTap: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => _ChatScreen(
-                      email: widget.email,
-                      matchId: m['match_id'],
-                      other: other),
-                ),
-              );
-              refresh();
-            },
-            scale: false,
-            // A flat row inside the Chats group: the group is the one raised
-            // surface, and a press tints the row rather than lifting it.
-            builder: (context, s) => AnimatedContainer(
-              duration: GoYoMotion.press,
-              color: s.pressed
-                  ? GoYo.ink.withValues(alpha: 0.05)
-                  : Colors.transparent,
-              padding: const EdgeInsets.symmetric(
-                  horizontal: GoYoSpace.lg, vertical: GoYoSpace.md),
-              child: Row(
-                children: [
-                  UserAvatar(
-                    path: img,
-                    radius: 24,
-                    background: GoYo.surfaceInset,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(other['display_name'] ?? '',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoYoType.strong),
-                        const SizedBox(height: 2),
-                        Text(
-                          last != null
-                              ? '${last['mine'] == true ? 'You: ' : ''}${last['text']}'
-                              : 'You matched — say hi!',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoYoType.caption.copyWith(color: unread > 0 ? GoYo.ink : GoYo.textMuted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (unread > 0)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: GoYo.ctaFill,
-                        borderRadius: BorderRadius.circular(GoYoRadius.pill),
-                      ),
-                      child: Text('$unread',
-                          style: GoYoType.caption.copyWith(
-                              fontWeight: FontWeight.w800,
-                              color: GoYo.onCta)),
-                    ),
-                ],
-              ),
-            ),
-          );
+    final last = m['last_message'];
+    return ChatListRow(
+      // 'dp' is the account picture the API returns; a 'profile' key
+      // never existed server-side, so this avatar was always empty.
+      leading: UserAvatar(
+        path: (other['images'] ?? {})['dp'] ?? (other['images'] ?? {})['main'],
+        radius: 24,
+        background: GoYo.surfaceInset,
+      ),
+      title: other['display_name'] ?? '',
+      preview: last != null
+          ? '${last['mine'] == true ? 'You: ' : ''}'
+              '${withoutUpdateLine('${last['text']}')}'
+          : 'You matched — say hi!',
+      unread: m['unread'] ?? 0,
+      onTap: () async {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => _ChatScreen(
+                email: widget.email,
+                matchId: m['match_id'],
+                other: other,
+                client: widget.client),
+          ),
+        );
+        refresh();
+      },
+    );
   }
 }
 
@@ -4511,8 +4731,14 @@ class _ChatScreen extends StatefulWidget {
   final int matchId;
   final Map<String, dynamic> other;
 
+  /// What the messages go through, in tests.
+  final http.Client? client;
+
   const _ChatScreen(
-      {required this.email, required this.matchId, required this.other});
+      {required this.email,
+      required this.matchId,
+      required this.other,
+      this.client});
 
   @override
   State<_ChatScreen> createState() => _ChatScreenState();
@@ -4527,8 +4753,11 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// unfolds out of the control rather than arriving from nowhere.
   final GlobalKey _moreKey = GlobalKey();
   StreamSubscription? _sub;
+  Timer? _again;
   bool _loading = true;
   bool _sending = false;
+
+  late final http.Client _client = widget.client ?? http.pinnedClient;
 
   /// Block the person you're talking to, then leave the conversation — the
   /// server drops the match for both sides, so staying here would only show a
@@ -4606,6 +4835,14 @@ class _ChatScreenState extends State<_ChatScreen> {
     // live, with no lock anywhere on screen.
     ConnectCrypto.lockState.addListener(_onLockChanged);
     _sub = ConnectService.instance.events.listen((event) async {
+      // Something further up is not what it was, or this phone was away and
+      // may have missed anything. Both can come many times over.
+      if (event['type'] == ConnectService.ready ||
+          (event['type'] == 'message_changed' &&
+              event['match_id'] == widget.matchId)) {
+        _fetchSoon();
+        return;
+      }
       if (event['type'] != 'message' ||
           event['match_id'] != widget.matchId ||
           !mounted) {
@@ -4623,6 +4860,10 @@ class _ChatScreenState extends State<_ChatScreen> {
       try {
         final ready = await _readable(raw);
         if (!mounted) return;
+        // The server tells of a message even when it could not add its trip.
+        if (ready['trip'] == null && looksLikeTrip('${ready['text']}')) {
+          _fetchSoon();
+        }
         final id = ready['id'];
         if (id != null && _messages.any((m) => m['id'] == id)) return;
         setState(() {
@@ -4666,6 +4907,7 @@ class _ChatScreenState extends State<_ChatScreen> {
   void dispose() {
     ConnectCrypto.lockState.removeListener(_onLockChanged);
     _sub?.cancel();
+    _again?.cancel();
     _recordTimer?.cancel();
     _input.dispose();
     _scroll.dispose();
@@ -4699,6 +4941,7 @@ class _ChatScreenState extends State<_ChatScreen> {
         q['encrypted'] = false;
       }
       if (q['voice'] == true) q['text'] = 'Voice note';
+      q['text'] = withoutUpdateLine('${q['text'] ?? ''}');
       out['reply_to'] = q;
     }
 
@@ -4714,6 +4957,7 @@ class _ChatScreenState extends State<_ChatScreen> {
       return out;
     }
 
+    out['text'] = withoutUpdateLine('${m['text'] ?? ''}');
     if (m['encrypted'] != true) return out;
     // Locked and unreadable are different problems with different answers:
     // one is fixed by the prompt, the other means this device lost the key.
@@ -4727,7 +4971,9 @@ class _ChatScreenState extends State<_ChatScreen> {
     }
     final clear = await ConnectCrypto.decrypt(
         widget.matchId, (m['text'] ?? '').toString());
-    out['text'] = clear ?? "Message can't be read on this device";
+    out['text'] = clear == null
+        ? "Message can't be read on this device"
+        : withoutUpdateLine(clear);
     out['undecryptable'] = clear == null;
     out['encrypted'] = false;
     return out;
@@ -4827,10 +5073,42 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// from [_encrypted], which is about whether a key exists at all.
   bool _locked = false;
 
-  Future<void> _fetch() async {
+  /// Counts the reads, and which of them is on the screen, so that one that was
+  /// overtaken changes nothing.
+  int _reads = 0;
+  int _shown = 0;
+
+  /// For live events, which come in bursts: one read for all of them.
+  void _fetchSoon() {
+    if (_again?.isActive ?? false) return;
+    _again = Timer(ConnectService.burst, () => _fetch(follow: false));
+  }
+
+  /// The message [m] as it is in the list now: a read puts new maps there.
+  Map<String, dynamic> _current(Map<String, dynamic> m) =>
+      _messages.firstWhere((x) => x['id'] == m['id'], orElse: () => m);
+
+  /// Change [m] where it is shown. A read on its way was answered before this,
+  /// so there has to be another.
+  void _change(Map<String, dynamic> m, void Function(Map<String, dynamic>) how) {
+    setState(() => how(_current(m)));
+    if (_reads > _shown) _fetchSoon();
+  }
+
+  /// Add what was sent, unless a read has brought it already.
+  void _put(Map<String, dynamic> sent) {
+    final at = _messages.indexWhere((m) => m['id'] == sent['id']);
+    at < 0 ? _messages.add(sent) : _messages[at] = sent;
+  }
+
+  /// [follow] goes to the newest message whatever they are looking at. Without
+  /// it, only when they are there already.
+  Future<void> _fetch({bool follow = true}) async {
+    final read = ++_reads;
     try {
-      final res = await http.get(Uri.parse(
-          '${ApiConfig.baseUrl}/api/connect/chat/${widget.matchId}/messages?email=${Uri.encodeComponent(widget.email)}'));
+      final res = await _client.get(Uri.parse(
+          '${ApiConfig.baseUrl}/api/connect/chat/${widget.matchId}/messages?email=${Uri.encodeComponent(widget.email)}'))
+          .timeout(http.kRequestTimeout);
       if (res.statusCode == 200 && mounted) {
         final body = jsonDecode(res.body);
         final list = body['messages'] as List;
@@ -4878,15 +5156,26 @@ class _ChatScreenState extends State<_ChatScreen> {
             decoded.add(await _readable(Map<String, dynamic>.from(raw)));
           }
         }
-        if (!mounted) return;
+        if (!mounted || read < _shown) return;
+        _shown = read;
+        final atEnd = !_scroll.hasClients ||
+            _scroll.position.extentAfter < 80;
+        // Sent or received since this was answered.
+        final newest = decoded.isEmpty ? 0 : decoded.last['id'] as int;
+        final later = [
+          if (!locked)
+            for (final m in _messages)
+              if (m['id'] case final int id when id > newest) m,
+        ];
         setState(() {
           _messages
             ..clear()
-            ..addAll(decoded);
+            ..addAll(decoded)
+            ..addAll(later);
           _locked = locked;
           _loading = false;
         });
-        if (!locked) _scrollToEnd();
+        if (!locked && (follow || atEnd)) _scrollToEnd();
       } else if (mounted) {
         // Anything but 200 used to skip the whole block, `_loading = false`
         // included, so the thread showed a spinner that never stopped.
@@ -4925,34 +5214,35 @@ class _ChatScreenState extends State<_ChatScreen> {
   Future<void> _toggleLike(Map<String, dynamic> m) async {
     final id = m['id'];
     if (id is! int) return;
-    final wasLiked = m['liked_by_me'] == true;
+    final wasLiked = _current(m)['liked_by_me'] == true;
 
-    void applyLocal(bool liked) {
-      m['liked_by_me'] = liked;
-      m['likes'] = ((m['likes'] as int?) ?? 0) + (liked ? 1 : -1);
-    }
+    void applyLocal(bool liked) => _change(m, (now) {
+          if ((now['liked_by_me'] == true) == liked) return;
+          now['liked_by_me'] = liked;
+          now['likes'] = ((now['likes'] as int?) ?? 0) + (liked ? 1 : -1);
+        });
 
-    setState(() => applyLocal(!wasLiked));
+    applyLocal(!wasLiked);
     HapticFeedback.selectionClick();
     try {
-      final res = await http.post(
+      final res = await _client.post(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/chat/'
             '${widget.matchId}/messages/$id/like'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({'email': widget.email}),
-      );
+      ).timeout(http.kRequestTimeout);
       if (!mounted) return;
       if (res.statusCode == 200) {
         final body = jsonDecode(res.body);
-        setState(() {
-          m['liked_by_me'] = body['liked'] == true;
-          m['likes'] = body['likes'] ?? m['likes'];
+        _change(m, (now) {
+          now['liked_by_me'] = body['liked'] == true;
+          now['likes'] = body['likes'] ?? now['likes'];
         });
       } else {
-        setState(() => applyLocal(wasLiked));   // put it back
+        applyLocal(wasLiked);   // put it back
       }
     } catch (_) {
-      if (mounted) setState(() => applyLocal(wasLiked));
+      if (mounted) applyLocal(wasLiked);
     }
   }
 
@@ -5064,7 +5354,8 @@ class _ChatScreenState extends State<_ChatScreen> {
         ),
       ),
     );
-    controller.dispose();
+    // Not disposed of here: the sheet is still sliding away with the field in
+    // it, and builds it again as the keyboard closes. Only the sheet holds it.
     if (updated == null || updated.isEmpty || !mounted) return;
     if (updated == (m['text'] ?? '').toString()) return;
     if (MessageFilter.isInappropriate(updated)) {
@@ -5100,7 +5391,7 @@ class _ChatScreenState extends State<_ChatScreen> {
     }
 
     try {
-      final res = await http.patch(
+      final res = await _client.patch(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/chat/'
             '${widget.matchId}/messages/${m['id']}'),
         headers: {'Content-Type': 'application/json'},
@@ -5109,12 +5400,12 @@ class _ChatScreenState extends State<_ChatScreen> {
           'text': sealed ?? updated,
           'encrypted': sealed != null,
         }),
-      );
+      ).timeout(http.kRequestTimeout);
       if (!mounted) return;
       if (res.statusCode == 200) {
-        setState(() {
-          m['text'] = updated;
-          m['edited'] = true;
+        _change(m, (now) {
+          now['text'] = updated;
+          now['edited'] = true;
         });
       } else {
         String detail = 'Could not edit.';
@@ -5157,19 +5448,20 @@ class _ChatScreenState extends State<_ChatScreen> {
     );
     if (ok != true || !mounted) return;
     try {
-      final res = await http.delete(
+      final res = await _client.delete(
         Uri.parse('${ApiConfig.baseUrl}/api/connect/chat/'
             '${widget.matchId}/messages/${m['id']}'
             '?email=${Uri.encodeComponent(widget.email)}'),
-      );
+      ).timeout(http.kRequestTimeout);
       if (!mounted) return;
       if (res.statusCode == 200) {
-        setState(() {
-          m['deleted'] = true;
-          m['text'] = '';
-          m['audio_url'] = null;
-          m['likes'] = 0;
-          m['liked_by_me'] = false;
+        _change(m, (now) {
+          now['deleted'] = true;
+          now['text'] = '';
+          now['audio_url'] = null;
+          now['trip'] = null;
+          now['likes'] = 0;
+          now['liked_by_me'] = false;
         });
       } else {
         String detail = 'Could not delete.';
@@ -5345,7 +5637,7 @@ class _ChatScreenState extends State<_ChatScreen> {
         sent['audio_url'] = upload.url;
         sent['audio_secs'] = upload.seconds;
         setState(() {
-          _messages.add(sent);
+          _put(sent);
           _replyingTo = null;
         });
         _scrollToEnd();
@@ -5378,6 +5670,7 @@ class _ChatScreenState extends State<_ChatScreen> {
     final liked = m['liked_by_me'] == true;
     final hasWords = !isVoice && text.isNotEmpty && m['undecryptable'] != true;
     final editable = _stillEditable(m);
+    final trip = SharedTripCard.fromJson(m['trip']);
 
     return ActionPopover.show(
       context: context,
@@ -5394,7 +5687,13 @@ class _ChatScreenState extends State<_ChatScreen> {
           label: 'Reply',
           onSelected: () => setState(() => _replyingTo = m),
         ),
-        if (hasWords)
+        if (trip != null)
+          ...tripActions(context, trip,
+              messageId: m['id'] as int,
+              group: false,
+              onStopped: () => _change(
+                  m, (now) => now['trip'] = {'shared': false, 'mine': true})),
+        if (hasWords && trip == null)
           PopoverAction(
             icon: Icons.copy_rounded,
             label: 'Copy',
@@ -5406,7 +5705,7 @@ class _ChatScreenState extends State<_ChatScreen> {
                   duration: Duration(seconds: 1)));
             },
           ),
-        if (mine && editable && !isVoice)
+        if (mine && editable && !isVoice && trip == null)
           PopoverAction(
             icon: Icons.edit_rounded,
             label: 'Edit',
@@ -5416,7 +5715,7 @@ class _ChatScreenState extends State<_ChatScreen> {
           PopoverAction(
             icon: Icons.flag_rounded,
             label: 'Report',
-            onSelected: () => _reportMessage(text),
+            onSelected: () => _reportMessage(m),
           ),
         if (mine && editable)
           PopoverAction(
@@ -5429,46 +5728,21 @@ class _ChatScreenState extends State<_ChatScreen> {
     );
   }
 
-  /// Report one message. [text] is the plaintext as it was displayed —
+  Future<void> _openTrip(Map<String, dynamic> m) async {
+    final trip = SharedTripCard.fromJson(m['trip']);
+    if (trip == null || !await openSharedTrip(context, trip)) return;
+    if (!mounted || _locked) return;
+    final now = _current(m);
+    if (now['deleted'] != true) setState(() => _replyingTo = now);
+  }
+
+  /// Report one message. Its text is the plaintext as it was displayed —
   /// on an encrypted chat this device holds the only readable copy, so it
   /// travels with the report or moderators have nothing to judge.
-  Future<void> _reportMessage(String text) async {
-    // A popover, like every other menu now. The quoted message is the header
-    // so it is obvious WHICH message is being reported — the reasons alone
-    // could belong to any of them.
-    String? reason;
-    await ActionPopover.show(
-      context: context,
-      header: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('Report this message', style: GoYoType.heading),
-          const SizedBox(height: 4),
-          Text(text.length > 80 ? '${text.substring(0, 80)}…' : text,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: GoYoType.subtle),
-        ],
-      ),
-      actions: [
-        for (final r in const [
-          (Icons.report_gmailerrorred_rounded, 'Harassment or abuse'),
-          (Icons.no_adult_content_rounded, 'Sexual or explicit content'),
-          (Icons.link_off_rounded, 'Scam, spam or solicitation'),
-          (Icons.warning_amber_rounded, 'Threat or violence'),
-          (Icons.more_horiz_rounded, 'Something else'),
-        ])
-          PopoverAction(
-            icon: r.$1,
-            label: r.$2,
-            // Reporting is consequential and has no undo, so every reason
-            // carries the destructive treatment rather than only the last.
-            destructive: true,
-            onSelected: () => reason = r.$2,
-          ),
-      ],
-    );
+  Future<void> _reportMessage(Map<String, dynamic> m) async {
+    final text = (m['text'] ?? '').toString();
+    final reason = await askReportReason(context,
+        title: 'Report this message', quoted: text);
     if (reason == null || !mounted) return;
     try {
       await http.post(
@@ -5479,6 +5753,8 @@ class _ChatScreenState extends State<_ChatScreen> {
           'match_id': widget.matchId,
           'reason': reason,
           'message_text': text,
+          // Which one it is, so that a trip is judged by what is in it.
+          'message_id': m['id'],
         }),
       );
     } catch (_) {
@@ -5528,7 +5804,7 @@ class _ChatScreenState extends State<_ChatScreen> {
         }
         return;
       }
-      final res = await http.post(
+      final res = await _client.post(
         Uri.parse(
             '${ApiConfig.baseUrl}/api/connect/chat/${widget.matchId}/messages'),
         headers: {'Content-Type': 'application/json'},
@@ -5538,7 +5814,7 @@ class _ChatScreenState extends State<_ChatScreen> {
           'encrypted': sealed != null,
           'reply_to_id': _replyingTo?['id'],
         }),
-      );
+      ).timeout(http.kRequestTimeout);
       if (res.statusCode == 200 && mounted) {
         _input.clear();
         final sent = Map<String, dynamic>.from(jsonDecode(res.body));
@@ -5560,7 +5836,7 @@ class _ChatScreenState extends State<_ChatScreen> {
           };
         }
         setState(() {
-          _messages.add(sent);
+          _put(sent);
           _replyingTo = null;
         });
         _scrollToEnd();
@@ -5686,6 +5962,8 @@ class _ChatScreenState extends State<_ChatScreen> {
                         key: ValueKey(m['id'] ?? i),
                         message: m,
                         matchId: widget.matchId,
+                        trip: SharedTripCard.fromJson(m['trip']),
+                        onOpenTrip: () => _openTrip(m),
                         onReply: () => setState(() => _replyingTo = m),
                         onLike: () => _toggleLike(m),
                         onMenu: (rect, lifted) =>

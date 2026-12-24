@@ -77,6 +77,9 @@ class ItineraryMapPage extends StatefulWidget {
   final Set<int> completedPlaceIds;
   final Set<int> completedDays;
 
+  /// Whether it is a trip somebody shared, which is there to be looked at.
+  final bool shared;
+
   /// The mode the trip was planned for ([tripTravelMode]). It sets the
   /// minutes the map shows and the directions Google Maps is asked for --
   /// both used to be driving whatever the traveller chose.
@@ -89,6 +92,7 @@ class ItineraryMapPage extends StatefulWidget {
     required this.userEmail,
     this.completedPlaceIds = const {},
     this.completedDays = const {},
+    this.shared = false,
   });
 
   @override
@@ -720,15 +724,15 @@ class _ItineraryMapPageState extends State<ItineraryMapPage> {
                         ? '…'
                         : '${routed || minutes == null ? '' : '~'}'
                             '${_fmtDurationOrUnknown(minutes)}'),
-                _stat(Icons.check_circle_rounded, '$done done',
-                    color: _routeGreen),
+                if (!widget.shared)
+                  _stat(Icons.check_circle_rounded, '$done done',
+                      color: _routeGreen),
               ],
             ),
             const SizedBox(height: 6),
             Text(
-              _selectedDay < 0
-                  ? 'Whole trip · tap a spot to complete it'
-                  : 'Day ${_selectedDay + 1} · tap a spot to complete it',
+              '${_selectedDay < 0 ? 'Whole trip' : 'Day ${_selectedDay + 1}'}'
+              ' · tap a spot to ${widget.shared ? 'see' : 'complete'} it',
               style: GoYoType.caption,
             ),
             if (!drawsRoadRoute(widget.travelMode)) ...[

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,9 @@ import '../app_theme.dart';
 import '../services/connect_crypto.dart';
 import '../services/server_time.dart';
 import '../services/voice_note_service.dart';
+import '../trips/shared_trip.dart';
+import '../trips/trip_card.dart';
+import 'user_avatar.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Voice note bubble — fetch, decrypt, play
@@ -264,6 +268,14 @@ class MessageBubble extends StatefulWidget {
   /// screen and a copy of itself to lift out of the blur.
   final void Function(Rect rect, Widget lifted) onMenu;
 
+  /// In a group, who wrote it: null in a chat of two, where it is plain, and on
+  /// one's own.
+  final MessageAuthor? author;
+
+  /// The trip it carries, shown instead of its words, and the way into it.
+  final SharedTripCard? trip;
+  final VoidCallback? onOpenTrip;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -271,10 +283,42 @@ class MessageBubble extends StatefulWidget {
     required this.onReply,
     required this.onLike,
     required this.onMenu,
+    this.author,
+    this.trip,
+    this.onOpenTrip,
   });
 
   @override
   State<MessageBubble> createState() => _MessageBubbleState();
+}
+
+/// Whose message it is, where that has to be said.
+class MessageAuthor {
+  final String name;
+  final String? photoUrl;
+
+  /// The first of several in a row by them, which alone shows both.
+  final bool starts;
+
+  const MessageAuthor(
+      {required this.name, required this.starts, this.photoUrl});
+}
+
+/// A line in a chat that nobody wrote: who joined, or the day.
+class ChatLine extends StatelessWidget {
+  final String text;
+  const ChatLine(this.text, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+          horizontal: GoYoSpace.xl, vertical: GoYoSpace.sm),
+      child:
+          Text(text, textAlign: TextAlign.center, style: GoYoType.caption),
+    );
+  }
 }
 
 class _MessageBubbleState extends State<MessageBubble>
@@ -344,7 +388,9 @@ class _MessageBubbleState extends State<MessageBubble>
   @override
   Widget build(BuildContext context) {
     final mine = widget.message['mine'] == true;
-    final body = _body(context, key: _bodyKey);
+    final author = widget.author;
+    final bubble = _body(context, key: _bodyKey);
+    final body = author == null ? bubble : _withFace(author, bubble);
     return GestureDetector(
       onLongPress: () {
         final box =
@@ -353,7 +399,7 @@ class _MessageBubbleState extends State<MessageBubble>
         final rect = box.localToGlobal(Offset.zero) & box.size;
         // A live widget, not a screenshot — so the lifted copy's text can be
         // selected and part of a message copied rather than all of it.
-        widget.onMenu(rect, _lifted(context, selectable: true));
+        widget.onMenu(rect, _lifted(context, rect));
       },
       onDoubleTap: widget.onLike,
       onHorizontalDragUpdate: _onDragUpdate,
@@ -384,6 +430,48 @@ class _MessageBubbleState extends State<MessageBubble>
     );
   }
 
+
+  /// The bubble with the writer's face beside it and name over it, or with the
+  /// face's room kept free.
+  static Widget _withFace(MessageAuthor author, Widget bubble) => Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 36,
+            child: author.starts
+                ? Align(
+                    alignment: Alignment.topLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: ExcludeSemantics(
+                          child: UserAvatar(path: author.photoUrl, radius: 14)),
+                    ),
+                  )
+                : null,
+          ),
+          Flexible(
+            child: !author.starts
+                ? bubble
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(left: GoYoSpace.xs),
+                        child: Text(author.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoYoType.caption.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: GoYo.accent)),
+                      ),
+                      bubble,
+                    ],
+                  ),
+          ),
+        ],
+      );
 
   /// The bubble itself, without any of the gestures wrapped around it.
   ///
@@ -448,6 +536,12 @@ class _MessageBubbleState extends State<MessageBubble>
                             alpha: mine ? GoYo.dimOnCta(0.6) : 0.6))),
               ],
             )
+          else if (widget.trip case final trip?)
+            // The lifted copy is there to be looked at.
+            IgnorePointer(
+              ignoring: selectable,
+              child: TripCard(trip: trip, onOpen: widget.onOpenTrip),
+            )
           else
             // In the conversation this is plain Text, because SelectableText
             // would claim the long-press the context menu needs. The LIFTED
@@ -496,12 +590,21 @@ class _MessageBubbleState extends State<MessageBubble>
   }
 
   /// A standing copy of this bubble for the context menu to raise.
-  Widget _lifted(BuildContext context, {bool selectable = false}) => Align(
-        alignment: widget.message['mine'] == true
-            ? Alignment.centerRight
-            : Alignment.centerLeft,
-        child: _body(context, selectable: selectable),
-      );
+  Widget _lifted(BuildContext context, Rect at) {
+    final mine = widget.message['mine'] == true;
+    // As far from the edge of the screen as it stands in the conversation.
+    final edge =
+        mine ? MediaQuery.sizeOf(context).width - at.right : at.left;
+    return Padding(
+      padding: EdgeInsets.only(
+          left: mine ? 0 : math.max(0, edge),
+          right: mine ? math.max(0, edge) : 0),
+      child: Align(
+        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+        child: _body(context, selectable: true),
+      ),
+    );
+  }
 
   /// The quoted message, shown above the reply that answers it.
   Widget _quoteStrip(Map<String, dynamic> quote, bool mine, Color fg) {
@@ -524,7 +627,10 @@ class _MessageBubbleState extends State<MessageBubble>
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(quote['mine'] == true ? 'You' : 'Them',
+          Text(
+              quote['mine'] == true
+                  ? 'You'
+                  : (quote['name'] ?? 'Them').toString(),
               style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.w700,

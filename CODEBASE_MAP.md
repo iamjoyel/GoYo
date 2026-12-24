@@ -191,7 +191,72 @@ case from before cases can still reach its owner; the owner's purge passes
 `test_case_files.py`, `test_support_conversations.py`, `test_admin_roles.py`,
 `test_admin_role_routes.py`.
 
-### Tables (57)
+### Group chat (social-travel PR 1, 2026-12-23)
+
+The app's side is in §3 under the same name. Trip sharing is below. Design and plan: `.claude/workflow/social-travel/`. In `main.py` every
+part is a section headed `# ── Groups: …`; find them by that, not by line.
+
+| Section | What is there |
+|---|---|
+| tables | `ConnectGroup`, `…Member` (one row per person per group for good), `…Key` (one per version), `…Message` (`kind="system"`: `text` is an event code, `subject_id` whom it is about), `…MessageLike`, `…Action` (counts the daily limits, swept after 30 days). `safety_reports.group_id` |
+| who may see one | `_group_caller` then `_group_for(db, uid, ref, need=, lock=)`: every route starts with these. Anything not yours is one plain 404. `_lock_group` before a change; `_people` is the only way a person is described to others |
+| telling people | `_group_event`, `_group_notify_message`, `_group_notify_invited`: call them after the commit, with values and not rows. They run after the answer on `_GROUP_NOTICE_POOLS`, one thread per half of the groups, which is what keeps a group's notices in order |
+| making one · inviting · answering · leaving, removing, roles · details | `/api/connect/groups` and below. `_ensure_admin`, `_end_membership` (raises `key_version`), `_erase_group` |
+| when an account goes or comes back | `_groups_follow_account` (after the commit of a deletion, suspension or restore), `give_groups_an_admin` and `erase_closed_groups` (daily sweep; 30 days after closing), `_erase_from_groups` (inside `purge_personal_data`) |
+| keys · messages · reports | `_group_keys`, `_group_text` (opens and judges what is sent), `_group_message_out` (one viewer's version: needs their `first_message_id` and blocks), `_file_group_report` |
+| `# ── Admin: a reported group` | `POST /api/admin/safety/groups/{id}/reset-name`, `/reset-photo`, `/close` with a report about that group and a reason (`account.restrict`). `_moderate_group` saves the audit row in the same commit, and refuses (409) when `shown` is no longer what is there. The chat gets a line about nobody: `goyo_renamed`, `goyo_photo_removed`, `goyo_closed`. The report's detail has `group`, without name and photo for whoever may not view evidence. In the panel: `GroupPanel` in `Safety.tsx` |
+
+- `backend/social/groups.py` is pure: roles, status moves, limits, names. It has
+  its own `COPY` line in the Dockerfile.
+- **Locks, in this order:** account, then group. Nothing that takes `_PAIR_LOCK`
+  may have queried before it waits, or it holds a connection meanwhile.
+- **Who counts as in a group** is `_takes_part()`: the account is Active and not
+  under 18. Never write `User.status == "Active"` in group code.
+- **A block** takes back the blocker's open invitations to that person
+  (`_uninvite_blocked`, called by both routes that write a `ConnectBlock`).
+- **The key is the server's**, one per version, wrapped with
+  `key_service.wrap_group_key`. Recoverable, NOT end-to-end, like one-to-one.
+- A newcomer sees nothing from before `first_message_id`, and no
+  `reply_to_id` that points there.
+- Whoever blocked somebody sees a placeholder; nothing differs for the blocked.
+- **Older apps:** pushes say `type: "intro"` plus `kind` and `ref`; bell rows are
+  `type: "admin"` plus `kind`; live events are `group_message`,
+  `group_message_changed`, `group_changed`, `group_invite`, never `message`.
+  `group_message` says `quiet` when this member muted the group. Every
+  connection is first told `ready`, so that a page reads again.
+- In tests, `conftest.py` runs the notices inline.
+
+### Shared trips (social-travel PR 2, 2026-12-23)
+
+Server only so far. A trip is shared as a copy that never changes, into one-to-one
+chats and groups, and can be taken back from each. Every part in `main.py` is a
+section headed `# ── Shared trips: …`; the lines are of the commit that added this.
+
+| Lines | Section | What is there |
+|---|---|---|
+| 17085–17152 | tables | `SharedTrip` (owner, card columns, `copy_json` up to 256 KB), `SharedTripTarget` (one per chat or group it went to; `revoked_at` = stopped there). `shared_trip_id` on both kinds of message: a plain number, which may outlive the trip |
+| 22870–22938 | the card in chat | `_open_trips` is the one rule for "can be opened from here"; `_trip_cards` (one query a page), `_with_trip` adds the `trip` key to a message |
+| 22939–23242 | sharing | `POST /api/connect/trips`: 1 to 10 chats, all or none, safe to retry by `client_id`. Each chat gets an ordinary message through its own send route's checks. `_lock_matches`, `_trip_copy` (slow: no lock and no connection held) |
+| 23243–23399 | opening and stopping | `GET /api/connect/trips/{ref}`; `DELETE /api/connect/trips/{ref}/targets/{chat\|group}/{message_id}` (needs the session only). Deleting the message stops it too (`_stop_trip`) |
+| 23400–23440 | what a report holds | `_trip_evidence`: title, destination, day themes and the names of the stops, read from the trip and not from its card, so stopping first is no way out. Stored by `_feed_safety_queue(trip=)` as evidence of kind `shared_trip`, beside the words. `POST /api/connect/report-message` takes an optional `message_id` for it |
+| 23441–23536 | erasing | `_erase_trip_targets` (a chat or group goes), `_erase_trips_of` (the account goes, inside `purge_personal_data`), `erase_unshared_trips` (daily sweep: sent nowhere any more, or stopped everywhere 30 days ago; `shared_trips_erased`) |
+| 20788 | groups: telling people | `_connect_notify_request`: the nameless notice of a like that is no match yet, one open bell row and one push in 6 hours (`connect_profiles.request_pushed_at`). `_waiting_likes` (19093) decides who counts |
+| 20297, 20340 | one-to-one chat | `_chat_notify_message` (new) and `_chat_notify_changed` (edited, deleted, liked, trip stopped) |
+
+- `backend/social/shared_trip.py` is pure and builds the copy from a list of
+  allowed fields, so what the planner adds later stays private. The stay is
+  hidden unless the sender includes it.
+- **Locks, in this order:** address, account, matches, groups; rows of a chat
+  or group only under its lock, except by the sweep. That takes none of the first four, and passes
+  over a target that somebody else holds.
+- **Older apps:** a trip's push and bell row are `message` plus `kind: "trip"`; a
+  like's push is `type: "intro"` and its bell row `type: "admin"`, both plus
+  `kind: "connection_request"`; the live event `message_changed` is new, and
+  carries numbers only.
+- Tests: `test_shared_trips_api.py`, `test_connect_request_notice.py`,
+  `social/test_shared_trip.py`.
+
+### Tables (79)
 
 Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
 
@@ -207,6 +272,9 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
   `connect_intros` `connect_messages` `connect_message_likes`
   `connect_master_keys` `connect_chat_keys` `connect_notifications`
   `connect_blocks` `connect_reports` `connect_image_hashes` `mesh_reports`
+  `connect_groups` `connect_group_members` `connect_group_keys`
+  `connect_group_messages` `connect_group_message_likes` `connect_group_actions`
+  `shared_trips` `shared_trip_targets`
 - **Secure Nearby & safety** `nearby_device_keys` `nearby_key_challenges`
   `nearby_preferences` `nearby_blocks` `connect_mutes` `nearby_link_consents`
   `safety_reports` (allegations) `safety_evidence` (wrapped at rest, `purge_after`)
@@ -299,7 +367,7 @@ builder + reply classifier; pure like `retention.py`/`preferences.py` — no
 FastAPI, SQLAlchemy or Pydantic, never imports main.py, the network arrives as
 an injected `post`) · `knowledge_pipeline.py`
 · `seed_admin.py` · `dev_sqlite.py` (the local entry point) ·
-`backfill_image_variants.py` (re-runnable R2 variant backfill), `reconcile_media.py` (read-only report of bucket objects no row references; deletes nothing), `cdn_purge.py` (Cloudflare purge-by-URL, off unless `GOYO_CF_ZONE_ID` + `GOYO_CF_PURGE_TOKEN`). Tests: 47 files —
+`backfill_image_variants.py` (re-runnable R2 variant backfill), `reconcile_media.py` (read-only report of bucket objects no row references; deletes nothing), `erasure_leftovers_check.py` (read-only report of rows an account erase missed, and erases that never ran; prints record ids, no addresses), `cdn_purge.py` (Cloudflare purge-by-URL, off unless `GOYO_CF_ZONE_ID` + `GOYO_CF_PURGE_TOKEN`). Tests: 47 files —
 29 in `backend/` (every one listed in `ci-backend.yml`), 15 in
 `backend/itinerary/`, 3 in `backend/knowledge/`. Secure Nearby added 10 more to the CI list
 plus `test_support_nearby.py` (shared set-up, no tests; per-file `keyring()` so files
@@ -377,7 +445,7 @@ Pages (root of `lib/`), largest first:
 
 | File | Lines | What it is |
 |---|---|---|
-| `connect_page.dart` | 6157 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
+| `connect_page.dart` | 6314 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
 | `saved_page.dart` | 3885 | Itinerary tab + saved-places grid: day timeline, drag-reorder, travel badges |
 | `explore_page.dart` | 3854 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck; past the map's floor (zoom 4) the map and the **globe are one Earth** (2026-12-07, `widgets/globe_view.dart`): a pointer `Listener` round the map feeds `PinchPastFloor`, and once `GlobeAssets.readyFor` the floor the Earth surface takes over from the map's own picture (`takeOver`/`pinchTo`/`settle`); at the floor `_onGlobeFloor` moves the map exactly under the surface (`_moveMapForGlobe`, guarded) and the surface stays over it until `MapTileWatch` (the TileLayer's `tileBuilder`) says the map's tiles have landed, 800 ms at most; `_onMapEvent` (MapOptions.onMapEvent) flies the surface to any `mapController` move (`_flyGlobeTo`, then `_mapGoOn` to the target zoom), so search, deep links, Share Place, my location and fit-all need no globe code of their own; light status-bar icons only where `showsSpaceAlong`; the map's long press does nothing while the surface is engaged or up; pins at the floor are chosen at the floor exactly, so the map and the surface leave out the same hidden ones (`services/pin_overlap.dart`) |
 | `home_page.dart` | 2469 | Home feed: highlights, upcoming-trip card, top destinations |
@@ -642,7 +710,47 @@ follows the state; and evidence is never checked by `PhotoSafety` on the phone,
 because a picture of explicit content is the point of an explicit-content
 report (the server skips it too).
 
-`test/` — 192 test files (the count read 105 until 2026-12-05, long out of date) plus
+### Group chat, in the app (social-travel PR 4, 2026-12-23)
+
+Needs the server of §2 "Group chat"; without it the Chats list says that groups
+could not be loaded.
+
+| `lib/groups/` | What it does |
+|---|---|
+| `group_models.dart` · `group_api.dart` | Typed answers (every `fromJson` is total) and every call. All failures are a `GroupFailure` with a sentence to show: `offline`, `gone` (404), `keyChanged` |
+| `group_chat_page.dart` | The chat, a reversed list. Newest 50, older on scroll; `_reload` runs one at a time; an outbox sends in order, and one that failed stays with the same `client_id`. A 404 closes the page and says why |
+| `group_details_page.dart` | People, roles, invitations, name, photo, mute, report, leave (the only admin names a successor), close. Opened from the chat only, which it tells through `onLeaving` |
+| `create_group_page.dart` · `friend_picker.dart` · `group_photo.dart` | One `client_id` per page. After a lost answer it compares with the group that was made and puts right what they changed since |
+| `close_page.dart` | `closePage` pops down to and including one page, and does nothing once that page is gone. For a page that ends when an answer comes, which can be after Back |
+| `group_tiles.dart` · `group_lines.dart` | `ChatListRow` (one-to-one chats use it too), the invitation card, `latestFirst`; what a system line and a preview say |
+
+- Keys: `ConnectCrypto.encryptGroup` / `decryptGroup` / `refreshGroupKey`. They
+  throw where the one-to-one ones answer null: a group's words are never sent
+  readable. On `key_changed` the page fetches the key and sends once more.
+- Live: pages listen to `ConnectService.events` and wait `ConnectService.burst`
+  before reading again. A push opens a group through `AppRouting.openGroupRef`.
+- Chats read themselves again on every `ready` and change, so an answer can be
+  older than the screen. Both chats keep what came since, and look a message up
+  by its id before changing it: a read replaces the maps.
+- `MessageBubble(author:)` is the only difference between the two chats' bubbles.
+- Tests share `test/fake_group_server.dart`, one group that keeps what it is sent.
+
+### Shared trips, in the app (social-travel PR 5, 2026-12-24)
+
+| `lib/trips/` | What it does |
+|---|---|
+| `shared_trip.dart` | `SharedTripCard` (total `fromJson`; no `ref` means no longer shared), `SharedTrip` (`payloadToSave`), and the words a trip is told in. Older apps show the message's own text, so it ends in a line asking to update, which `withoutUpdateLine` takes off |
+| `trip_share_api.dart` | The four calls. `share` seals the text for each chat itself, and once more after `key_changed`; one `client_id` per page makes a retry safe |
+| `share_trip_page.dart` | From "Share" on a trip (`TripHeaderBar.onShare`): name, stay (off), friends and groups. The gutter is inside what scrolls, or card shadows are cut off |
+| `trip_card.dart` · `trip_actions.dart` | The card in both chats; open, save, stop sharing. The card is `GroupMessage.trip`, or `trip` on a one-to-one message |
+| `shared_trip_page.dart` | The whole trip. Its map is `ItineraryMapPage(shared: true)`: nothing to complete |
+
+- With the stay hidden a leg can be only its kind, with no times. The trip page,
+  the map and `saved_page.dart` must not fill the gaps with made-up figures.
+- A saved copy is a row in `LocalItineraryStore` with `shared_ref`. Opening one calls
+  `forgetTripAnswers()`, or rebuilding it would use the last trip's stay and diet.
+
+`test/` — 202 test files (the count read 105 until 2026-12-05, long out of date) plus
 `flutter_test_config.dart`, `test/support/contrast.dart` and `test/fixtures/`.
 
 ---
@@ -703,7 +811,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   when a route no longer starts/ends where it should) and
   `components/RouteEditor.tsx` (OSM / GPX / paste / draw tabs, preview before
   Save; Leaflet map in lazy `RouteMap.tsx`, its own chunk; GPX parsed in the
-  browser by `lib/trailPoints.ts`), `Safety.tsx` 859 (**reports queue, actions,
+  browser by `lib/trailPoints.ts`), `Safety.tsx` 1,123 (**reports queue, actions,
   appeals**: evidence words only through an audited POST with a written reason,
   rendered as plain text; the action form says when a restriction can reach an
   offline phone; appeals flag self-review), `ContentManager.tsx` 597,

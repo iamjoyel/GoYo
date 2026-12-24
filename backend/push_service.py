@@ -12,12 +12,13 @@ What a push is allowed to say is the decision everything else follows from:
 
 A push is handed to Google to deliver and sits on a lock screen anyone can
 read, and Connect chats are encrypted on the device -- putting a message preview
-in a push would quietly undo that for every chat. So the three Connect kinds
+in a push would quietly undo that for every chat. So the Connect kinds
 use fixed wording: no traveller's name, no email, no message or intro text.
 That is structural, not careful: their copy is a literal in `_CONNECT_COPY`,
 the payload is never read for text, and the only thing taken from it is a
-match id that has to look like an id. The tap opens the app, where the real
-content is behind the session. Team notices and "place not approved" keep
+match id, or a group's ref, that has to look like one, and whether a message
+carries a trip. The tap opens the app,
+where the real content is behind the session. Team notices and "place not approved" keep
 their own wording, because that wording is either ours or the traveller's own
 place name, and the notification is useless without it. A message from GoYo
 Chat Support (kind "support") is titled with the name it was sent under, ours,
@@ -85,7 +86,25 @@ _CONNECT_COPY: dict[str, tuple[str, str]] = {
     "match": ("New connection", "You have a new connection on GoYo. Say hi!"),
     "message": ("New message", "You have a new message."),
     "intro": ("Someone said hi", "You have a new intro message."),
+    "group_invite": ("Group invitation", "You have been invited to a group."),
+    "group_message": ("New group message",
+                      "You have a new message in a group."),
+    # A like that is not a match yet.
+    "connection_request": ("New connection request",
+                           "Someone would like to connect with you."),
 }
+# A message that carries a shared trip, which its payload says with kind "trip".
+# The line is all there is to say, so there is no body. The bell says the same.
+TRIP_COPY = ("Someone shared a trip with you", "")
+
+# The group kinds, each with what comes before the group's ref in its Android
+# tag. The two differ, so that a message does not replace an invitation.
+_GROUP_TAGS = {"group_invite": "group-invite-", "group_message": "group-"}
+# What installed apps are told a group's push is, and that of a connection
+# request: a type they know, and which opens the Chats list. `kind` tells newer
+# ones more.
+_GROUP_TYPE = "intro"
+_GROUP_REF = re.compile(r"[A-Za-z0-9_-]{16,40}")
 
 # Outcomes of one send. The caller deletes "unregistered" tokens and keeps
 # everything else; see `classify` for why that split is drawn so tightly.
@@ -102,7 +121,8 @@ def notification_copy(kind: str, payload: dict | None) -> tuple[str, str, str] |
     still shows it.
     """
     if kind in _CONNECT_COPY:
-        title, body = _CONNECT_COPY[kind]
+        title, body = (TRIP_COPY if _is_trip(kind, payload)
+                       else _CONNECT_COPY[kind])
         return title, body, CHANNEL_CONNECT
     payload = payload if isinstance(payload, dict) else {}
     if kind == "admin":
@@ -164,6 +184,21 @@ def build_message(token: str, kind: str, payload: dict | None) -> dict | None:
         # stack of identical "New message" rows. Per chat, not global: two
         # people writing at once are still two notifications.
         android_notification["tag"] = f"chat-{match_id}"
+    if _is_trip(kind, payload):
+        # Beside the type, which stays the one that installed apps open a chat
+        # for.
+        data["kind"] = "trip"
+
+    if kind in _GROUP_TAGS:
+        data = {"type": _GROUP_TYPE, "kind": kind}     # and no match id
+        ref = _group_ref(payload)
+        if ref is not None:
+            data["ref"] = ref
+            android_notification["tag"] = _GROUP_TAGS[kind] + ref
+    if kind == "connection_request":
+        # Nothing of its payload: whoever liked them is for the app to show.
+        data = {"type": _GROUP_TYPE, "kind": kind}
+        android_notification["tag"] = "connection-request"
 
     return {
         "message": {
@@ -276,6 +311,13 @@ def _clip(text: str, limit: int) -> str:
     return text[:limit - 1].rstrip() + _ELLIPSIS
 
 
+def _is_trip(kind: str, payload: dict | None) -> bool:
+    """Whether this is a message that carries a shared trip. The one word is
+    looked for, and nothing else under "kind" is ever passed on."""
+    return (kind == "message" and isinstance(payload, dict)
+            and payload.get("kind") == "trip")
+
+
 def _match_id(payload: dict) -> str | None:
     """The match id as FCM data text, or None when there is not a usable one.
 
@@ -301,6 +343,14 @@ def _support_ref(payload: dict) -> str | None:
     the data block and the tag."""
     value = payload.get("ref")
     if isinstance(value, str) and value.isascii() and _SUPPORT_REF.fullmatch(value):
+        return value
+    return None
+
+
+def _group_ref(payload: dict) -> str | None:
+    """A group's ref as FCM data text, or None: _support_ref's rule."""
+    value = payload.get("ref")
+    if isinstance(value, str) and _GROUP_REF.fullmatch(value):
         return value
     return None
 

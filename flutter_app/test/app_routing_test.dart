@@ -16,6 +16,7 @@ void main() {
     AppRouting.consumeChatsList();
     AppRouting.consumeTab();
     AppRouting.consumeSupport();
+    AppRouting.consumeGroup();
   }
 
   setUp(reset);
@@ -89,6 +90,54 @@ void main() {
       expect(AppRouting.openChatsList.value, isFalse, reason: '$type');
       expect(AppRouting.openTab.value, isNull, reason: '$type');
     }
+  });
+
+  group('a notification that says more in its kind', () {
+    /// As a push has it, whose type is one that older apps know, and as a bell
+    /// row has it.
+    for (final type in ['intro', 'admin']) {
+      test('$type: a message in a group opens the group', () {
+        expect(AppRouting.openFromNotification(type, null,
+            kind: 'group_message', ref: 'g-1'), NotificationTarget.connect);
+        expect(AppRouting.openGroupRef.value, 'g-1');
+        expect(AppRouting.openChatsList.value, isFalse);
+        AppRouting.consumeGroup();
+        expect(AppRouting.openGroupRef.value, isNull);
+      });
+
+      test('$type: with no usable ref it opens the Chats list', () {
+        for (final ref in <Object?>[null, '', 7, true]) {
+          reset();
+          expect(AppRouting.openFromNotification(type, null,
+              kind: 'group_message', ref: ref), NotificationTarget.connect);
+          expect(AppRouting.openGroupRef.value, isNull, reason: '$ref');
+          expect(AppRouting.openChatsList.value, isTrue, reason: '$ref');
+        }
+      });
+
+      test('$type: an invitation or a request opens the Chats list', () {
+        // Not the group: they are not in it yet.
+        for (final kind in ['group_invite', 'connection_request']) {
+          reset();
+          expect(AppRouting.openFromNotification(type, null,
+              kind: kind, ref: 'g-1'), NotificationTarget.connect);
+          expect(AppRouting.openGroupRef.value, isNull, reason: kind);
+          expect(AppRouting.openChatsList.value, isTrue, reason: kind);
+        }
+      });
+    }
+
+    test('a shared trip opens its chat', () {
+      expect(AppRouting.openFromNotification('message', '42', kind: 'trip'),
+          NotificationTarget.connect);
+      expect(AppRouting.openChatMatchId.value, 42);
+    });
+
+    test('an intro of a kind from a newer server is still an intro', () {
+      expect(AppRouting.openFromNotification('intro', null, kind: 'new'),
+          NotificationTarget.connect);
+      expect(AppRouting.openChatsList.value, isTrue);
+    });
   });
 
   group('a notification about a conversation with us', () {

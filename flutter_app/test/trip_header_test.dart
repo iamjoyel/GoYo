@@ -32,6 +32,7 @@ void main() {
                 saved: false,
                 onNotes: () => taps?.add('notes'),
                 onSave: () => taps?.add('save'),
+                onShare: () => taps?.add('share'),
                 onEdit: () => taps?.add('edit'),
                 onFullMap: () => taps?.add('full'),
               ),
@@ -60,7 +61,8 @@ void main() {
   });
 
   testWidgets('with room, the actions sit on the title line', (tester) async {
-    await pumpHeader(tester, width: 371, hasNotes: false);
+    // Since Share joined them, more than a phone held upright has.
+    await pumpHeader(tester, width: 480, hasNotes: false);
 
     final title = tester.getRect(find.text('Your trip'));
     final save = tester.getRect(find.text('Save'));
@@ -94,19 +96,19 @@ void main() {
     final taps = <String>[];
     await pumpHeader(tester, width: 371, taps: taps);
 
-    for (final label in ['Trip notes', 'Save', 'Edit', 'Full']) {
+    for (final label in ['Trip notes', 'Save', 'Share', 'Edit', 'Full']) {
       await tester.tap(find.bySemanticsLabel(label));
       await tester.pump();
     }
 
-    expect(taps, ['notes', 'save', 'edit', 'full']);
+    expect(taps, ['notes', 'save', 'share', 'edit', 'full']);
   });
 
   testWidgets('every action says what it is, including the icon-only one',
       (tester) async {
     await pumpHeader(tester, width: 320);
 
-    for (final label in ['Trip notes', 'Save', 'Edit', 'Full']) {
+    for (final label in ['Trip notes', 'Save', 'Share', 'Edit', 'Full']) {
       expect(find.bySemanticsLabel(label), findsOneWidget, reason: label);
     }
   });

@@ -414,3 +414,22 @@ describe('support conversations', () => {
     expect(JSON.parse(last().data)).toEqual({ status: 'Resolved' });
   });
 });
+
+/** The path is what says which of three things is done to a group, and the
+ *  page's own test stubs `api`. */
+describe('a reported group', () => {
+  it('posts each action to its own path and answers with the group', async () => {
+    const answer = {
+      changed: true,
+      group: { name: 'Group', photo_url: null, people: 3, closed: false, erased: false },
+    };
+    respond = async config => ({ ...reply(config, 200), data: answer });
+    const body = { report_id: 12, reason: 'The name insults others.' };
+    for (const action of ['reset-name', 'reset-photo', 'close'] as const) {
+      expect(await api.moderateGroup(7, action, body)).toEqual(answer);
+      expect(sent[sent.length - 1].method).toBe('post');
+      expect(sent[sent.length - 1].url).toBe(`${API_ORIGIN}/api/admin/safety/groups/7/${action}`);
+      expect(JSON.parse(sent[sent.length - 1].data)).toEqual(body);
+    }
+  });
+});

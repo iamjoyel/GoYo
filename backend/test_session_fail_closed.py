@@ -256,12 +256,14 @@ def test_refresh_own_row_read_failing_is_503_not_500():
 
 # ── The Connect socket ──────────────────────────────────────────────────────
 
-def _close_code_within(ws, seconds):
+def _close_code_within(ws, seconds, heard=None):
     outcome = {}
+    heard = [] if heard is None else heard
 
     def _wait():
         try:
-            ws.receive_text()
+            while True:
+                heard.append(json.loads(ws.receive_text()))
         except WebSocketDisconnect as closed:
             outcome["code"] = closed.code
 
@@ -316,11 +318,14 @@ def test_socket_recheck_pauses_delivery_when_the_session_cannot_be_checked(monke
         main._TOKEN_VERSIONS.clear()
         _db_down(monkeypatch)
         assert _until(lambda: TRAVELLER not in main._connect_ws.online_emails),             "a socket kept delivering to a token nobody could check"
-        assert _close_code_within(ws, 0.3) is None
+        heard = []
+        assert _close_code_within(ws, 0.3, heard) is None
         monkeypatch.undo()
         monkeypatch.setattr(main, "WS_RECHECK_S", 0.1, raising=False)
         assert _until(lambda: TRAVELLER in main._connect_ws.online_emails)
         assert len(main._connect_ws._sockets[TRAVELLER]) == 1   # once, not twice
+        # Told each time: what was sent in between never reached it.
+        assert _until(lambda: heard == [{"type": "ready"}] * 2), heard
 
 
 def test_socket_revoked_during_the_outage_is_closed_once_it_can_be_checked(monkeypatch):

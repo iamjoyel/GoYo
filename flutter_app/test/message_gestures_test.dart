@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_app/widgets/message_bubble.dart';
+import 'package:flutter_app/widgets/user_avatar.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Three gestures share one bubble, and gesture conflicts fail silently — the
@@ -184,6 +185,45 @@ void main() {
         await pump(tester, {...msg(), 'created_at': stamp});
         expect(tester.takeException(), isNull, reason: stamp);
       }
+    });
+  });
+
+  group('in a group', () {
+    Future<void> say(WidgetTester tester, MessageAuthor? author,
+            {Map<String, dynamic>? replyTo}) =>
+        tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: MessageBubble(
+              message: msg(replyTo: replyTo),
+              matchId: 0,
+              author: author,
+              onReply: () {},
+              onLike: () {},
+              onMenu: (_, _) {},
+            ),
+          ),
+        ));
+
+    testWidgets('the first of several says who, and the rest line up under it',
+        (tester) async {
+      await say(tester, const MessageAuthor(name: 'Ben', starts: true));
+      expect(find.text('Ben'), findsOneWidget);
+      expect(find.byType(UserAvatar), findsOneWidget);
+      final left = tester.getTopLeft(find.text('see you at six')).dx;
+      await say(tester, const MessageAuthor(name: 'Ben', starts: false));
+      expect(find.text('Ben'), findsNothing);
+      expect(find.byType(UserAvatar), findsNothing);
+      expect(tester.getTopLeft(find.text('see you at six')).dx, left);
+    });
+
+    testWidgets('a chat of two says neither, and a quote keeps its "Them"',
+        (tester) async {
+      await say(tester, null, replyTo: {'mine': false, 'text': 'when?'});
+      expect(find.byType(UserAvatar), findsNothing);
+      expect(find.text('Them'), findsOneWidget);
+      await say(tester, null,
+          replyTo: {'mine': false, 'text': 'when?', 'name': 'Cy'});
+      expect(find.text('Cy'), findsOneWidget);
     });
   });
 }

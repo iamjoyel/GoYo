@@ -62,6 +62,9 @@ CLOSED_REPORT_RETENTION_DAYS = 730
 # (_TV_TTL_S); a write's own request. test_address_event_retention pins this
 # above all of them, and below the 90 days sign-in history is kept.
 ADDRESS_EVENT_RETENTION_DAYS = 30
+# Groups made and invitations sent (main.ConnectGroupAction). The daily limits
+# read one day back; the rest is for a phone that retries late.
+GROUP_ACTION_RETENTION_DAYS = 30
 
 # Rows examined per table per sweep. The sweep runs daily and its whole point
 # is to bound tables that grow without limit, so it must not be the thing that
@@ -281,6 +284,16 @@ POLICIES: list[RetentionPolicy] = [
              "holds an address now, and since when, is users.email and "
              "users.email_since. Rows from before this policy go the same "
              "way: by age."),
+    ),
+    RetentionPolicy(
+        name="connect_group_actions",
+        table="connect_group_actions",
+        age_field="created_at",
+        max_age_hours=GROUP_ACTION_RETENTION_DAYS * 24,
+        why=("One row for each group made and each invitation sent, kept to "
+             "count the daily limits, which look one day back. Older ones say "
+             "only that an account made a group once, which nobody needs to "
+             "know after the group is gone."),
     ),
 ]
 
