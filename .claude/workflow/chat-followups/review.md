@@ -78,3 +78,9 @@ sharing outside from a held trip message.
 The picture named the destination as the phone had it. The server leaves one out
 that says where a hidden stay is; the answer to making a link now carries the
 stored destination, and the picture uses that.
+
+Checks at 9751756: app 2,640 passed, analyze clean; website 162 passed; server
+4,638 passed. Tried on the emulator: the
+share page, a held message in a chat of two (light and dark, twice, the same
+link) and in a group. The share menu showed the picture and the link. Not tried:
+what WhatsApp itself does with them.
