@@ -392,6 +392,43 @@ void main() {
     expect(find.text('You deleted this'), findsOneWidget);
   });
 
+  testWidgets('taken out while saving an edit, no message is said to be gone',
+      (tester) async {
+    await server.say(null, 'helo');
+    await open(tester);
+    await tester.longPress(find.text('helo'));
+    await settle(tester);
+    await tester.tap(find.text('Edit'));
+    await settle(tester);
+    server.instead = (what) {
+      if (what.startsWith('PATCH')) server.out = 'removed';
+      return null;
+    };
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Save'));
+    await settle(tester);
+    await settle(tester);
+    expect(find.textContaining('was deleted'), findsNothing);
+    expect(find.text('helo'), findsOneWidget);
+    expect(find.textContaining('You were removed from this group.'),
+        findsOneWidget);
+  });
+
+  testWidgets('taken out between two answers, the chat stays', (tester) async {
+    await server.say('Ben', 'hi');
+    // The messages were read as a member; the group is not there any more.
+    server.instead = (what) {
+      if (what == 'GET ') server.out = 'removed';
+      return null;
+    };
+    await open(tester);
+    expect(find.byType(GroupChatPage), findsOneWidget);
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.textContaining('You were removed from this group.'),
+        findsOneWidget);
+  });
+
   testWidgets('answering quotes, also what is further back', (tester) async {
     await server.say('Cy', 'the question');
     for (var i = 0; i < 55; i++) {

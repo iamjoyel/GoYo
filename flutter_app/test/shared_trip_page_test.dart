@@ -77,6 +77,16 @@ void main() {
     expect(find.text('Discuss'), findsOneWidget);
   });
 
+  testWidgets('nothing to discuss in a chat that can only be read',
+      (tester) async {
+    await openOver(
+        tester,
+        () => SharedTripPage(
+            ref: 't-1', email: 'ada@example.com', canDiscuss: false));
+    expect(find.text('Skye in spring'), findsOneWidget);
+    expect(find.text('Discuss'), findsNothing);
+  });
+
   testWidgets('by a link there is no chat to discuss it in', (tester) async {
     await open(tester, byLink: true);
     expect(find.text('Save'), findsOneWidget);

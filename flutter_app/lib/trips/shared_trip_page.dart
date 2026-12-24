@@ -29,7 +29,12 @@ import 'trip_share_api.dart';
 /// one that is open in the planner.
 class SharedTripPage extends StatefulWidget {
   const SharedTripPage(
-      {super.key, required this.ref, required this.email, this.byLink = false});
+      {super.key,
+      required this.ref,
+      required this.email,
+      this.byLink = false,
+      bool canDiscuss = true})
+      : canDiscuss = canDiscuss && !byLink;
 
   final String ref;
 
@@ -39,6 +44,9 @@ class SharedTripPage extends StatefulWidget {
   /// They came by a link: there is no chat to talk about it in, and no message
   /// there to report.
   final bool byLink;
+
+  /// Not in a chat they can only read, either.
+  final bool canDiscuss;
 
   @override
   State<SharedTripPage> createState() => _SharedTripPageState();
@@ -174,13 +182,13 @@ class _SharedTripPageState extends State<SharedTripPage> {
             ),
             const SizedBox(height: GoYoSpace.md),
             Expanded(child: _body(trip, gutter)),
-            if (trip != null && !(widget.byLink && trip.card.mine))
+            if (trip != null && (widget.canDiscuss || !trip.card.mine))
               Padding(
                 padding: EdgeInsets.fromLTRB(
                     gutter, GoYoSpace.md, gutter, GoYoSpace.md),
                 child: Row(
                   children: [
-                    if (!widget.byLink)
+                    if (widget.canDiscuss)
                       Expanded(
                         child: SoftButton.secondary(
                           label: 'Discuss',
@@ -190,7 +198,7 @@ class _SharedTripPageState extends State<SharedTripPage> {
                         ),
                       ),
                     if (!trip.card.mine) ...[
-                      if (!widget.byLink) const SizedBox(width: GoYoSpace.md),
+                      if (widget.canDiscuss) const SizedBox(width: GoYoSpace.md),
                       Expanded(
                         child: SoftButton.primary(
                           label: _saved ? 'Saved' : 'Save',

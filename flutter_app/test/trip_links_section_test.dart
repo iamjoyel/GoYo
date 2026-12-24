@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -24,6 +25,9 @@ void main() {
   http.Response? Function(http.BaseRequest)? instead;
   int cardStatus = 200;
 
+  /// Waited for before a list, as it was when it was asked for, arrives.
+  Future<void>? slow;
+
   Map<String, Object?> link(int n, {String title = 'Skye'}) => {
         'token': 'T$n', 'url': 'https://goyonders.com/t/T$n', 'title': title,
         'created_at': '2026-12-20 10:00:00',
@@ -38,6 +42,7 @@ void main() {
     shared = [];
     instead = null;
     cardStatus = 200;
+    slow = null;
     TripLinksSection.shareText = (text, origin) async {
       expect(origin, isNotNull);
       shared.add(text);
@@ -56,7 +61,9 @@ void main() {
       if (instead?.call(request) case final other?) return other;
       if (path == '/api/connect/trip-links') {
         if (request.method == 'GET') {
-          return http.Response(json.encode({'links': links}), 200);
+          final now = json.encode({'links': links});
+          await slow;
+          return http.Response(now, 200);
         }
         made.add(json.decode(request.body) as Map<String, dynamic>);
         // The same attempt again is the same link.
@@ -173,6 +180,41 @@ void main() {
     expect(stopped, ['T100']);
     await tap(tester, share);
     expect(shared.last, endsWith('T101'));
+  });
+
+  testWidgets('nor is a stopped one made again when its answer was lost',
+      (tester) async {
+    Object? lost;
+    instead = (request) {
+      if (request is http.Request && request.method == 'POST') {
+        lost = json.decode(request.body)['client_id'];
+      }
+      throw http.ClientException('no signal');
+    };
+    await open(tester);
+    await tap(tester, share);
+    links = [link(100)];
+    instead = null;
+    await tap(tester, find.text('Load links'));
+    await tap(tester, find.text('1 working link'));
+    await tap(tester, find.text('Stop link'));
+    await tap(tester, find.text('Stop'));
+    expect(lost, isNotNull);
+    await tap(tester, share);
+    expect(made.single['client_id'], isNot(lost));
+  });
+
+  testWidgets('a list that was read before one was made does not hide it',
+      (tester) async {
+    final late = Completer<void>();
+    slow = late.future;
+    await open(tester);
+    await tap(tester, share);
+    expect(find.text('1 working link'), findsOneWidget);
+    links = [link(100)];
+    late.complete();
+    await settle(tester);
+    expect(find.text('1 working link'), findsOneWidget);
   });
 
   testWidgets('they are folded away, and a failure can be tried again',

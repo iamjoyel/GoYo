@@ -45,6 +45,10 @@ class _TripLinksSectionState extends State<TripLinksSection> {
   List<TripLink>? _links;
   bool _failed = false;
 
+  /// How often one was made or stopped here. A list that was asked for before
+  /// that may not have it.
+  int _changes = 0;
+
   /// The links are folded away: whom to share with comes below them.
   bool _unfolded = false;
   bool _making = false;
@@ -68,7 +72,12 @@ class _TripLinksSectionState extends State<TripLinksSection> {
   Future<void> _load() async {
     if (_failed) setState(() => _failed = false);
     try {
-      final links = await _api.list();
+      List<TripLink> links;
+      int before;
+      do {
+        before = _changes;
+        links = await _api.list();
+      } while (mounted && before != _changes);
       if (mounted) setState(() => _links = links);
     } on GroupFailure {
       if (mounted) setState(() => _failed = true);
@@ -93,6 +102,7 @@ class _TripLinksSectionState extends State<TripLinksSection> {
     });
     try {
       final link = _made ??= await widget.make(_clientId);
+      _changes++;
       if (!mounted) return;
       if (!(_links ?? const []).any((l) => l.token == link.token)) {
         setState(() => _links = [link, ...?_links]);
@@ -119,14 +129,16 @@ class _TripLinksSectionState extends State<TripLinksSection> {
     });
     try {
       await _api.stop(link.token);
+      _changes++;
       if (!mounted) return;
       setState(() {
         _links = [
           for (final l in _links ?? const <TripLink>[])
             if (l.token != link.token) l,
         ];
-        // The next one is a new link.
-        if (_made?.token == link.token) _made = _madeOf = null;
+        // The next one is a new link. Of a try whose answer was lost, this may
+        // have been the link.
+        if (_made == null || _made!.token == link.token) _made = _madeOf = null;
       });
     } on GroupFailure catch (e) {
       if (mounted) setState(() => _problem = 'Still working. ${e.message}');

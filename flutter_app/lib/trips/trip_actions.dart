@@ -12,8 +12,10 @@ import 'shared_trip.dart';
 import 'shared_trip_page.dart';
 import 'trip_share_api.dart';
 
-/// Open the whole of it. True when they want to talk about it afterwards.
-Future<bool> openSharedTrip(BuildContext context, SharedTripCard trip) async {
+/// Open the whole of it. True when they want to talk about it afterwards, which
+/// is offered only if they [canDiscuss] it.
+Future<bool> openSharedTrip(BuildContext context, SharedTripCard trip,
+    {bool canDiscuss = true}) async {
   final ref = trip.ref;
   if (ref == null) return false;
   final prefs = await SharedPreferences.getInstance();
@@ -22,7 +24,9 @@ Future<bool> openSharedTrip(BuildContext context, SharedTripCard trip) async {
         context,
         MaterialPageRoute(
           builder: (_) => SharedTripPage(
-              ref: ref, email: prefs.getString('user_email') ?? ''),
+              ref: ref,
+              email: prefs.getString('user_email') ?? '',
+              canDiscuss: canDiscuss),
         ),
       ) ??
       false;

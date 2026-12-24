@@ -279,14 +279,18 @@ class _GroupChatPageState extends State<GroupChatPage>
         }
         return;
       }
-      final (page, inIt) = await (
+      var (page, inIt) = await (
         _api.messages(widget.ref),
         // Whoever is out of a group is told nothing about it.
         _kept == null ? _loadDetails() : Future.value(false),
       ).wait;
       if (page.kept == null && !inIt && !await _loadDetails()) {
-        _leavePage();
-        return;
+        // Taken out between the two answers, perhaps: then they keep the chat.
+        page = await _api.messages(widget.ref);
+        if (page.kept == null) {
+          _leavePage();
+          return;
+        }
       }
       if (!await _open([...page.messages, ...page.replies.values])) return;
       if (!mounted || _closed) return;
@@ -668,8 +672,11 @@ class _GroupChatPageState extends State<GroupChatPage>
           _editing = null;
           _input.text = [if (_draft.isNotEmpty) _draft, words].join('\n');
         });
-        _say('Not saved: that message was deleted.');
-        _reload();
+        await _reload();
+        // Out of the group, the chat says so itself.
+        if (_kept == null && !_closed) {
+          _say('Not saved: that message was deleted.');
+        }
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -808,7 +815,8 @@ class _GroupChatPageState extends State<GroupChatPage>
   }
 
   Future<void> _openTrip(GroupMessage m) async {
-    final discuss = await openSharedTrip(context, m.trip!);
+    final discuss =
+        await openSharedTrip(context, m.trip!, canDiscuss: _kept == null);
     if (discuss && mounted && !_locked) _reply(_messages[m.id] ?? m);
   }
 

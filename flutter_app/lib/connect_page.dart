@@ -341,7 +341,7 @@ class _ConnectPageState extends State<ConnectPage> {
       _chatsKey.currentState?.refresh();
     } else if (event['type'] == 'message') {
       _chatsKey.currentState?.refresh();
-      if (_subPage != 1) {
+      if (_subPage != 1 && ConnectService.isUnread(event)) {
         final msg = event['message'] ?? {};
         // Never the payload. Sealed, it is a line of base64; unsealed while
         // the gate is shut, it is the message the gate exists to withhold --

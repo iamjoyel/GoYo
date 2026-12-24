@@ -67,6 +67,7 @@ class _TripLinkPageState extends State<TripLinkPage> {
     try {
       await _show(await _api.open(widget.token));
     } on GroupFailure catch (e) {
+      await _keepForSignIn(e);
       if (mounted && _answer == null) setState(() => _failure = e);
     } finally {
       _looking = false;
@@ -81,10 +82,17 @@ class _TripLinkPageState extends State<TripLinkPage> {
     try {
       await _show(await _api.ask(widget.token));
     } on GroupFailure catch (e) {
+      await _keepForSignIn(e);
       if (mounted) setState(() => _failure = e);
     } finally {
       if (mounted) setState(() => _asking = false);
     }
+  }
+
+  /// Their session had ended, which nobody knew until now. This page goes with
+  /// it, and the link waits as for anybody who is signed out.
+  Future<void> _keepForSignIn(GroupFailure e) async {
+    if (e.status == 401) await WaitingTripLink.hold(widget.token);
   }
 
   Future<void> _show(TripLinkAnswer answer) async {

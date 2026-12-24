@@ -159,6 +159,20 @@ void main() {
     expect(await WaitingTripLink.take(), token);
   });
 
+  testWidgets('a session that turns out to be over does not cost the link',
+      (tester) async {
+    answer = (_) => FakeGroupServer.refuse(401, 'Please sign in again.');
+    await open(tester);
+    expect(await WaitingTripLink.take(forCard: false), token);
+    // Or by the time they ask.
+    answer = (_) => state('ask');
+    await tap(tester, find.text('Try again'));
+    expect(await WaitingTripLink.take(), isNull);
+    answer = (_) => FakeGroupServer.refuse(401, 'Please sign in again.');
+    await tap(tester, find.text('Ask to connect'));
+    expect(await WaitingTripLink.take(forCard: false), token);
+  });
+
   testWidgets('no signal can be tried again', (tester) async {
     answer = (_) => throw http.ClientException('no signal');
     await open(tester);

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -139,6 +140,16 @@ void main() {
     await settle(tester);
     expect(find.text('For a week'), findsNothing);
     expect(asked, isEmpty);
+  });
+
+  test('no banner over the rest of Connect for a muted chat', () {
+    // Read as text: the page itself cannot be mounted here, for the reasons
+    // support_route_test.dart gives about the shell.
+    final source = File('lib/connect_page.dart').readAsStringSync();
+    final from = source.indexOf("event['type'] == 'message') {");
+    final banner = source.indexOf('showSnackBar', from);
+    expect(source.substring(from, banner),
+        contains('ConnectService.isUnread(event)'));
   });
 
   testWidgets('the menu fits a small phone with the largest text',
