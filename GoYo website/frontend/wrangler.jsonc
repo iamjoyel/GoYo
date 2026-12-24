@@ -5,8 +5,8 @@
   // is a static asset bundle, so point wrangler at the Vite `dist/`.
   "name": "goyo-website",
   "compatibility_date": "2026-09-09",
-  // Only the paths in run_worker_first reach this script: a shared spot's page
-  // and the two App Links / Universal Links files, which it passes through to
+  // Only the paths in run_worker_first reach this script: a shared spot's page,
+  // the page for a link to a trip, and the two App Links / Universal Links files, which it passes through to
   // the API (worker/index.js). Everything else is served from `dist/` directly.
   "main": "./worker/index.js",
   "assets": {
@@ -16,6 +16,7 @@
     "directory": "./dist",
     "run_worker_first": [
       "/p/*",
+      "/t/*",
       "/.well-known/assetlinks.json",
       "/.well-known/apple-app-site-association"
     ]
