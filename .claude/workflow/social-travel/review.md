@@ -153,3 +153,33 @@ with a test that failed before:
 - `flutter analyze`: no issues. `flutter test`: 2,510 passed, none failed (2,386 before any of this).
 - Backend at cfb5bb6: 4,373 passed, none failed or skipped.
 - Not checked: anything on a phone, which is Task 47.
+
+## PR 5 — App: trip sharing
+
+`/code-review` at high, 2026-12-24, on `feat/social-travel-4-groups-app...feat/social-travel-5-trips-app`
+(7f5f2ed). Nothing critical. Three bugs, all fixed in 62edfcb, each with a test that failed before:
+
+- A copy that came without its area cannot be planned again. A spot swiped away in
+  one vanished from the screen and stayed in the trip.
+- A copy that was changed and saved again lost its mark, so opening it later could
+  plan it around the reader's own last hotel.
+- A group's key that could not be fetched was told as "may have been sent already",
+  and nothing on the page could be changed.
+
+### Known, and left as it is
+
+- With the stay hidden there are no clock times, and some copies cannot be planned
+  again until an area and dates are chosen in Edit.
+- Once somebody has left a group they cannot stop sharing a trip there from the app.
+  Leaving says so first.
+- Older apps show a line of text in place of the card.
+
+### Checked at 62edfcb
+
+- `flutter analyze`: no issues. `flutter test`: 2,554 passed, none failed (2,510 with PR 4).
+- On an emulator against a local server with three made-up accounts, at 7f5f2ed:
+  sharing to a friend and a group, the card, the whole trip, its map, saving, editing
+  and planning a copy again, Discuss, Stop sharing, and people who may not open it;
+  groups from making one to closing it; the notices for invitations and requests;
+  a 360 x 640 screen.
+- Not checked: iOS, a real push reaching a phone, any real phone.

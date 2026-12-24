@@ -8,6 +8,8 @@
 /// Times are kept as the server wrote them. `ServerTime` is what reads one.
 library;
 
+import '../trips/shared_trip.dart';
+
 /// What the server allows (backend/social/groups.py). It is the one that holds
 /// people to it. Open invitations count as people.
 const int maxGroupPeople = 50;
@@ -293,6 +295,9 @@ class GroupMessage {
   /// was open: what this phone knew already still holds.
   final bool? liked;
 
+  /// The trip it carries, whose name [text] says too.
+  final SharedTripCard? trip;
+
   const GroupMessage({
     required this.id,
     required this.system,
@@ -310,6 +315,7 @@ class GroupMessage {
     this.replyToId,
     this.editedAt,
     this.liked,
+    this.trip,
   });
 
   static GroupMessage? fromJson(Object? raw) {
@@ -335,6 +341,7 @@ class GroupMessage {
       editedAt: _text(json['edited_at']),
       likes: _count(json['likes']),
       liked: json['liked'] is bool ? json['liked'] as bool : null,
+      trip: SharedTripCard.fromJson(json['trip']),
     );
   }
 
@@ -356,6 +363,7 @@ class GroupMessage {
         editedAt: editedAt,
         likes: likes ?? this.likes,
         liked: liked,
+        trip: trip,
       );
 }
 

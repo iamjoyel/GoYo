@@ -196,6 +196,25 @@ void main() {
     expect(find.byType(MessageBubble), findsOneWidget);
   });
 
+  testWidgets('the name of the writer begins where their message does',
+      (tester) async {
+    await server.say('Ben', 'something a good deal longer than the name');
+    await open(tester);
+    final words = find.text('something a good deal longer than the name');
+    expect(tester.getTopLeft(find.text('Ben')).dx,
+        lessThanOrEqualTo(tester.getTopLeft(words).dx));
+  });
+
+  testWidgets('held, a message stays where it was', (tester) async {
+    await server.say('Ben', 'here I am');
+    await open(tester);
+    final words = find.text('here I am');
+    final before = tester.getTopLeft(words).dx;
+    await tester.longPress(words);
+    await settle(tester);
+    expect(tester.getTopLeft(words.last).dx, closeTo(before, 8));
+  });
+
   testWidgets('older ones come as they scroll up', (tester) async {
     for (var i = 1; i <= 120; i++) {
       server.add({'text': 'message $i',

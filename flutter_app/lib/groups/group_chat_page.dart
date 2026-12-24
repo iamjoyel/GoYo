@@ -12,6 +12,8 @@ import '../services/connect_crypto.dart';
 import '../services/connect_service.dart';
 import '../services/message_filter.dart';
 import '../services/server_time.dart';
+import '../trips/shared_trip.dart';
+import '../trips/trip_actions.dart';
 import '../widgets/action_popover.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/report_reasons.dart';
@@ -209,6 +211,8 @@ class _GroupChatPageState extends State<GroupChatPage>
         !_quoted.containsKey(quote)) {
       _reloadSoon();
     }
+    // The server tells of a message even when it could not add its trip.
+    if (message.trip == null && looksLikeTrip(_said(message))) _reloadSoon();
     setState(() {
       if (_quoted.containsKey(message.id)) _quoted[message.id] = taken;
       if (known == null || _messages.containsKey(message.id)) {
@@ -704,6 +708,7 @@ class _GroupChatPageState extends State<GroupChatPage>
     final recent = m.mine && age != null && age <= _editWindow;
     final readable = _readable(m);
     final admin = _details?.group.isAdmin ?? false;
+    final trip = m.trip;
     final actions = [
       if (!m.deleted) ...[
         PopoverAction(
@@ -718,7 +723,10 @@ class _GroupChatPageState extends State<GroupChatPage>
           label: 'Reply',
           onSelected: () => _reply(m),
         ),
-        if (readable)
+        if (trip != null)
+          ...tripActions(context, trip,
+              messageId: m.id, group: true, onStopped: _reload),
+        if (readable && trip == null)
           PopoverAction(
             icon: Icons.copy_rounded,
             label: 'Copy',
@@ -727,7 +735,7 @@ class _GroupChatPageState extends State<GroupChatPage>
               _say('Copied');
             },
           ),
-        if (recent && readable)
+        if (recent && readable && trip == null)
           PopoverAction(
             icon: Icons.edit_rounded,
             label: 'Edit',
@@ -754,6 +762,11 @@ class _GroupChatPageState extends State<GroupChatPage>
         liftedRect: rect,
         liftedChild: lifted,
         actions: actions);
+  }
+
+  Future<void> _openTrip(GroupMessage m) async {
+    final discuss = await openSharedTrip(context, m.trip!);
+    if (discuss && mounted && !_locked) _reply(_messages[m.id] ?? m);
   }
 
   void _reply(GroupMessage m) {
@@ -993,6 +1006,8 @@ class _GroupChatPageState extends State<GroupChatPage>
                 name: m.sender?.name ?? 'Former member',
                 photoUrl: m.sender?.photoUrl,
                 starts: starts),
+        trip: m.trip,
+        onOpenTrip: () => _openTrip(m),
         onReply: () => _reply(m),
         onLike: () => _toggleLike(m),
         onMenu: (rect, lifted) => _actions(m, rect, lifted),
