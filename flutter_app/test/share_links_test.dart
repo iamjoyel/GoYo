@@ -4,7 +4,9 @@ import 'package:flutter_app/services/app_routing.dart';
 import 'package:flutter_app/services/app_sync.dart';
 import 'package:flutter_app/services/secure_http.dart' as http;
 import 'package:flutter_app/services/share_links.dart';
+import 'package:flutter_app/trips/trip_link_api.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Share links: only the exact shape the backend mints is accepted, every
 /// server answer maps to one outcome the sheet can explain, and an opened
@@ -171,6 +173,29 @@ void main() {
       await pumpEventQueue();
       expect(calls, 1, reason: 'the new subscription is still listening');
       await router.stop();
+    });
+
+    test('a link to a trip waits for the shell, and asks nothing', () async {
+      SharedPreferences.setMockInitialValues({});
+      const trip = 'AbCdEfGhIjKlMnOpQr-_12';
+      expect(tripTokenFromUri(Uri.parse('https://goyonders.com/t/$trip?x=1')),
+          trip);
+      for (final odd in [
+        'https://goyonders.com/t/$token',
+        'https://goyonders.com/p/$trip',
+        'https://goyonders.com/t/$trip/x',
+        'http://goyonders.com/t/$trip',
+        'https://goyonders.com.evil.test/t/$trip',
+        'https://goyonders.com:8443/t/$trip',
+      ]) {
+        expect(tripTokenFromUri(Uri.parse(odd)), isNull, reason: odd);
+      }
+      final router = ShareLinkRouter(
+          resolve: (_) async => throw StateError('not a place'));
+      await router.handle(Uri.parse('https://goyonders.com/t/$trip'));
+      expect(AppRouting.openTab.value, NotificationTarget.tripLink);
+      expect(ExploreFocus.instance.pendingPlaceId, isNull);
+      expect(await WaitingTripLink.take(forCard: false), trip);
     });
 
     test('other links are ignored without asking the server', () async {

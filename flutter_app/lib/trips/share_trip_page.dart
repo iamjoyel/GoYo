@@ -1,4 +1,4 @@
-/// Sending a copy of a trip to friends and groups.
+/// Sending a copy of a trip to friends and groups, or a link to it elsewhere.
 library;
 
 import 'package:flutter/material.dart';
@@ -12,8 +12,11 @@ import '../widgets/soft.dart';
 import '../widgets/user_avatar.dart';
 import 'shared_trip.dart';
 import 'trip_card.dart';
+import 'trip_link_api.dart';
+import 'trip_links_section.dart';
 import 'trip_share_api.dart';
 
+/// Pops with true once it was sent.
 class ShareTripPage extends StatefulWidget {
   const ShareTripPage({
     super.key,
@@ -21,6 +24,7 @@ class ShareTripPage extends StatefulWidget {
     required this.plan,
     required this.payload,
     this.coverUrl,
+    this.only,
   });
 
   final String email;
@@ -32,6 +36,9 @@ class ShareTripPage extends StatefulWidget {
 
   /// The photo the card will have, as near as this side can tell.
   final String? coverUrl;
+
+  /// The chat they came from, to send it there and nowhere else.
+  final TripChat? only;
 
   @override
   State<ShareTripPage> createState() => _ShareTripPageState();
@@ -70,7 +77,12 @@ class _ShareTripPageState extends State<ShareTripPage> {
   @override
   void initState() {
     super.initState();
-    _load();
+    final only = widget.only;
+    if (only == null) {
+      _load();
+    } else {
+      _to[only.id] = only;
+    }
   }
 
   @override
@@ -149,7 +161,7 @@ class _ShareTripPageState extends State<ShareTripPage> {
           content: Text(sent == 1 && _to.length == 1
               ? 'Shared with ${_to.values.single.name}'
               : 'Shared in $sent ${sent == 1 ? 'chat' : 'chats'}')));
-      Navigator.pop(context);
+      Navigator.pop(context, true);
       return;
     } on ConnectLockedException {
       problem = 'Unlock your messages to share this trip.';
@@ -234,7 +246,9 @@ class _ShareTripPageState extends State<ShareTripPage> {
           padding: EdgeInsets.symmetric(horizontal: gutter),
           sliver: SliverMainAxisGroup(slivers: [
             SliverToBoxAdapter(child: _header()),
-            if (failure != null)
+            if (widget.only case final only?)
+              SliverToBoxAdapter(child: _person(only))
+            else if (failure != null)
               SliverToBoxAdapter(
                 child: failure.gone
                     ? const SoftEmptyState(
@@ -365,11 +379,21 @@ class _ShareTripPageState extends State<ShareTripPage> {
               'you travel with are never shared.',
               style: GoYoType.caption),
         ),
+        // With no traveller card there is nobody to be asked as.
+        if (widget.only == null && _failure?.gone != true) ...[
+          const SizedBox(height: GoYoSpace.xl),
+          TripLinksSection(
+            enabled: title.isNotEmpty && !_sending,
+            content: (title, _includeStay),
+            make: _makeLink,
+          ),
+        ],
         const SizedBox(height: GoYoSpace.xl),
         Padding(
           padding:
               const EdgeInsets.only(left: GoYoSpace.xs, bottom: GoYoSpace.sm),
-          child: Text('Share with', style: GoYoType.strongSmall),
+          child: Text(widget.only == null ? 'Share with' : 'Sharing with',
+              style: GoYoType.strongSmall),
         ),
       ],
     );
@@ -391,31 +415,43 @@ class _ShareTripPageState extends State<ShareTripPage> {
         ),
         padding: const EdgeInsets.symmetric(
             horizontal: GoYoSpace.sm, vertical: GoYoSpace.sm + 2),
-        child: Row(
-          children: [
-            chat.groupRef == null
-                ? UserAvatar(path: chat.photoUrl, radius: 22)
-                : GroupAvatar(photoUrl: chat.photoUrl, radius: 22),
-            const SizedBox(width: GoYoSpace.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(chat.name, style: GoYoType.strong),
-                  if (chat.people case final people?)
-                    Text(peopleLine(people), style: GoYoType.caption),
-                ],
-              ),
-            ),
-            const SizedBox(width: GoYoSpace.sm),
-            Icon(
-              ticked ? Icons.check_circle_rounded : Icons.circle_outlined,
-              size: GoYoIconSize.large,
-              color: ticked ? GoYo.accent : GoYo.textMuted,
-            ),
-          ],
+        child: _person(
+          chat,
+          mark: Icon(
+            ticked ? Icons.check_circle_rounded : Icons.circle_outlined,
+            size: GoYoIconSize.large,
+            color: ticked ? GoYo.accent : GoYo.textMuted,
+          ),
         ),
       ),
     );
   }
+
+  Future<TripLink> _makeLink(String clientId) => const TripLinkApi().make(
+        clientId: clientId,
+        title: _title.text.trim(),
+        plan: widget.plan,
+        payload: widget.payload,
+        includeStay: _includeStay,
+      );
+
+  Widget _person(TripChat chat, {Widget? mark}) => Row(
+        children: [
+          chat.groupRef == null
+              ? UserAvatar(path: chat.photoUrl, radius: 22)
+              : GroupAvatar(photoUrl: chat.photoUrl, radius: 22),
+          const SizedBox(width: GoYoSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(chat.name, style: GoYoType.strong),
+                if (chat.people case final people?)
+                  Text(peopleLine(people), style: GoYoType.caption),
+              ],
+            ),
+          ),
+          if (mark != null) ...[const SizedBox(width: GoYoSpace.sm), mark],
+        ],
+      );
 }

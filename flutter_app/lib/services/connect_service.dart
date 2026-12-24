@@ -149,13 +149,14 @@ class ConnectService {
     } catch (_) {}
   }
 
-  /// Whether an event is a message for them to read. A group tells everybody in
-  /// it of everything, so theirs from another phone comes back here too, and so
-  /// do those that are not to be made anything of: from a group they muted, by
-  /// somebody they blocked, or a line the server added.
+  /// Whether an event is a message for them to read, in a chat or group they did
+  /// not mute. A group tells everybody in it of everything, so theirs from
+  /// another phone comes back here too, and so do those that are not to be made
+  /// anything of: by somebody they blocked, or a line the server added.
   static bool isUnread(Map<String, dynamic> event) {
+    if (event['quiet'] == true) return false;
     if (event['type'] == 'message') return true;
-    if (event['type'] != 'group_message' || event['quiet'] == true) return false;
+    if (event['type'] != 'group_message') return false;
     final message = event['message'];
     return message is Map &&
         message['kind'] != 'system' &&

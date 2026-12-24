@@ -11,13 +11,14 @@ import 'group_lines.dart';
 import 'group_models.dart';
 import 'group_report.dart';
 
-/// Chats and groups as one list, the latest first. [matches] are the maps
-/// `/api/connect/matches` sends.
+/// Chats, groups and [kept] ones as one list, the latest first. [matches] are
+/// the maps `/api/connect/matches` sends.
 ///
 /// With no group the chats keep the order the server gave them.
 List<Object> latestFirst(
-    List<Map<String, dynamic>> matches, List<GroupSummary> groups) {
-  if (groups.isEmpty) return matches;
+    List<Map<String, dynamic>> matches, List<GroupSummary> groups,
+    [List<KeptGroup> kept = const []]) {
+  if (groups.isEmpty && kept.isEmpty) return matches;
   final never = DateTime.fromMillisecondsSinceEpoch(0);
   final rows = <(DateTime, Object)>[
     for (final m in matches)
@@ -30,6 +31,7 @@ List<Object> latestFirst(
       ),
     for (final g in groups)
       (ServerTime.parse(g.lastMessage?.createdAt) ?? never, g),
+    for (final k in kept) (ServerTime.parse(k.leftAt) ?? never, k),
   ];
   // A sort may swap two of the same second, and the list would jump.
   final order = List.generate(rows.length, (i) => i)
@@ -72,6 +74,8 @@ class ChatListRow extends StatelessWidget {
     required this.unread,
     required this.onTap,
     this.muted = false,
+    this.over = false,
+    this.onLongPress,
   });
 
   final Widget leading;
@@ -81,13 +85,18 @@ class ChatListRow extends StatelessWidget {
 
   /// Says so, and counts what is unread in a quiet colour.
   final bool muted;
+
+  /// Nothing more will come of it, so it stands back from the others.
+  final bool over;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
     Theme.of(context);
     return SoftPressable(
       onTap: onTap,
+      onLongPress: onLongPress,
       scale: false,
       // A flat row inside the Chats group: the group is the one raised
       // surface, and a press tints the row rather than lifting it.
@@ -108,7 +117,9 @@ class ChatListRow extends StatelessWidget {
                   Text(title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: GoYoType.strong),
+                      style: over
+                          ? GoYoType.strong.copyWith(color: GoYo.textMuted)
+                          : GoYoType.strong),
                   const SizedBox(height: 2),
                   Text(
                     preview,
@@ -158,6 +169,7 @@ class GroupInvitationCard extends StatefulWidget {
     required this.onJoin,
     required this.onDecline,
     this.answering = false,
+    this.hasOldChat = false,
   });
 
   final GroupInvitation invitation;
@@ -166,6 +178,9 @@ class GroupInvitationCard extends StatefulWidget {
 
   /// Their answer is on its way, so neither button takes another.
   final bool answering;
+
+  /// They were in it before and still have that chat, which joining replaces.
+  final bool hasOldChat;
 
   @override
   State<GroupInvitationCard> createState() => _GroupInvitationCardState();
@@ -177,8 +192,13 @@ class _GroupInvitationCardState extends State<GroupInvitationCard> {
   @override
   Widget build(BuildContext context) {
     Theme.of(context);
-    final GroupInvitationCard(:invitation, :answering, :onJoin, :onDecline) =
-        widget;
+    final GroupInvitationCard(
+      :invitation,
+      :answering,
+      :hasOldChat,
+      :onJoin,
+      :onDecline
+    ) = widget;
     final by = invitation.invitedBy?.name ?? '';
     return SoftSurface(
       radius: GoYoRadius.card,
@@ -225,6 +245,13 @@ class _GroupInvitationCardState extends State<GroupInvitationCard> {
             const SoftNotice.warning(
               message: 'Someone you blocked is in this group. They would see '
                   'you and what you write.',
+            ),
+          ],
+          if (hasOldChat) ...[
+            const SizedBox(height: GoYoSpace.md),
+            const SoftNotice.info(
+              message: 'You were in this group before. If you join, the chat '
+                  'starts again and your old one goes.',
             ),
           ],
           const SizedBox(height: GoYoSpace.md),

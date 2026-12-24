@@ -25,9 +25,11 @@ void main() {
   });
 
   Future<void> open(WidgetTester tester,
-          {Size size = const Size(400, 1200), double text = 1}) =>
+          {Size size = const Size(400, 1200), double text = 1,
+          bool byLink = false}) =>
       openOver(tester,
-          () => SharedTripPage(ref: 't-1', email: 'ada@example.com'),
+          () => SharedTripPage(
+              ref: 't-1', email: 'ada@example.com', byLink: byLink),
           size: size, text: text);
 
   testWidgets('every day and stop shows, and no time is made up',
@@ -73,6 +75,30 @@ void main() {
     await open(tester);
     expect(find.text('Save'), findsNothing);
     expect(find.text('Discuss'), findsOneWidget);
+  });
+
+  testWidgets('by a link there is no chat to discuss it in', (tester) async {
+    await open(tester, byLink: true);
+    expect(find.text('Save'), findsOneWidget);
+    expect(find.byTooltip('More'), findsOneWidget);
+    expect(find.text('Discuss'), findsNothing);
+  });
+
+  testWidgets('nor anything to do with their own', (tester) async {
+    answer = () => http.Response(json.encode(tripBody(mine: true)), 200);
+    await open(tester, byLink: true);
+    expect(find.text('Skye in spring'), findsOneWidget);
+    for (final what in ['Save', 'Discuss']) {
+      expect(find.text(what), findsNothing);
+    }
+    expect(find.byTooltip('More'), findsNothing);
+  });
+
+  testWidgets('a link that ended does not speak of a chat', (tester) async {
+    answer = () => FakeGroupServer.refuse(404, 'Trip not found');
+    await open(tester, byLink: true);
+    expect(find.textContaining('The link to it was stopped'), findsOneWidget);
+    expect(find.textContaining('chat'), findsNothing);
   });
 
   testWidgets('taken back and not loaded are told apart', (tester) async {

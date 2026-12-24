@@ -12,8 +12,10 @@ import '../services/connect_crypto.dart';
 import '../services/connect_service.dart';
 import '../services/message_filter.dart';
 import '../services/server_time.dart';
+import '../trips/saved_trip_picker.dart';
 import '../trips/shared_trip.dart';
 import '../trips/trip_actions.dart';
+import '../trips/trip_share_api.dart';
 import '../widgets/action_popover.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/report_reasons.dart';
@@ -24,6 +26,7 @@ import 'group_details_page.dart';
 import 'group_lines.dart';
 import 'group_models.dart';
 import 'group_tiles.dart';
+import 'kept_group.dart';
 
 /// Words that are still on their way, or did not get there.
 class _Outgoing {
@@ -38,9 +41,12 @@ class _Outgoing {
 }
 
 class GroupChatPage extends StatefulWidget {
-  const GroupChatPage({super.key, required this.ref});
+  const GroupChatPage({super.key, required this.ref, this.kept});
 
   final String ref;
+
+  /// What the chat list knows of it when they are out of the group already.
+  final KeptGroup? kept;
 
   @override
   State<GroupChatPage> createState() => _GroupChatPageState();
@@ -54,10 +60,15 @@ class _GroupChatPageState extends State<GroupChatPage>
   static const _editWindow = Duration(minutes: 10);
 
   final _input = TextEditingController();
+  final _addKey = GlobalKey();
   final _focus = FocusNode();
   final _scroll = ScrollController();
 
   GroupDetails? _details;
+
+  /// Not null once they are out of the group: then the chat is there to read,
+  /// and nothing can be done in it. By the word of the newest page of it.
+  late KeptGroup? _kept = widget.kept;
 
   /// By number, which is the order they are shown in.
   final Map<int, GroupMessage> _messages = {};
@@ -257,19 +268,31 @@ class _GroupChatPageState extends State<GroupChatPage>
 
   Future<void> _reloadOnce() async {
     if (_closed || !mounted) return;
-    if (!ConnectCrypto.isUnlocked) {
-      _lock();
-      // The name over the panel is no secret: the list shows it.
-      await _loadDetails();
-      return;
-    }
     final gaps = _gaps;
     try {
-      final (page, _) =
-          await (_api.messages(widget.ref), _loadDetails()).wait;
+      if (!ConnectCrypto.isUnlocked) {
+        _lock();
+        // The name over the panel is no secret: the list shows it.
+        if (_kept == null && !await _loadDetails()) {
+          final page = await _api.messages(widget.ref);
+          if (mounted) setState(() => _kept = page.kept);
+        }
+        return;
+      }
+      final (page, inIt) = await (
+        _api.messages(widget.ref),
+        // Whoever is out of a group is told nothing about it.
+        _kept == null ? _loadDetails() : Future.value(false),
+      ).wait;
+      if (page.kept == null && !inIt && !await _loadDetails()) {
+        _leavePage();
+        return;
+      }
       if (!await _open([...page.messages, ...page.replies.values])) return;
       if (!mounted || _closed) return;
       setState(() {
+        if ((page.kept == null) != (_kept == null)) _startAgain();
+        _kept = page.kept;
         final oldest = page.messages.firstOrNull?.id;
         final known = _known;
         // Away for longer than a page: what lies between was never seen, so
@@ -296,7 +319,9 @@ class _GroupChatPageState extends State<GroupChatPage>
         _failure = null;
       });
       _markRead();
-    } on ParallelWaitError<(GroupPage?, void), (AsyncError?, AsyncError?)>
+    } on GroupFailure catch (e) {
+      _onFailure(e);
+    } on ParallelWaitError<(GroupPage?, bool?), (AsyncError?, AsyncError?)>
         catch (e) {
       final error = e.errors.$1?.error ?? e.errors.$2?.error;
       if (error is! GroupFailure) rethrow;
@@ -304,6 +329,19 @@ class _GroupChatPageState extends State<GroupChatPage>
     }
   }
 
+  /// They are out of the group, or in it again: what is on the page was read as
+  /// the other, and what they were doing in it is over.
+  void _startAgain() {
+    _messages.clear();
+    _quoted.clear();
+    _known = null;
+    _outbox.clear();
+    _replyingTo = _editing = null;
+    _input.clear();
+    _focus.unfocus();
+  }
+
+  /// Why the newest page did not come.
   void _onFailure(GroupFailure e) {
     if (!mounted) return;
     if (e.gone) {
@@ -318,15 +356,16 @@ class _GroupChatPageState extends State<GroupChatPage>
     });
   }
 
-  Future<void> _loadDetails() async {
+  /// False when there is no such group for them. They may still have its chat.
+  Future<bool> _loadDetails() async {
     final GroupDetails details;
     try {
       details = await _api.details(widget.ref);
     } on GroupFailure catch (e) {
-      if (e.gone) _onFailure(e);
-      return;
+      return !e.gone;
     }
     if (mounted) setState(() => _details = details);
+    return true;
   }
 
   /// From the details page, which may be closed again before it is over.
@@ -341,7 +380,7 @@ class _GroupChatPageState extends State<GroupChatPage>
     }
   }
 
-  /// They are not in the group any more, or it is closed.
+  /// There is no such group for them, nor a chat they kept of it.
   void _leavePage() {
     if (_closed) return;
     _closed = true;
@@ -392,12 +431,13 @@ class _GroupChatPageState extends State<GroupChatPage>
   String _said(GroupMessage m) {
     if (m.hidden) return groupHiddenLine;
     if (m.deleted) return groupDeletedLine;
+    if (m.changedAfter) return groupChangedLine;
     final text = m.text ?? '';
     return m.encrypted ? _words[text] ?? _notYet : text;
   }
 
   bool _readable(GroupMessage m) {
-    if (m.system || m.hidden || m.deleted) return false;
+    if (m.system || m.hidden || m.deleted || m.changedAfter) return false;
     final said = _said(m);
     return said.isNotEmpty && said != _notYet && said != _unreadable;
   }
@@ -410,6 +450,7 @@ class _GroupChatPageState extends State<GroupChatPage>
   Future<void> _markRead() async {
     final newest = _newest;
     if (newest == null || newest <= _lastRead || _locked || !mounted) return;
+    if (_kept != null) return;
     final state = WidgetsBinding.instance.lifecycleState;
     if (state != null && state != AppLifecycleState.resumed) return;
     final before = _lastRead;
@@ -448,7 +489,7 @@ class _GroupChatPageState extends State<GroupChatPage>
       });
     } on GroupFailure catch (e) {
       if (e.gone) {
-        _onFailure(e);
+        unawaited(_reload());
       } else if (mounted) {
         setState(() => _olderFailed = true);
       }
@@ -530,7 +571,7 @@ class _GroupChatPageState extends State<GroupChatPage>
           next.failed = true;
           if (!mounted) return sayUnsent();
           if (e.gone) {
-            _onFailure(e);
+            unawaited(_reload());
             return;
           }
           setState(() {});
@@ -705,25 +746,27 @@ class _GroupChatPageState extends State<GroupChatPage>
 
   void _actions(GroupMessage m, Rect rect, Widget lifted) {
     final age = ServerTime.since(m.createdAt);
-    final recent = m.mine && age != null && age <= _editWindow;
+    final over = _kept != null;
+    final recent = !over && m.mine && age != null && age <= _editWindow;
     final readable = _readable(m);
-    final admin = _details?.group.isAdmin ?? false;
+    final admin = !over && (_details?.group.isAdmin ?? false);
     final trip = m.trip;
     final actions = [
       if (!m.deleted) ...[
-        PopoverAction(
+        if (!over) PopoverAction(
           icon: m.liked == true
               ? Icons.favorite_rounded
               : Icons.favorite_border_rounded,
           label: m.liked == true ? 'Unlike' : 'Like',
           onSelected: () => _toggleLike(_messages[m.id] ?? m),
         ),
-        PopoverAction(
+        if (!over) PopoverAction(
           icon: Icons.reply_rounded,
           label: 'Reply',
           onSelected: () => _reply(m),
         ),
-        if (trip != null)
+        // Of a chat that is over, only their own is still to be opened.
+        if (trip != null && (!over || trip.mine))
           ...tripActions(context, trip,
               messageId: m.id, group: true, onStopped: _reload),
         if (readable && trip == null)
@@ -769,8 +812,25 @@ class _GroupChatPageState extends State<GroupChatPage>
     if (discuss && mounted && !_locked) _reply(_messages[m.id] ?? m);
   }
 
+  Future<void> _shareSaved() async {
+    final sent = await shareSavedTrip(context,
+        anchorKey: _addKey,
+        to: TripChat.group(widget.ref, _details?.group.name ?? 'This group',
+            photoUrl: _details?.group.photoUrl,
+            people: _details?.group.people));
+    if (!sent || !mounted) return;
+    await _reload();
+    if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  Future<void> _deleteKept(KeptGroup kept) async {
+    if (!await deleteKeptChat(context, kept) || !mounted) return;
+    _closed = true;
+    closePage(context);
+  }
+
   void _reply(GroupMessage m) {
-    if (m.deleted) return;
+    if (m.deleted || _kept != null) return;
     if (_editing != null) _endEdit();
     setState(() => _replyingTo = m);
     _focus.requestFocus();
@@ -832,14 +892,20 @@ class _GroupChatPageState extends State<GroupChatPage>
                     onPressed: () => Navigator.maybePop(context))),
           ),
           titleSpacing: GoYoSpace.md,
-          title: group == null ? null : _title(group),
+          title: _kept != null
+              ? _keptTitle(_kept!)
+              : group == null
+                  ? null
+                  : _title(group),
         ),
         body: Padding(
           padding: EdgeInsets.symmetric(horizontal: gutter),
           child: Column(
             children: [
               Expanded(child: _body()),
-              if (_loaded && !_locked && _failure == null) ...[
+              if (_kept != null)
+                _overLine(_kept!)
+              else if (_loaded && !_locked && _failure == null) ...[
                 if (_replyingTo != null || _editing != null) _aboveComposer(),
                 _composer(),
               ],
@@ -849,6 +915,10 @@ class _GroupChatPageState extends State<GroupChatPage>
       ),
     );
   }
+
+  /// Leads nowhere: who is in it, and all else about it, is not theirs to see.
+  Widget _keptTitle(KeptGroup kept) =>
+      _titleRow(null, kept.name, kept.how, trailing: const []);
 
   Widget _title(GroupSummary group) => SoftPressable(
         semanticLabel: '${group.name}, ${peopleLine(group.people)}. '
@@ -870,27 +940,66 @@ class _GroupChatPageState extends State<GroupChatPage>
         builder: (context, s) => AnimatedOpacity(
           duration: GoYoMotion.press,
           opacity: s.pressed ? 0.6 : 1,
-          child: Row(
-            children: [
-              GroupAvatar(photoUrl: group.photoUrl, radius: 18),
-              const SizedBox(width: GoYoSpace.sm + 2),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(group.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoYoType.heading),
-                    Text(peopleLine(group.people),
-                        maxLines: 1, style: GoYoType.caption),
-                  ],
-                ),
-              ),
+          child: _titleRow(
+            group.photoUrl,
+            group.name,
+            peopleLine(group.people),
+            trailing: [
               Icon(Icons.chevron_right_rounded,
                   size: GoYoIconSize.regular, color: GoYo.textMuted),
               const SizedBox(width: GoYoSpace.md),
             ],
+          ),
+        ),
+      );
+
+  Widget _titleRow(String? photoUrl, String name, String line,
+          {required List<Widget> trailing}) =>
+      Row(
+        children: [
+          GroupAvatar(photoUrl: photoUrl, radius: 18),
+          const SizedBox(width: GoYoSpace.sm + 2),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoYoType.heading),
+                Text(line, maxLines: 1, style: GoYoType.caption),
+              ],
+            ),
+          ),
+          ...trailing,
+        ],
+      );
+
+  /// Where the text bar was. Also over a locked chat: what it says is no
+  /// secret, and it can be deleted without being read.
+  Widget _overLine(KeptGroup kept) => SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          // With large text it scrolls, and leaves the chat its room.
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.4),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: Column(children: [
+              Text(
+                '${kept.removed ? 'You were removed from' : 'You left'} this '
+                'group. You can read the chat up to then.',
+                textAlign: TextAlign.center,
+                style: GoYoType.subtle,
+              ),
+              SoftButton.tertiary(
+                label: 'Delete chat',
+                icon: Icons.delete_outline_rounded,
+                compact: true,
+                danger: true,
+                onPressed: () => _deleteKept(kept),
+              ),
+            ]),
           ),
         ),
       );
@@ -1008,8 +1117,8 @@ class _GroupChatPageState extends State<GroupChatPage>
                 starts: starts),
         trip: m.trip,
         onOpenTrip: () => _openTrip(m),
-        onReply: () => _reply(m),
-        onLike: () => _toggleLike(m),
+        onReply: _kept != null ? null : () => _reply(m),
+        onLike: _kept != null ? null : () => _toggleLike(m),
         onMenu: (rect, lifted) => _actions(m, rect, lifted),
       );
     }
@@ -1115,9 +1224,19 @@ class _GroupChatPageState extends State<GroupChatPage>
   Widget _composer() => SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 12, 12),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
           child: Row(
             children: [
+              if (_editing == null) ...[
+                SoftIconButton(
+                  key: _addKey,
+                  icon: Icons.add_rounded,
+                  tooltip: 'Share a saved trip',
+                  circle: true,
+                  onPressed: _shareSaved,
+                ),
+                const SizedBox(width: 8),
+              ],
               Expanded(
                 child: TextField(
                   controller: _input,

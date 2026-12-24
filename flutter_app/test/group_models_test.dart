@@ -110,10 +110,44 @@ void main() {
         'messages': [_message],
         'replies': {'4': {..._message, 'id': 4}},
         'has_more': true, 'last_read_id': 9,
-      })!;
+      }, 'g-1')!;
       expect(page.messages.single.id, 9);
       expect(page.replies.keys, [4]);
-      expect((page.hasMore, page.lastReadId), (true, 9));
+      expect((page.hasMore, page.lastReadId, page.kept), (true, 9, null));
+    });
+
+    test('a chat they kept', () async {
+      const row = {'ref': 'g-3', 'name': 'Uist', 'how': 'left',
+        'left_at': '2026-12-22 10:00:00', 'last_message': {'id': 3}};
+      answer({
+        'groups': [], 'invitations': [],
+        'kept': [row, {...row, 'ref': 'g-4', 'how': 'removed'}, {'ref': ''},
+          'odd'],
+      });
+      expect([for (final k in (await api.list()).kept)
+        (k.ref, k.name, k.how, k.leftAt)], [
+        ('g-3', 'Uist', 'You left', '2026-12-22 10:00:00'),
+        ('g-4', 'Uist', 'You were removed', '2026-12-22 10:00:00'),
+      ]);
+      // As a server from before them answers.
+      answer({'groups': [], 'invitations': []});
+      expect((await api.list()).kept, isEmpty);
+
+      final page = GroupPage.fromJson({
+        'messages': [{..._message, 'changed_after': true, 'text': null}],
+        'kept': {'name': 'Uist', 'how': 'removed', 'left_at': 'x'},
+      }, 'g-3')!;
+      expect((page.kept!.ref, page.kept!.name, page.kept!.removed),
+          ('g-3', 'Uist', true));
+      expect(page.messages.single.changedAfter, isTrue);
+      expect(page.messages.single.withLiked(false).changedAfter, isTrue);
+    });
+
+    test('deleting one that is gone already is as good', () async {
+      answer({'detail': 'Group not found'}, status: 404);
+      await api.deleteKept('g-3');
+      answer({'detail': 'x'}, status: 503);
+      await expectLater(api.deleteKept('g-3'), throwsA(isA<GroupFailure>()));
     });
 
     test('a missing or a wrong field never throws', () {
@@ -129,7 +163,10 @@ void main() {
         (_details['members'] as List).first as Map<String, Object?>:
             GroupMember.fromJson,
         const {'messages': [_message], 'replies': {'4': _message},
-          'has_more': true, 'last_read_id': 9}: GroupPage.fromJson,
+          'has_more': true, 'last_read_id': 9, 'kept': {'name': 'Uist'}}:
+            (json) => GroupPage.fromJson(json, 'g-1'),
+        const {'ref': 'g-3', 'name': 'Uist', 'how': 'left', 'left_at': 'x'}:
+            KeptGroup.fromJson,
       };
       for (final MapEntry(key: whole, value: read) in readers.entries) {
         for (final field in whole.keys) {
@@ -150,7 +187,8 @@ void main() {
       final list = await api.list();
       expect([for (final g in list.groups) g.ref], ['g-1']);
       expect([for (final i in list.invitations) i.ref], ['g-2']);
-      expect(GroupPage.fromJson({'messages': [{'text': 'no id'}, _message]})!
+      expect(GroupPage.fromJson(
+              {'messages': [{'text': 'no id'}, _message]}, 'g-1')!
           .messages.single.id, 9);
     });
   });
@@ -241,6 +279,7 @@ void main() {
       (() => api.accept('g-1'), 'POST', '/g-1/accept', null),
       (() => api.decline('g-1'), 'POST', '/g-1/decline', null),
       (() => api.leave('g-1'), 'POST', '/g-1/leave', <String, Object?>{}),
+      (() => api.deleteKept('g-1'), 'DELETE', '/g-1/kept', null),
       (() => api.leave('g-1', successorId: 'u-1'), 'POST', '/g-1/leave',
         {'successor_id': 'u-1'}),
       (() => api.removeMember('g-1', 'u-1'), 'DELETE', '/g-1/members/u-1',

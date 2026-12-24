@@ -1044,6 +1044,33 @@ void main() {
       });
     }
 
+    testWidgets('a connection that began with a link opens the trip',
+        (tester) async {
+      var opened = 0;
+      await openWith(
+        tester,
+        [
+          {
+            ...supportRow(11, ''),
+            'type': 'match',
+            'payload': {'match_id': 42, 'trip_ref': 't-1',
+              'other': {'first_name': 'Asha'}},
+          },
+        ],
+        onOpenConnect: () => opened++,
+      );
+      expect(find.text('You and Asha are now connected. Open the trip they '
+          'shared.'), findsOneWidget);
+      await tester.tap(find.text('New connection'));
+      await settle(tester);
+      await settle(tester);
+      expect(opened, 0);
+      expect(find.text('New connection'), findsNothing);
+      expect(AppRouting.openTab.value, NotificationTarget.sharedTrip);
+      expect(AppRouting.takeTrip(), 't-1');
+      AppRouting.consumeTab();
+    });
+
     testWidgets('a shared trip says so and opens its chat', (tester) async {
       var opened = 0;
       await openWith(

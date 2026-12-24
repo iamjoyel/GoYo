@@ -91,6 +91,7 @@
                     android:scheme="https"
                     android:host="goyonders.com"
                     android:pathPrefix="/p/" />
+                <data android:pathPrefix="/t/" />
             </intent-filter>
         </activity>
 

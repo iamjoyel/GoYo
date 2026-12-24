@@ -20,6 +20,13 @@ class FakeGroupServer {
   String name = 'Skye';
   String? photo;
   bool muted = false;
+
+  /// 'left' or 'removed' once Ada is out of it: she still has its chat, and
+  /// every other question about it is answered as if there were none.
+  String? out;
+
+  /// What they called it when she went. It may be another by now.
+  String nameThen = 'Skye';
   bool blockedCy = false;
   List<Map<String, Object?>> others = [
     person('u-ben', 'Ben'),
@@ -132,6 +139,11 @@ class FakeGroupServer {
     bodies.add(body);
     final other = instead?.call(what);
     if (other != null) return other;
+    if (out != null &&
+        !const {'GET /messages', 'POST /key', 'DELETE /kept'}.contains(what) &&
+        !(request.method == 'POST' && path.endsWith('/report'))) {
+      return refuse(404, 'Group not found');
+    }
 
     if (what == 'GET ') {
       return _ok({
@@ -168,7 +180,11 @@ class FakeGroupServer {
                   .firstWhere((q) => q['id'] == m['reply_to_id']),
         },
         'has_more': page.length < seen.length,
-        'last_read_id': lastRead,
+        'last_read_id': out == null ? lastRead : null,
+        if (out != null)
+          'kept': {
+            'name': nameThen, 'how': out, 'left_at': '2026-12-02 10:00:00',
+          },
       });
     }
     if (what == 'POST /messages') {

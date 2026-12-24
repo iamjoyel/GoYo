@@ -27,6 +27,8 @@ void main() {
   late List<Map<String, Object?>> matches;
   late List<Map<String, Object?>> groups;
   late List<Map<String, Object?>> invitations;
+  late List<Map<String, Object?>> kept;
+  late List<Map<String, Object?>> liked;
   late bool groupsDown;
   late bool matchesDown;
   final asked = <String>[];
@@ -62,6 +64,8 @@ void main() {
     matches = [];
     groups = [];
     invitations = [];
+    kept = [];
+    liked = [];
     groupsDown = matchesDown = false;
     slowGroups = slowChats = null;
     asked.clear();
@@ -72,7 +76,10 @@ void main() {
         await slowGroups?.call();
         if (groupsDown) throw http.ClientException('no signal');
         return http.Response(
-            json.encode({'groups': groups, 'invitations': invitations}), 200);
+            json.encode({
+              'groups': groups, 'invitations': invitations, 'kept': kept,
+            }),
+            200);
       }
       return server.answer(request);
     });
@@ -91,7 +98,7 @@ void main() {
       if (what == 'matches' && matchesDown) return http.Response('', 500);
       return http.Response(
           json.encode({
-            'matches': matches, 'intros': [], 'profiles': [],
+            'matches': matches, 'intros': [], 'profiles': liked,
           }),
           200);
     });
@@ -119,6 +126,26 @@ void main() {
     await tester.tap(find.text('Skye'));
     await settle(tester);
     expect(find.byType(GroupChatPage), findsOneWidget);
+  });
+
+  testWidgets('who asked by a link to a trip is marked, and says so',
+      (tester) async {
+    liked = [
+      for (final (i, name) in ['Dee', 'Eve'].indexed)
+        {'id': 'u-$i', 'display_name': name, 'images': {},
+          if (i == 0) 'wants_trip': true},
+    ];
+    await open(tester);
+    expect(find.byIcon(Icons.map_rounded), findsOneWidget);
+    final said = tester.ensureSemantics();
+    expect(find.bySemanticsLabel(RegExp('^Dee wants to open your trip')),
+        findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Eve liked you')), findsOneWidget);
+    said.dispose();
+    await tester.tap(find.text('Dee'));
+    await settle(tester);
+    expect(find.textContaining('Wants to open your trip.'), findsOneWidget);
+    expect(find.text('Connect'), findsOneWidget);
   });
 
   testWidgets('with nothing at all it says so, and offers a group',
@@ -157,6 +184,81 @@ void main() {
         'invited_by': {'public_id': 'u-ben', 'name': 'Ben'},
         'has_blocked': blocked,
       };
+
+  Map<String, Object?> old(String name, String at, {String how = 'left'}) =>
+      {'ref': 'g-1', 'name': name, 'how': how, 'left_at': at};
+
+  testWidgets('one they left stays in its place, to read', (tester) async {
+    matches = [
+      match('Ben', '2026-12-03 10:00:00'),
+      match('Dee', '2026-12-01 10:00:00'),
+    ];
+    kept = [old('Skye', '2026-12-02 10:00:00')];
+    server.out = 'left';
+    await server.say('Ben', 'castle at six?');
+    await open(tester);
+    expect(top(tester, 'Ben'), lessThan(top(tester, 'Skye')));
+    expect(top(tester, 'Skye'), lessThan(top(tester, 'Dee')));
+    expect(find.text('You left'), findsOneWidget);
+    await tester.tap(find.text('Skye'));
+    await tester.pump();
+    await tester.runAsync(() => pumpEventQueue(times: 3));
+    await settle(tester);
+    expect(find.text('castle at six?'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(server.asked, isNot(contains('GET ')));
+  });
+
+  testWidgets('it is deleted by holding it, asked first', (tester) async {
+    kept = [old('Skye', '2026-12-02 10:00:00', how: 'removed')];
+    await open(tester);
+    expect(find.text('You were removed'), findsOneWidget);
+    Future<void> tap(String what) async {
+      await tester.tap(find.text(what));
+      await settle(tester);
+    }
+
+    await tester.longPress(find.text('Skye'));
+    await settle(tester);
+    await tap('Delete chat');
+    await tap('Cancel');
+    expect(server.asked, isEmpty);
+
+    server.instead = (what) => what == 'DELETE /kept'
+        ? FakeGroupServer.refuse(503, 'Try again in a moment.')
+        : null;
+    await tester.longPress(find.text('Skye'));
+    await settle(tester);
+    await tap('Delete chat');
+    await tap('Delete');
+    expect(find.text('Not deleted. Try again in a moment.'), findsOneWidget);
+    expect(find.text('Skye'), findsOneWidget);
+
+    server.instead = (_) {
+      kept = [];
+      return null;
+    };
+    await tester.longPress(find.text('Skye'));
+    await settle(tester);
+    await tap('Delete chat');
+    await tap('Delete');
+    expect(find.text('Skye'), findsNothing);
+    expect(find.text('No chats yet'), findsOneWidget);
+  });
+
+  testWidgets('an invitation back says what joining does to the old chat',
+      (tester) async {
+    invitations = [invitation()];
+    kept = [old('Goa then', '2026-12-02 10:00:00')];
+    await open(tester);
+    expect(find.textContaining('You were in this group before'),
+        findsOneWidget);
+    expect(find.text('Goa then'), findsOneWidget);
+    kept = [{...kept.single, 'ref': 'g-9'}];
+    await tester.pumpWidget(const SizedBox());
+    await open(tester);
+    expect(find.textContaining('You were in this group before'), findsNothing);
+  });
 
   testWidgets('an invitation is accepted, and the group opens',
       (tester) async {
@@ -202,6 +304,7 @@ void main() {
     invitations = [invitation(blocked: true)];
     matches = [match('Maximiliana-Alexandrina Featherstonehaugh', null)];
     groups = [group('A' * 60, '2026-12-02 10:00:00', unread: 120)];
+    kept = [old('B' * 60, '2026-12-01 10:00:00', how: 'removed')];
     await open(tester, size: const Size(360, 1000), text: 3);
     expect(tester.takeException(), isNull);
     await tester.drag(find.byType(ListView), const Offset(0, -1500));

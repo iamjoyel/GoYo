@@ -40,6 +40,15 @@ void main() {
     expect(service.unreadCount.value, 2);
   });
 
+  test('one in a chat they muted arrives, and does not count', () async {
+    final frames = [
+      {'type': 'message', 'match_id': 7, 'quiet': true, 'message': {'id': 1}},
+      {'type': 'message', 'match_id': 8, 'quiet': false, 'message': {'id': 2}},
+    ];
+    expect(await hear(frames), frames);
+    expect(service.unreadCount.value, 1);
+  });
+
   test('what is not one to read is passed on and does not count', () async {
     final frames = [
       {'type': 'match', 'match_id': 7},

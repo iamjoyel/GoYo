@@ -141,6 +141,42 @@ class GroupSummary {
   }
 }
 
+/// A group this traveller is out of, whose chat they still have to read, as far
+/// as they were in it. Nothing in it is about the group as it is now.
+class KeptGroup {
+  final String ref;
+
+  /// What it was called when they went.
+  final String name;
+
+  /// An admin took them out, and they did not go by themselves.
+  final bool removed;
+  final String leftAt;
+
+  const KeptGroup({
+    required this.ref,
+    required this.name,
+    required this.removed,
+    required this.leftAt,
+  });
+
+  /// "You left", as the last line of the chat says too.
+  String get how => removed ? 'You were removed' : 'You left';
+
+  /// From the list, or with [ref] from a page of the chat.
+  static KeptGroup? fromJson(Object? raw, {String? ref}) {
+    final json = _object(raw);
+    final its = ref ?? _str(json?['ref']);
+    if (json == null || its.isEmpty) return null;
+    return KeptGroup(
+      ref: its,
+      name: _text(json['name']) ?? 'Group',
+      removed: json['how'] == 'removed',
+      leftAt: _str(json['left_at']),
+    );
+  }
+}
+
 /// A group this traveller is invited to and has yet to answer.
 class GroupInvitation {
   final String ref;
@@ -187,7 +223,14 @@ class GroupList {
   final List<GroupSummary> groups;
   final List<GroupInvitation> invitations;
 
-  const GroupList({required this.groups, required this.invitations});
+  /// Those they are out of and still have the chat of.
+  final List<KeptGroup> kept;
+
+  const GroupList({
+    required this.groups,
+    required this.invitations,
+    this.kept = const [],
+  });
 }
 
 class GroupMember {
@@ -282,6 +325,10 @@ class GroupMessage {
   /// By somebody this traveller blocked: nothing of it is sent.
   final bool hidden;
 
+  /// Changed after this traveller was out of the group, so neither the old
+  /// words nor the new ones are sent.
+  final bool changedAfter;
+
   /// What this phone called it when it sent it. Only on one's own.
   final String? clientId;
 
@@ -316,6 +363,7 @@ class GroupMessage {
     this.editedAt,
     this.liked,
     this.trip,
+    this.changedAfter = false,
   });
 
   static GroupMessage? fromJson(Object? raw) {
@@ -342,6 +390,7 @@ class GroupMessage {
       likes: _count(json['likes']),
       liked: json['liked'] is bool ? json['liked'] as bool : null,
       trip: SharedTripCard.fromJson(json['trip']),
+      changedAfter: json['changed_after'] == true,
     );
   }
 
@@ -364,6 +413,7 @@ class GroupMessage {
         likes: likes ?? this.likes,
         liked: liked,
         trip: trip,
+        changedAfter: changedAfter,
       );
 }
 
@@ -378,16 +428,21 @@ class GroupPage {
   final bool hasMore;
   final int? lastReadId;
 
+  /// Not null when they are out of the group, and these are the messages they
+  /// kept.
+  final KeptGroup? kept;
+
   const GroupPage({
     required this.messages,
     required this.replies,
     required this.hasMore,
     this.lastReadId,
+    this.kept,
   });
 
   /// Null when there is no list of messages in it: that is an answer nothing
   /// can be read from, and not a chat with nothing in it.
-  static GroupPage? fromJson(Map<String, dynamic> json) {
+  static GroupPage? fromJson(Map<String, dynamic> json, String ref) {
     if (json['messages'] is! List) return null;
     final replies = _object(json['replies']) ?? const {};
     return GroupPage(
@@ -398,6 +453,7 @@ class GroupPage {
       },
       hasMore: json['has_more'] == true,
       lastReadId: _id(json['last_read_id']),
+      kept: KeptGroup.fromJson(json['kept'], ref: ref),
     );
   }
 }

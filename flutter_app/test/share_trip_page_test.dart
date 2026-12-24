@@ -57,6 +57,9 @@ void main() {
                 }),
                 200);
       }
+      if (path == '/api/connect/trip-links') {
+        return http.Response(json.encode({'links': []}), 200);
+      }
       if (path == '/api/connect/trips') {
         sent.add(json.decode(request.body) as Map<String, dynamic>);
         if (answers.isNotEmpty) return answers.removeAt(0)();
@@ -92,7 +95,7 @@ void main() {
   testWidgets('what scrolls reaches both edges of the screen', (tester) async {
     await open(tester);
     expect(tester.getSize(find.byType(CustomScrollView)).width, 400);
-    expect(tester.getTopLeft(find.byType(SoftGroup)).dx, greaterThan(15));
+    expect(tester.getTopLeft(find.byType(SoftGroup).first).dx, greaterThan(15));
   });
 
   testWidgets('it goes to a friend, without the stay', (tester) async {

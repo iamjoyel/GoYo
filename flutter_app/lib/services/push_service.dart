@@ -127,6 +127,7 @@ class PushService {
       message.data['match_id']?.toString(),
       kind: message.data['kind'],
       ref: message.data['ref'],
+      tripRef: message.data['trip_ref'],
     );
     if (target != NotificationTarget.stay) {
       AppRouting.openTab.value = target;

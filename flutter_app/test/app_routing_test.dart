@@ -253,6 +253,26 @@ void main() {
     });
   });
 
+  test('a connection that began with a link to a trip opens the trip', () {
+    addTearDown(AppRouting.takeTrip);
+    expect(AppRouting.openFromNotification('match', '7', tripRef: 't-1'),
+        NotificationTarget.sharedTrip);
+    expect(AppRouting.openChatMatchId.value, isNull);
+    expect(AppRouting.takeTrip(), 't-1');
+    expect(AppRouting.takeTrip(), isNull);
+    for (final odd in [null, '', 7]) {
+      expect(AppRouting.openFromNotification('match', '7', tripRef: odd),
+          NotificationTarget.connect);
+      expect(AppRouting.openChatMatchId.value, 7);
+      AppRouting.consumeChat();
+    }
+    // Only a new connection carries one.
+    expect(AppRouting.openFromNotification('message', '7', tripRef: 't-1'),
+        NotificationTarget.connect);
+    AppRouting.consumeChat();
+    expect(AppRouting.takeTrip(), isNull);
+  });
+
   test('no notification type leads to the share-link Explore target', () {
     for (final type in ['match', 'message', 'intro', 'place_rejected', 'team', 'explore', null]) {
       expect(AppRouting.openFromNotification(type, 1),
