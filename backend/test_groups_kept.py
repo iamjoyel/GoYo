@@ -46,7 +46,8 @@ from test_groups_api import (  # noqa: E402,F401
 from test_groups_deletion import (  # noqa: E402,F401
     _ask_deletion, _emptied_for, _erase, _rows_of, anywhere)
 from test_groups_notify import _bells, told  # noqa: E402,F401
-from test_groups_reports import _moderate, _report, _report_group  # noqa: E402
+from test_groups_reports import (  # noqa: E402,F401
+    _clean_reports, _moderate, _report, _report_group)
 
 
 def teardown_module(module):
