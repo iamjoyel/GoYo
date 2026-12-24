@@ -162,7 +162,7 @@ def test_message_reaches_everybody_in_the_group_and_nobody_else(db, told):
     for person in c.inside:
         (event,) = [e for who, e in told.events("group_message")
                     if who == person.email]
-        assert event == {"ref": c.group.ref,
+        assert event == {"ref": c.group.ref, "quiet": False,
                          "message": _page(person, c.group)["messages"][-1]}
         assert event["message"]["mine"] == (person is c.ben)
         assert event["message"]["client_id"] == (
@@ -253,7 +253,9 @@ def test_message_to_somebody_who_muted_the_group_sends_no_push(db, told):
     assert told.live == []                       # nobody is told of a mute
     _sent(_talk(c.asha, c.group))
     assert told.pushes == []
-    assert told.heard("group_message") == _of(*c.inside)
+    # The open app is told, and that it is not to make anything of it.
+    assert {who: e["quiet"] for who, e in told.events("group_message")} == {
+        c.asha.email: False, c.ben.email: True, c.cy.email: True}
     assert _with_bell(db, "group_message", *c.inside) == _of(c.ben, c.cy)
     # Ben's has ended since.
     _set_member(db, c.group, c.ben, muted_until=(
@@ -331,10 +333,7 @@ def test_message_reaches_the_open_app_of_a_real_socket(db):
     with client.websocket_connect(f"/ws/connect/{mixed}") as socket:
         socket.send_text(json.dumps(
             {"token": main.create_session_token(mixed)}))
-        until = time.time() + 10
-        while mixed.lower() not in main._connect_ws.online_emails:
-            assert time.time() < until, "the socket never registered"
-            time.sleep(0.02)
+        assert socket.receive_json() == {"type": "ready"}
         said = _sent(_talk(asha, group))
         # Behind it, so that a message that never comes fails and not hangs.
         main._connect_ws.push(mixed.lower(), {"type": "nothing came"})

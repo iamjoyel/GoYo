@@ -192,7 +192,7 @@ case from before cases can still reach its owner; the owner's purge passes
 
 ### Group chat (social-travel PR 1, 2026-12-23)
 
-No app shows groups yet; that follows in its own PR. Trip sharing is below. Design and plan: `.claude/workflow/social-travel/`. In `main.py` every
+The app's side is in §3 under the same name. Trip sharing is below. Design and plan: `.claude/workflow/social-travel/`. In `main.py` every
 part is a section headed `# ── Groups: …`; find them by that, not by line.
 
 | Section | What is there |
@@ -221,6 +221,8 @@ part is a section headed `# ── Groups: …`; find them by that, not by line.
 - **Older apps:** pushes say `type: "intro"` plus `kind` and `ref`; bell rows are
   `type: "admin"` plus `kind`; live events are `group_message`,
   `group_message_changed`, `group_changed`, `group_invite`, never `message`.
+  `group_message` says `quiet` when this member muted the group. Every
+  connection is first told `ready`, so that a page reads again.
 - In tests, `conftest.py` runs the notices inline.
 
 ### Shared trips (social-travel PR 2, 2026-12-23)
@@ -436,7 +438,7 @@ Pages (root of `lib/`), largest first:
 
 | File | Lines | What it is |
 |---|---|---|
-| `connect_page.dart` | 6157 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
+| `connect_page.dart` | 6314 | Traveller matching: discover/swipe, intros, matches, encrypted chat (largest file) |
 | `saved_page.dart` | 3885 | Itinerary tab + saved-places grid: day timeline, drag-reorder, travel badges |
 | `explore_page.dart` | 3854 | Map explore (flutter_map, OSM tiles), token-prefix search refined by the server's typo-tolerant `/places/fuzzy` (prefix matches always shown, typos added), category chips, min-rating filter, live GPS puck; past the map's floor (zoom 4) the map and the **globe are one Earth** (2026-12-07, `widgets/globe_view.dart`): a pointer `Listener` round the map feeds `PinchPastFloor`, and once `GlobeAssets.readyFor` the floor the Earth surface takes over from the map's own picture (`takeOver`/`pinchTo`/`settle`); at the floor `_onGlobeFloor` moves the map exactly under the surface (`_moveMapForGlobe`, guarded) and the surface stays over it until `MapTileWatch` (the TileLayer's `tileBuilder`) says the map's tiles have landed, 800 ms at most; `_onMapEvent` (MapOptions.onMapEvent) flies the surface to any `mapController` move (`_flyGlobeTo`, then `_mapGoOn` to the target zoom), so search, deep links, Share Place, my location and fit-all need no globe code of their own; light status-bar icons only where `showsSpaceAlong`; the map's long press does nothing while the surface is engaged or up; pins at the floor are chosen at the floor exactly, so the map and the surface leave out the same hidden ones (`services/pin_overlap.dart`) |
 | `home_page.dart` | 2469 | Home feed: highlights, upcoming-trip card, top destinations |
@@ -701,7 +703,32 @@ follows the state; and evidence is never checked by `PhotoSafety` on the phone,
 because a picture of explicit content is the point of an explicit-content
 report (the server skips it too).
 
-`test/` — 192 test files (the count read 105 until 2026-12-05, long out of date) plus
+### Group chat, in the app (social-travel PR 4, 2026-12-23)
+
+Needs the server of §2 "Group chat"; without it the Chats list says that groups
+could not be loaded.
+
+| `lib/groups/` | What it does |
+|---|---|
+| `group_models.dart` · `group_api.dart` | Typed answers (every `fromJson` is total) and every call. All failures are a `GroupFailure` with a sentence to show: `offline`, `gone` (404), `keyChanged` |
+| `group_chat_page.dart` | The chat, a reversed list. Newest 50, older on scroll; `_reload` runs one at a time; an outbox sends in order, and one that failed stays with the same `client_id`. A 404 closes the page and says why |
+| `group_details_page.dart` | People, roles, invitations, name, photo, mute, report, leave (the only admin names a successor), close. Opened from the chat only, which it tells through `onLeaving` |
+| `create_group_page.dart` · `friend_picker.dart` · `group_photo.dart` | One `client_id` per page. After a lost answer it compares with the group that was made and puts right what they changed since |
+| `close_page.dart` | `closePage` pops down to and including one page, and does nothing once that page is gone. For a page that ends when an answer comes, which can be after Back |
+| `group_tiles.dart` · `group_lines.dart` | `ChatListRow` (one-to-one chats use it too), the invitation card, `latestFirst`; what a system line and a preview say |
+
+- Keys: `ConnectCrypto.encryptGroup` / `decryptGroup` / `refreshGroupKey`. They
+  throw where the one-to-one ones answer null: a group's words are never sent
+  readable. On `key_changed` the page fetches the key and sends once more.
+- Live: pages listen to `ConnectService.events` and wait `ConnectService.burst`
+  before reading again. A push opens a group through `AppRouting.openGroupRef`.
+- Chats read themselves again on every `ready` and change, so an answer can be
+  older than the screen. Both chats keep what came since, and look a message up
+  by its id before changing it: a read replaces the maps.
+- `MessageBubble(author:)` is the only difference between the two chats' bubbles.
+- Tests share `test/fake_group_server.dart`, one group that keeps what it is sent.
+
+`test/` — 197 test files (the count read 105 until 2026-12-05, long out of date) plus
 `flutter_test_config.dart`, `test/support/contrast.dart` and `test/fixtures/`.
 
 ---

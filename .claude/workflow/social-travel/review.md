@@ -121,3 +121,35 @@ The reviews of the two tasks found these, all fixed in 664c8af and e263000:
 - Admin panel: lint clean, 523 passed (474 before), production build ok.
 - By hand in a browser against a local server, at 89aa207: the report window, the
   evidence, all three actions, a read-only admin, and 375 px width.
+
+## PR 4 — App: groups
+
+`/code-review` at high, 2026-12-23, on `feat/social-travel-3-admin...feat/social-travel-4-groups-app`
+(cfb5bb6). It found 15 bugs, none of them critical. All are fixed in 4011f03, each
+with a test that failed before:
+
+- Reading a chat again could drop a message, show it twice, or put back words that
+  had been edited or deleted. Five findings, in both kinds of chat.
+- A group opened from a notification with the app closed could stay locked, and
+  Unlock did nothing.
+- Older messages could not be reached when a live one came before the first page.
+- Back during Leave left a dead chat open; Back during an invitation closed one
+  page too many.
+- The Chats list waited for every group's key, could be starved by a lively group,
+  and read four lists again behind an open chat.
+- What was changed after a create that got no clear answer was lost.
+- An unsent message, an edit of a deleted message and a report from a closed
+  group were not told of.
+
+### Known, and left as it is
+
+- Without the new server the Chats list says that groups could not be loaded, so
+  the server has to be deployed first.
+- A photo in the group's details and one in a report are the only pictures: groups
+  take words only.
+
+### Checked at 4011f03
+
+- `flutter analyze`: no issues. `flutter test`: 2,510 passed, none failed (2,386 before any of this).
+- Backend at cfb5bb6: 4,373 passed, none failed or skipped.
+- Not checked: anything on a phone, which is Task 47.

@@ -328,7 +328,11 @@ void main() {
       }
     }
 
-    Future<void> pumpHome(WidgetTester tester, {bool active = false}) async {
+    Future<void> pumpHome(
+      WidgetTester tester, {
+      bool active = false,
+      VoidCallback? onOpenConnect,
+    }) async {
       tester.view.physicalSize = const Size(412, 1000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -340,7 +344,9 @@ void main() {
           ),
           // Not active unless a test needs the 30-second poll; the poll
           // itself is ForegroundPoller's own business.
-          home: Scaffold(body: HomePage(active: active)),
+          home: Scaffold(
+            body: HomePage(active: active, onOpenConnect: onOpenConnect),
+          ),
         ),
       );
       await settle(tester);
@@ -894,15 +900,16 @@ void main() {
     /// Home with [list] in the bell and its sheet open.
     Future<void> openWith(
       WidgetTester tester,
-      List<Map<String, dynamic>> list,
-    ) async {
+      List<Map<String, dynamic>> list, {
+      VoidCallback? onOpenConnect,
+    }) async {
       seed();
       serve(
         notifs: ok(bell(list)),
         updates: ok(noUpdates),
         home: ok(lastFeed),
       );
-      await pumpHome(tester);
+      await pumpHome(tester, onOpenConnect: onOpenConnect);
       await openSheet(tester, 'Notifications, ${list.length} new');
     }
 
@@ -996,6 +1003,66 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
+    });
+
+    for (final (kind, title, says, icon) in [
+      ('group_message', 'New group message',
+        'You have a new message in a group.', Icons.forum_rounded),
+      ('group_invite', 'Group invitation',
+        'You have been invited to a group.', Icons.group_add_rounded),
+      ('connection_request', 'New connection request',
+        'Someone would like to connect with you.', Icons.person_add_rounded),
+    ]) {
+      testWidgets('$kind says what it is and leads to Connect', (tester) async {
+        var opened = 0;
+        await openWith(
+          tester,
+          [
+            // The body is for an app that does not know the kind.
+            supportRow(11, title, kind: kind, ref: 'g-1',
+                extra: const {'body': 'Update GoYo to see it.'}),
+          ],
+          onOpenConnect: () => opened++,
+        );
+        expect(find.text(title), findsOneWidget);
+        expect(find.text(says), findsOneWidget);
+        expect(find.textContaining('Update GoYo'), findsNothing);
+        expect(find.byIcon(icon), findsOneWidget);
+
+        await tester.tap(find.text(title));
+        await settle(tester);
+        await settle(tester);
+
+        expect(opened, 1);
+        expect(find.text(title), findsNothing, reason: 'the sheet closed');
+        expect(AppRouting.openGroupRef.value,
+            kind == 'group_message' ? 'g-1' : isNull);
+        expect(AppRouting.openChatsList.value, kind != 'group_message');
+        AppRouting.consumeGroup();
+        AppRouting.consumeChatsList();
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('a shared trip says so and opens its chat', (tester) async {
+      var opened = 0;
+      await openWith(
+        tester,
+        [
+          {
+            ...supportRow(11, ''),
+            'type': 'message',
+            'payload': {'kind': 'trip', 'match_id': 42,
+              'text': 'Someone shared a trip with you'},
+          },
+        ],
+        onOpenConnect: () => opened++,
+      );
+      await tester.tap(find.text('Someone shared a trip with you'));
+      await settle(tester);
+      await settle(tester);
+      expect((opened, AppRouting.openChatMatchId.value), (1, 42));
+      AppRouting.consumeChat();
     });
 
     testWidgets('an ordinary team notice still stays put', (tester) async {

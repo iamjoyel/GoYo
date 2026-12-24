@@ -117,6 +117,7 @@ void main() {
         'AppRouting.consumeChat();',
         'AppRouting.consumeChatsList();',
         'AppRouting.consumeSupport();',
+        'AppRouting.consumeGroup();',
       ]) {
         expect(block, contains(consume),
             reason: 'a signed-out tap must clear every intent it drops');

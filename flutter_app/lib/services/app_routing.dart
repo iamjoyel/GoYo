@@ -44,14 +44,19 @@ class AppRouting {
   /// a case's own opaque name (backend/main.py:7842 sends it as `ref`).
   static final ValueNotifier<String?> openSupportRef = ValueNotifier(null);
 
+  /// Switch to the Connect tab and open this group. The value is its ref.
+  static final ValueNotifier<String?> openGroupRef = ValueNotifier(null);
+
   static void goToChat(int matchId) => openChatMatchId.value = matchId;
   static void goToChatsList() => openChatsList.value = true;
   static void goToSupport(String ref) => openSupportRef.value = ref;
+  static void goToGroup(String ref) => openGroupRef.value = ref;
 
   static void consumeChat() => openChatMatchId.value = null;
   static void consumeChatsList() => openChatsList.value = false;
   static void consumeTab() => openTab.value = null;
   static void consumeSupport() => openSupportRef.value = null;
+  static void consumeGroup() => openGroupRef.value = null;
 
   /// Publishes the chat intent a notification asks for and returns the tab it
   /// belongs on. It does not switch tabs itself: the caller does, because the
@@ -72,8 +77,24 @@ class AppRouting {
   ///  * a bell row, where `type` stays 'admin' so that an older build still
   ///    shows it as a plain notice, and `payload['kind']` is the
   ///    discriminator (backend/main.py:7838).
+  ///
+  /// What is about a group, and a request to connect, also has two shapes, of
+  /// which only [kind] says what it is: 'intro' as a push, a type that older
+  /// apps know and open the Chats list for, and 'admin' in the bell.
   static NotificationTarget openFromNotification(String? type, Object? matchId,
       {Object? kind, Object? ref}) {
+    if (type == 'intro' || type == 'admin') {
+      switch (kind) {
+        case 'group_message' when ref is String && ref.isNotEmpty:
+          goToGroup(ref);
+          return NotificationTarget.connect;
+        // Both wait at the top of that list for an answer. Of a group nobody
+        // names, the list is as near as this can come.
+        case 'group_message' || 'group_invite' || 'connection_request':
+          goToChatsList();
+          return NotificationTarget.connect;
+      }
+    }
     switch (type) {
       case 'match':
       case 'message':

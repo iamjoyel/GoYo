@@ -20708,9 +20708,11 @@ def _group_notify_message(db: Session, group_id: int, ref: str,
             # Whether they like it themselves is not looked up for each: their
             # phone knows.
             del shown["liked"]
-        _connect_ws.push(address, {
-            "type": "group_message_changed" if changed else "group_message",
-            "ref": ref, "message": shown})
+        # `quiet` for somebody who muted it, so that the app counts it as
+        # little as their phone rings for it.
+        event = ({"type": "group_message_changed"} if changed else
+                 {"type": "group_message", "quiet": _group_muted(reader)})
+        _connect_ws.push(address, {**event, "ref": ref, "message": shown})
         if reader.id != msg.sender_id and not blocked:
             others.append(reader)
     if changed or msg.deleted_at:
@@ -21156,12 +21158,12 @@ def _group_last_out(msg: "ConnectGroupMessage", uid: int, blocked: set,
                     people: dict, trips: dict) -> dict:
     """A group's newest message as its line in the chat list. `people` is
     _people's answer for whoever wrote it, or whom a system line is about, and
-    `trips` _trip_cards'."""
+    `trips` _trip_cards'. Such a line is `mine` when it is about the caller."""
     shown = _group_text_out(msg, blocked)
     who = msg.subject_id if msg.kind == "system" else msg.sender_id
     return _with_trip({
             "id": msg.id, "kind": msg.kind, **shown,
-            "mine": msg.sender_id == uid,
+            "mine": who == uid,
             "sender_name": (None if shown["hidden"]
                             else people.get(who, {}).get("name")),
             "created_at": msg.created_at}, trips.get(msg.id))
@@ -22424,8 +22426,9 @@ def _group_message_out(msg: "ConnectGroupMessage", uid: int,
     _blocked_ids' answer for them, `people` _people's for everybody who wrote
     one or whom a line is about, `likes` _group_likes' and `trips`
     _trip_cards', so a page asks for each once. `msg` may be a row of its
-    columns."""
-    shown, mine = _group_text_out(msg, blocked), msg.sender_id == uid
+    columns. A line is `mine` when it is about the caller."""
+    shown = _group_text_out(msg, blocked)
+    mine = uid == (msg.subject_id if msg.kind == "system" else msg.sender_id)
     count, liked = (likes or {}).get(msg.id, (0, False))
     return _with_trip({
             "id": msg.id, "kind": msg.kind, "mine": mine,
@@ -25941,6 +25944,12 @@ class _ConnectWSManager:
             await ws.accept()
         self._loop = asyncio.get_running_loop()
         self._sockets.setdefault(email, []).append(ws)
+        # What was sent before this never reached it, so an app reads again when
+        # it hears it. Older ones ignore it.
+        try:
+            await ws.send_text('{"type": "ready"}')
+        except Exception:
+            self.unregister(email, ws)      # the phone has already gone
 
     def unregister(self, email: str, ws: WebSocket):
         conns = self._sockets.get(email, [])
@@ -26031,9 +26040,9 @@ async def connect_websocket(websocket: WebSocket, email: str):
     # reconnect backoff once a socket opens, so a close here would bring every phone
     # back every 5 s for the whole outage, each with another read of the database.
     registered = bool(live)
-    if registered:
-        await _connect_ws.register(claimed, websocket, accept=False)
     try:
+        if registered:
+            await _connect_ws.register(claimed, websocket, accept=False)
         while True:
             try:
                 await asyncio.wait_for(websocket.receive_text(),   # pings; content ignored

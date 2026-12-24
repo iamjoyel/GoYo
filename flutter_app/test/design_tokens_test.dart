@@ -30,6 +30,7 @@ void main() {
 
   /// Timings that are not interaction feedback and so are not on the scale.
   const allowedDurations = {
+    '350', // ConnectService.burst: a pause in reading, not a motion
     '550', // the celebration badge's elastic pop
     '700', // the profile level-up flourish
     '2600', // the confetti fall

@@ -9,6 +9,7 @@ import '../app_theme.dart';
 import '../services/connect_crypto.dart';
 import '../services/server_time.dart';
 import '../services/voice_note_service.dart';
+import 'user_avatar.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Voice note bubble — fetch, decrypt, play
@@ -264,6 +265,10 @@ class MessageBubble extends StatefulWidget {
   /// screen and a copy of itself to lift out of the blur.
   final void Function(Rect rect, Widget lifted) onMenu;
 
+  /// In a group, who wrote it: null in a chat of two, where it is plain, and on
+  /// one's own.
+  final MessageAuthor? author;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -271,10 +276,40 @@ class MessageBubble extends StatefulWidget {
     required this.onReply,
     required this.onLike,
     required this.onMenu,
+    this.author,
   });
 
   @override
   State<MessageBubble> createState() => _MessageBubbleState();
+}
+
+/// Whose message it is, where that has to be said.
+class MessageAuthor {
+  final String name;
+  final String? photoUrl;
+
+  /// The first of several in a row by them, which alone shows both.
+  final bool starts;
+
+  const MessageAuthor(
+      {required this.name, required this.starts, this.photoUrl});
+}
+
+/// A line in a chat that nobody wrote: who joined, or the day.
+class ChatLine extends StatelessWidget {
+  final String text;
+  const ChatLine(this.text, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+          horizontal: GoYoSpace.xl, vertical: GoYoSpace.sm),
+      child:
+          Text(text, textAlign: TextAlign.center, style: GoYoType.caption),
+    );
+  }
 }
 
 class _MessageBubbleState extends State<MessageBubble>
@@ -344,7 +379,9 @@ class _MessageBubbleState extends State<MessageBubble>
   @override
   Widget build(BuildContext context) {
     final mine = widget.message['mine'] == true;
-    final body = _body(context, key: _bodyKey);
+    final author = widget.author;
+    final bubble = _body(context, key: _bodyKey);
+    final body = author == null ? bubble : _withFace(author, bubble);
     return GestureDetector(
       onLongPress: () {
         final box =
@@ -385,6 +422,28 @@ class _MessageBubbleState extends State<MessageBubble>
   }
 
 
+  /// The bubble with the writer's face beside it, or with its room kept free.
+  static Widget _withFace(MessageAuthor author, Widget bubble) => Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 36,
+            child: author.starts
+                ? Align(
+                    alignment: Alignment.topLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: ExcludeSemantics(
+                          child: UserAvatar(path: author.photoUrl, radius: 14)),
+                    ),
+                  )
+                : null,
+          ),
+          Flexible(child: bubble),
+        ],
+      );
+
   /// The bubble itself, without any of the gestures wrapped around it.
   ///
   /// Built twice: once in place, and once more as the copy the context menu
@@ -424,6 +483,15 @@ class _MessageBubbleState extends State<MessageBubble>
         crossAxisAlignment: CrossAxisAlignment.end,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (widget.author case final author? when author.starts)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Text(author.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoYoType.caption.copyWith(
+                      fontWeight: FontWeight.w700, color: GoYo.accent)),
+            ),
           if (quote != null) _quoteStrip(quote, mine, fg),
           if (isVoice)
             VoiceBubble(
@@ -524,7 +592,10 @@ class _MessageBubbleState extends State<MessageBubble>
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(quote['mine'] == true ? 'You' : 'Them',
+          Text(
+              quote['mine'] == true
+                  ? 'You'
+                  : (quote['name'] ?? 'Them').toString(),
               style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.w700,

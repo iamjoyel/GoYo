@@ -10,7 +10,9 @@ import 'secure_http.dart' as http;
 import 'session_token_store.dart';
 
 /// Live events pushed by the Connect backend over `/ws/connect/{email}`:
-/// `{"type": "match", ...}` and `{"type": "message", ...}`.
+/// `match`, `intro` and `message`; `message_changed` for one that was edited,
+/// deleted or liked; `group_message`, `group_message_changed`, `group_changed`
+/// and `group_invite`; and [ready].
 ///
 /// This is the foreground channel: while the app is open, match and message
 /// alerts arrive instantly here. While it is closed the same events reach the
@@ -27,10 +29,19 @@ class ConnectService {
 
   final _events = StreamController<Map<String, dynamic>>.broadcast();
 
+  /// The `type` of the event that says this phone hears everything from now on,
+  /// each time the connection comes up. What was sent while it was down never
+  /// arrives, so a page that is open reads again.
+  static const String ready = 'ready';
+
+  /// Events come in bursts. A page that reads again because of one waits this
+  /// long, so that it reads once for all of them.
+  static const Duration burst = Duration(milliseconds: 350);
+
   /// All live events (match + message) for pages that want them.
   Stream<Map<String, dynamic>> get events => _events.stream;
 
-  /// Unread chat messages across all matches — drives the Chats tab badge.
+  /// Unread messages across all chats and groups — drives the Chats tab badge.
   final ValueNotifier<int> unreadCount = ValueNotifier<int>(0);
 
   /// Like a traveller. Returns the server's result, or null if the call did
@@ -118,15 +129,7 @@ class ConnectService {
       }
       channel.sink.add(auth);
       channel.stream.listen(
-        (raw) {
-          try {
-            final data = Map<String, dynamic>.from(jsonDecode(raw));
-            if (data['type'] == 'message') {
-              unreadCount.value = unreadCount.value + 1;
-            }
-            _events.add(data);
-          } catch (_) {}
-        },
+        receive,
         onDone: _scheduleReconnect,
         onError: (_) => _scheduleReconnect(),
       );
@@ -134,6 +137,30 @@ class ConnectService {
       debugPrint('Connect WS error: $e');
       _scheduleReconnect();
     }
+  }
+
+  /// One frame from the server.
+  @visibleForTesting
+  void receive(dynamic raw) {
+    try {
+      final data = Map<String, dynamic>.from(jsonDecode(raw));
+      if (isUnread(data)) unreadCount.value = unreadCount.value + 1;
+      _events.add(data);
+    } catch (_) {}
+  }
+
+  /// Whether an event is a message for them to read. A group tells everybody in
+  /// it of everything, so theirs from another phone comes back here too, and so
+  /// do those that are not to be made anything of: from a group they muted, by
+  /// somebody they blocked, or a line the server added.
+  static bool isUnread(Map<String, dynamic> event) {
+    if (event['type'] == 'message') return true;
+    if (event['type'] != 'group_message' || event['quiet'] == true) return false;
+    final message = event['message'];
+    return message is Map &&
+        message['kind'] != 'system' &&
+        message['mine'] != true &&
+        message['hidden'] != true;
   }
 
   /// The frame that proves the session on a fresh socket. Throws
