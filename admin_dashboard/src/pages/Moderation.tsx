@@ -604,7 +604,10 @@ export function Moderation() {
                 <p>"{routeId}" is not a case number.</p>
               </div>
             ) : (
-              <OpenCase caseId={caseId} identities={identities} assignees={assignees} onOpen={open} />
+              /* Keyed by the case: an answer still on its way for the last one
+                 must not replace this one or cancel its loading. */
+              <OpenCase key={caseId} caseId={caseId} identities={identities} assignees={assignees}
+                        onOpen={open} />
             )}
           </section>
         )}

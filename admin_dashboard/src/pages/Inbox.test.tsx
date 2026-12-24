@@ -61,6 +61,8 @@ const renderInbox = (at = '/inbox', { role = 'super_admin' as string | null, per
       <MemoryRouter initialEntries={[at]}>
         <Where />
         <Link to="/inbox/photo/7">photo 7</Link>
+        <Link to="/inbox?kind=case" state={{ fresh: true }}>bell</Link>
+        <Link to="/users">elsewhere</Link>
         <Routes>
           <Route path="/inbox" element={<Inbox />} />
           <Route path="/inbox/:kind/:id" element={<Inbox />} />
@@ -130,6 +132,26 @@ describe('the list', () => {
     await waitFor(() => expect(lastQuery()).toMatchObject({ view: 'todo', state: 'open', kind: undefined }));
   });
 
+  it('looks again when the open tab is pressed, and never empties for good', async () => {
+    const press = userEvent.setup();
+    renderInbox();
+    await list().findByText('Arun');
+    const asked = mocks.inbox.mock.calls.length;
+    await press.click(screen.getByRole('button', { name: /^To do/ }));
+    expect(rows()).toEqual(['Mira', 'Arun']);
+    expect(mocks.inbox.mock.calls.length).toBeGreaterThan(asked);
+  });
+
+  it('drops an old search when a bell link is followed', async () => {
+    const press = userEvent.setup();
+    renderInbox();
+    await press.type(await screen.findByLabelText('Search the inbox'), 'mira');
+    await waitFor(() => expect(lastQuery().q).toBe('mira'));
+    await press.click(screen.getByText('bell'));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ kind: 'case', q: '' }));
+    expect(screen.getByLabelText('Search the inbox')).toHaveValue('');
+  });
+
   it('says what it is narrowed to, and widens again', async () => {
     const press = userEvent.setup();
     renderInbox('/inbox?kind=case');
@@ -179,6 +201,33 @@ describe('finishing an item', () => {
     await press.click(screen.getByRole('button', { name: 'Reopen' }));
     expect(mocks.updateSupportThread).toHaveBeenLastCalledWith('mira@x.com', { status: 'Open' });
     await waitFor(() => expect(where()).toBe('/inbox/message/1'));
+  });
+
+  it('leaves the admin where they are when the answer is slow', async () => {
+    let land: (v: unknown) => void = () => {};
+    mocks.updateSupportThread.mockReturnValue(new Promise(r => { land = r; }));
+    const third = message(3, 'Devi');
+    mocks.inbox.mockResolvedValue(page([MIRA, ARUN, third]));
+    renderInbox();
+    await pane().findByText('Hello from mira@x.com');
+    fireEvent.click(pane().getByRole('button', { name: 'Resolve' }));
+    fireEvent.click(list().getByText('Devi'));
+    await pane().findByText('Hello from devi@x.com');
+    mocks.inbox.mockResolvedValue(page([ARUN, third]));
+    await act(async () => land(thread('mira@x.com', { status: 'Resolved' }).thread));
+    expect(where()).toBe('/inbox/message/3');
+    expect(rows()).toEqual(['Arun', 'Devi']);
+  });
+
+  it('does not call them back to the Inbox from another page', async () => {
+    let land: (v: unknown) => void = () => {};
+    mocks.updateSupportThread.mockReturnValue(new Promise(r => { land = r; }));
+    renderInbox();
+    await pane().findByText('Hello from mira@x.com');
+    fireEvent.click(pane().getByRole('button', { name: 'Resolve' }));
+    fireEvent.click(screen.getByText('elsewhere'));
+    await act(async () => land(thread('mira@x.com', { status: 'Resolved' }).thread));
+    expect(where()).toBe('/users');
   });
 
   it('is out of the list at once, however slow the next answer', async () => {
@@ -301,6 +350,24 @@ describe('a report', () => {
     expect(screen.getByRole('status')).toHaveTextContent('GY-AAAAAA is resolved');
   });
 
+  it('loads the next case though a change to the last one is still out', async () => {
+    const other: InboxItem = { ...CASE, id: 6, title: 'Fort Kochi', ref: 'GY-BBBBBB' };
+    const second = aCase('New');
+    second.case = { ...second.case, id: 6, case_ref: 'GY-BBBBBB' };
+    let change: (v: unknown) => void = () => {};
+    let open: (v: unknown) => void = () => {};
+    mocks.inbox.mockResolvedValue(page([CASE, other]));
+    mocks.caseDetail.mockImplementation((id: number) =>
+      (id === 5 ? Promise.resolve(aCase('New')) : new Promise(r => { open = r; })));
+    mocks.updateCase.mockReturnValue(new Promise(r => { change = r; }));
+    renderInbox();
+    fireEvent.click(await pane().findByRole('button', { name: 'Assign to me' }));
+    fireEvent.click(list().getByText('Fort Kochi'));
+    await act(async () => change(aCase('New')));
+    await act(async () => open(second));
+    expect(pane().getByText('GY-BBBBBB')).toBeInTheDocument();
+  });
+
   it('keeps an unsent reply to each side of a case while others are read', async () => {
     const press = userEvent.setup();
     mocks.inbox.mockResolvedValue(page([CASE, ARUN]));
@@ -390,6 +457,23 @@ describe('a message', () => {
     expect(mocks.updateSupportThread)
       .toHaveBeenCalledWith('mira@x.com', { status: 'Resolved', read_to: 1 });
     await waitFor(() => expect(where()).toBe('/inbox/message/2'));
+  });
+
+  it('cannot be sent twice by leaving and coming back before the answer', async () => {
+    const press = userEvent.setup();
+    let land: (v: unknown) => void = () => {};
+    mocks.supportReply.mockReturnValue(new Promise(r => { land = r; }));
+    renderInbox();
+    await press.type(await pane().findByLabelText('Reply'), 'Once only');
+    await press.click(pane().getByRole('button', { name: 'Send' }));
+    await press.click(list().getByText('Arun'));
+    await pane().findByText('Hello from arun@x.com');
+    await press.click(list().getByText('Mira'));
+    await pane().findByText('Hello from mira@x.com');
+    expect(pane().getByRole('button', { name: /sending/i })).toBeDisabled();
+    await act(async () => land({ status: 'sent' }));
+    expect(pane().getByLabelText('Reply')).toHaveValue('');
+    expect(mocks.supportReply).toHaveBeenCalledTimes(1);
   });
 
   it('never fetches their picture before it is asked for', async () => {

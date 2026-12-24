@@ -1,6 +1,6 @@
 # Admin inbox: design (version 2)
 
-Status: waiting for the owner's approval. Nothing is built.
+Status: approved by the owner on 2026-12-24 and built.
 Mock-up: `mockup.html` (sample data, working). Version 1 is `mockup-v1.html`;
 the owner asked for a simpler design with professional features, 2026-12-24.
 

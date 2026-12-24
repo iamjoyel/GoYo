@@ -118,7 +118,8 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
     <button
       key={key}
       className="dropdown-item"
-      onClick={() => { setNotifOpen(false); navigate(to); }}
+      // `fresh`: see Inbox. The list must be the one the sentence promised.
+      onClick={() => { setNotifOpen(false); navigate(to, { state: { fresh: true } }); }}
     >
       {icon}
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

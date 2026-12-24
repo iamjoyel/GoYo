@@ -4,7 +4,7 @@ import {
   Check, CheckCircle2, ClipboardList, Ellipsis, Images, Keyboard, Megaphone, RotateCcw,
   Search, ShieldAlert, Trash2, X,
 } from 'lucide-react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, CASE_SOLVED, errorMessage, imageUrl } from '../api';
 import type {
   CaseFileMeta, CaseNote, FeedbackAssignee, InboxItem, InboxKind, InboxPage, InboxView,
@@ -101,6 +101,18 @@ export function Inbox() {
   const [loading, setLoading] = useState(false);
   const requestSeq = useRef(0);
 
+  // A bell link promises a list, so it starts one: a search or a page left
+  // over from before would hide what it was about.
+  const location = useLocation();
+  const linked = (location.state as { fresh?: boolean } | null)?.fresh ? location.key : null;
+  const [followed, setFollowed] = useState(linked);
+  if (linked !== null && linked !== followed) {
+    setFollowed(linked);
+    setTyped('');
+    setQ('');
+    setPage(1);
+  }
+
   const [identities, setIdentities] = useState<SupportIdentity[]>([]);
   const [assignees, setAssignees] = useState<FeedbackAssignee[]>([]);
   const [notice, setNotice] = useState(false);
@@ -182,8 +194,11 @@ export function Inbox() {
     if (wanted.view !== 'todo') query.set('view', wanted.view);
     if (wanted.state === 'done') query.set('state', 'done');
     if (next.kind) query.set('kind', next.kind);
-    setList(null);
     setPage(1);
+    // Emptied only when something else is coming to fill it. The same filters
+    // again are a request to look again.
+    if (wanted.view !== view || wanted.state !== state || next.kind !== only) setList(null);
+    else void load();
     navigate(`/inbox${query.size > 0 ? `?${query}` : ''}`);
   };
 
@@ -209,6 +224,17 @@ export function Inbox() {
     if (openKey === keyOf(item)) go(next && roomy() ? next : null, true);
     void load();
   };
+
+  // Answers are slow and admins are not: by the time one lands, the item open,
+  // the filters and the list may all have changed, or the page been left. So
+  // whoever finishes an item is given the newest `finish`, never the one from
+  // when the button was pressed.
+  const newestFinish = useRef<typeof finish | null>(null);
+  useEffect(() => {
+    newestFinish.current = finish;
+    return () => { newestFinish.current = null; };
+  });
+  const done: typeof finish = (...what) => newestFinish.current?.(...what);
 
   const step = (by: 1 | -1) => {
     const at = items.findIndex(item => keyOf(item) === openKey);
@@ -273,7 +299,7 @@ export function Inbox() {
   let detail: ReactNode;
   if (caseId !== null) {
     detail = (
-      <OpenCase caseId={caseId} identities={identities} assignees={assignees} compact
+      <OpenCase key={caseId} caseId={caseId} identities={identities} assignees={assignees} compact
                 kept={{
                   drafts: caseDrafts[caseId] ?? EMPTY_CASE_DRAFTS,
                   edit: patch => setCaseDrafts(all => ({
@@ -287,7 +313,7 @@ export function Inbox() {
                   // Only a case this list was offering as unsolved is finished
                   // by being solved; one opened from Finished is only edited.
                   if (solved && open && state === 'open') {
-                    finish(open, `${fresh.case.label} is ${fresh.case.status.toLowerCase()}`, true);
+                    done(open, `${fresh.case.label} is ${fresh.case.status.toLowerCase()}`, true);
                   }
                 }} />
     );
@@ -303,7 +329,7 @@ export function Inbox() {
         <div className="item-body">
           <ReportBody id={reportId} onChanged={status => {
             if (open && state === 'open' && (status === 'Actioned' || status === 'Dismissed')) {
-              finish(open, `Report #${reportId} ${status.toLowerCase()}`, true);
+              done(open, `Report #${reportId} ${status.toLowerCase()}`, true);
             } else void load();
           }} />
         </div>
@@ -314,7 +340,7 @@ export function Inbox() {
       <MessagePane key={openKey} email={open.email} identities={identities}
                    assignees={assignees} draft={drafts[draftKey] ?? EMPTY_DRAFT} edit={editDraft}
                    onChanged={() => void load()}
-                   onResolved={() => finish(open, `${open.title} is resolved`, true)} />
+                   onResolved={() => done(open, `${open.title} is resolved`, true)} />
     );
   } else if (open?.kind === 'appeal' && open.appeal) {
     detail = (
@@ -326,12 +352,12 @@ export function Inbox() {
           </div>
         </div>
         <div className="item-body">
-          <AppealBody appeal={open.appeal} onDecided={() => finish(open, 'Appeal decided')} />
+          <AppealBody appeal={open.appeal} onDecided={() => done(open, 'Appeal decided')} />
         </div>
       </div>
     );
   } else if (open?.kind === 'photo' && open.photo) {
-    detail = <HeldPhoto key={openKey} photo={open.photo} onDecided={said => finish(open, said)} />;
+    detail = <HeldPhoto key={openKey} photo={open.photo} onDecided={said => done(open, said)} />;
   } else if (openKey && !list && !error) {
     detail = <div className="spinner" />;
   } else {

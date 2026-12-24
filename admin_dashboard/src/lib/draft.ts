@@ -4,7 +4,14 @@ export interface Attached { token: string; name: string }
 
 /** What an admin has written and not sent. The reply and the note are kept
  *  apart, so switching between them can never turn one into the other. */
-export interface Draft { text: string; note: string; files: Attached[] }
+export interface Draft {
+  text: string;
+  note: string;
+  files: Attached[];
+  /** On its way. Kept here because the draft outlives the box: coming back to
+   *  the words before the answer must not offer to send them again. */
+  sending?: boolean;
+}
 
 export const EMPTY_DRAFT: Draft = { text: '', note: '', files: [] };
 

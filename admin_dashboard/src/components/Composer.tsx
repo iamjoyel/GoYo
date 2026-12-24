@@ -43,12 +43,12 @@ export function Composer({
   const toast = useToast();
   const [noting, setNoting] = useState(false);
   const [picked, setPicked] = useState('');
-  const [busy, setBusy] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [replies, setReplies] = useState<SavedReply[] | null>(null);
   const [choosing, setChoosing] = useState(false);
   const chooser = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  const busy = draft.sending === true;
   /** Two presses inside one paint would both see `busy` false. */
   const inFlight = useRef(false);
 
@@ -75,11 +75,14 @@ export function Composer({
   const run = (work: () => Promise<unknown>, clear: (was: Draft) => Draft, failed: string) => {
     if (inFlight.current || !sendable) return;
     inFlight.current = true;
-    setBusy(true);
+    edit(was => ({ ...was, sending: true }));
     work()
       .then(() => edit(clear))
       .catch(err => toast.error(errorMessage(err, failed)))
-      .finally(() => { inFlight.current = false; setBusy(false); });
+      .finally(() => {
+        inFlight.current = false;
+        edit(was => ({ ...was, sending: false }));
+      });
   };
 
   const send = (how: (body: Outgoing) => Promise<unknown>) => run(() => {

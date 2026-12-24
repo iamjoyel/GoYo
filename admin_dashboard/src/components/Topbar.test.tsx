@@ -53,7 +53,8 @@ const agentView: AdminAttention = {
 };
 
 function Where() {
-  return <span data-testid="where">{useLocation().pathname + useLocation().search}</span>;
+  const { pathname, search, state } = useLocation();
+  return <span data-testid="where" data-state={JSON.stringify(state)}>{pathname + search}</span>;
 }
 
 const renderBell = () => render(
@@ -188,6 +189,8 @@ describe('the notification bell', () => {
     await press.click(bell());
     await press.click(await screen.findByRole('button', { name }));
     expect(screen.getByTestId('where').textContent).toBe(to);
+    // So the Inbox drops a search typed before the link was followed.
+    expect(screen.getByTestId('where')).toHaveAttribute('data-state', '{"fresh":true}');
   });
 
   it('marks the bell read on opening, and takes that answer', async () => {
