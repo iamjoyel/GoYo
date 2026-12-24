@@ -90,6 +90,9 @@ class ItineraryGlobalState {
   int? activeHistoryId;
   // The trip's copy under the Save button (LocalItineraryStore), if any.
   int? activeLocalSaveId;
+  // Set while the trip is a saved copy of one somebody shared: the ref of that
+  // one. A second save has to carry it too (LocalItineraryStore.save).
+  String? activeSharedRef;
   // Bumped by every trip switch, so work started for one trip -- its
   // History save, a load of its ticks -- can tell the traveller moved on.
   int tripGeneration = 0;
@@ -117,12 +120,14 @@ class ItineraryGlobalState {
   Future<void> beginTrip({
     int? historyId,
     int? localSaveId,
+    String? sharedRef,
     Iterable<int> completedDays = const [],
     Iterable<String> completedSpots = const [],
   }) {
     tripGeneration++;
     activeHistoryId = historyId;
     activeLocalSaveId = localSaveId;
+    activeSharedRef = sharedRef;
     this.completedDays
       ..clear()
       ..addAll(completedDays);
@@ -263,6 +268,7 @@ class ItineraryGlobalState {
     completedSpots.clear();
     activeHistoryId = null;
     activeLocalSaveId = null;
+    activeSharedRef = null;
     tripGeneration++;
     quickLocationController.text = '';
     party = 'solo';

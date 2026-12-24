@@ -21,7 +21,7 @@ void main() {
 
   /// Answers to a send, in turn. After the last it is accepted.
   late List<http.Response Function()> answers;
-  http.Response? groups, matches;
+  http.Response? groups, matches, keys;
 
   setUp(() async {
     final server = FakeGroupServer();
@@ -29,7 +29,7 @@ void main() {
     sent = [];
     answers = [];
     friends = ['Ben', 'Cy'];
-    groups = matches = null;
+    groups = matches = keys = null;
     GroupApi.client = MockClient((request) async {
       final path = request.url.path;
       if (path.startsWith('/api/connect/matches/')) {
@@ -68,6 +68,7 @@ void main() {
             }),
             200);
       }
+      if (path.endsWith('/groups/g-1/key') && keys != null) return keys!;
       return server.answer(request);
     });
   });
@@ -143,6 +144,20 @@ void main() {
     expect(sent, hasLength(2));
     expect(sent[1]['client_id'], sent[0]['client_id']);
     expect(sent[1]['targets'], hasLength(1));
+  });
+
+  testWidgets('a group whose key does not come can be left out',
+      (tester) async {
+    keys = http.Response('', 500);
+    await open(tester);
+    await tap(tester, 'Ben');
+    await tap(tester, 'Walkers');
+    await tap(tester, 'Send to 2 chats');
+    expect(sent, isEmpty);
+    expect(find.textContaining('may have been sent already'), findsNothing);
+    await tap(tester, 'Walkers');
+    await tap(tester, 'Send');
+    expect((sent.single['targets'] as List).single['match_id'], 1);
   });
 
   testWidgets('being asked to wait does not settle a lost answer',

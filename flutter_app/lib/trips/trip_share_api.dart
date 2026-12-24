@@ -33,6 +33,14 @@ class TripChat {
   String get id => groupRef == null ? 'chat $matchId' : 'group $groupRef';
 }
 
+/// Nothing was sent: it failed while the words were being sealed, before the
+/// server was asked. Kept apart from a [GroupFailure] of the sending itself,
+/// after which nobody may know whether it arrived.
+class TripNotSent implements Exception {
+  final GroupFailure why;
+  const TripNotSent(this.why);
+}
+
 /// Every call throws a [GroupFailure] for what a network or a server can do.
 /// One that is `gone` says that the trip is not shared any more, or never was
 /// with this traveller; any other, that it could not be loaded.
@@ -89,7 +97,8 @@ class TripShareApi {
   /// The same [clientId] again answers with what the first one sent, whatever
   /// else it carries, and sends nothing.
   ///
-  /// Throws [ConnectLockedException] too: the words are sealed for each chat.
+  /// Throws [ConnectLockedException] and [TripNotSent] too: the words are sealed
+  /// for each chat first.
   Future<int> share({
     required String clientId,
     required String title,
@@ -98,33 +107,40 @@ class TripShareApi {
     required bool includeStay,
     required List<TripChat> to,
   }) async {
-    Future<Map<String, dynamic>> send() async => _groups.connect(
-          'POST',
-          '/trips',
-          {
-            'client_id': clientId,
-            'title': title,
-            'destination': ?tripDestination(payload),
-            'plan': plan.toJson(),
-            'payload': ?payload,
-            'include_stay': includeStay,
-            'targets': [
-              for (final chat in to) await _target(chat, title, plan.days.length),
-            ],
-          },
-        );
+    Future<Map<String, dynamic>> send({bool freshKeys = false}) async {
+      final List<Map<String, Object?>> targets;
+      try {
+        if (freshKeys) {
+          for (final chat in to) {
+            if (chat.groupRef case final ref?) {
+              await ConnectCrypto.refreshGroupKey(ref);
+            }
+          }
+        }
+        targets = [
+          for (final chat in to) await _target(chat, title, plan.days.length),
+        ];
+      } on GroupFailure catch (e) {
+        throw TripNotSent(e);
+      }
+      return _groups.connect('POST', '/trips', {
+        'client_id': clientId,
+        'title': title,
+        'destination': ?tripDestination(payload),
+        'plan': plan.toJson(),
+        'payload': ?payload,
+        'include_stay': includeStay,
+        'targets': targets,
+      });
+    }
+
     Map<String, dynamic> body;
     try {
       body = await send();
     } on GroupFailure catch (e) {
       if (!e.keyChanged) rethrow;
       // It does not say which group's.
-      for (final chat in to) {
-        if (chat.groupRef case final ref?) {
-          await ConnectCrypto.refreshGroupKey(ref);
-        }
-      }
-      body = await send();
+      body = await send(freshKeys: true);
     }
     final sent = body['sent'];
     if (sent is! List) throw GroupApi.unreadable;

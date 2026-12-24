@@ -845,6 +845,7 @@ class _SavedPageState extends State<SavedPage> {
       payload: _lastPayload ?? {},
       plan: _builtPlan!.toJson(),
       completedDays: _completedDays.toList(),
+      sharedRef: ItineraryGlobalState.instance.activeSharedRef,
     );
     if (ItineraryGlobalState.instance.tripGeneration != generation) return;
     _localSaveId = rec['id'] as int;
@@ -1348,6 +1349,7 @@ class _SavedPageState extends State<SavedPage> {
     final ticksLoaded = ItineraryGlobalState.instance.beginTrip(
       historyId: fromLocal ? null : id,
       localSaveId: fromLocal ? id : null,
+      sharedRef: rec['shared_ref'] as String?,
       completedDays: (rec['completed_days'] as List? ?? []).cast<int>(),
     );
     ticksLoaded.then((_) {
@@ -2538,20 +2540,32 @@ class _SavedPageState extends State<SavedPage> {
     };
   }
 
+  /// Whether the trip on screen can be planned again, saying so if not. A saved
+  /// copy of a shared trip can come without its area or dates. Every edit asks
+  /// this before it moves or removes anything: what the planner never sees
+  /// would be on the screen and nowhere else.
+  bool _canRebuild() {
+    if (_startDate != null &&
+        _endDate != null &&
+        (_lastPayload?['area'] is Map ||
+            ItineraryGlobalState.instance.areaName != null)) {
+      return true;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(
+          content: Text(
+              'Choose the area and dates in Edit first, then try again.')));
+    return false;
+  }
+
   /// Rebuilds the trip on screen around its current spot order. [excludeSpotId],
   /// when given, drops that one spot from the order before asking v2 to
   /// replan — used by the swipe-to-delete handler, which (like every other
   /// manual edit here) doesn't touch `_builtPlan` locally and instead waits
   /// for this call's own response to reflect the change.
   Future<void> _rebuildTripItinerary({int? excludeSpotId}) async {
-    if (_builtPlan == null || _startDate == null || _endDate == null) return;
-    if (_lastPayload?['area'] is! Map &&
-        ItineraryGlobalState.instance.areaName == null) {
-      // A saved copy of a shared trip can come without one.
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Choose the area in Edit first, then try again.')));
-      return;
-    }
+    if (_builtPlan == null || !_canRebuild()) return;
     // Swiping two spots off the timeline quickly used to fire two concurrent
     // plan requests built from different snapshots of state, and whichever
     // landed last won -- so the first deleted spot could reappear.
@@ -2593,6 +2607,7 @@ class _SavedPageState extends State<SavedPage> {
     if (_builtPlan == null) return;
     if (oldIndex < newIndex) newIndex -= 1;
     if (oldIndex < 0 || oldIndex >= spotLegs.length || newIndex < 0 || newIndex > spotLegs.length) return;
+    if (!_canRebuild()) return;
     final movedSpot = spotLegs.removeAt(oldIndex);
     spotLegs.insert(newIndex, movedSpot);
 
@@ -3414,6 +3429,7 @@ class _SavedPageState extends State<SavedPage> {
         ),
         child: Icon(Icons.delete_rounded, color: GoYo.onDanger, size: GoYoIconSize.large),
       ),
+      confirmDismiss: (_) async => _canRebuild(),
       onDismissed: (direction) {
         setState(() {
           if (spotLeg.placeId != null) {
@@ -3644,6 +3660,7 @@ class _SavedPageState extends State<SavedPage> {
   void _moveLegToDay(ItineraryLeg spotLeg, int fromDayIdx, int toDayIdx) {
     if (_builtPlan == null) return;
     if (fromDayIdx == toDayIdx) return;
+    if (!_canRebuild()) return;
 
     final fromDay = _builtPlan!.days[fromDayIdx];
     final fromLegs = List<ItineraryLeg>.from(fromDay.legs);

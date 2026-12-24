@@ -120,6 +120,11 @@ class _ShareTripPageState extends State<ShareTripPage> {
       status < 500 &&
       (!_unsure || !const {401, 403, 408, 429}.contains(status));
 
+  String _orSent(String problem) => _unsure
+      ? '$problem It may have been sent already. Trying again will not send it '
+          'twice.'
+      : problem;
+
   Future<void> _send() async {
     FocusScope.of(context).unfocus();
     setState(() {
@@ -148,12 +153,12 @@ class _ShareTripPageState extends State<ShareTripPage> {
       return;
     } on ConnectLockedException {
       problem = 'Unlock your messages to share this trip.';
+    } on TripNotSent catch (e) {
+      // This try sent nothing. An earlier one may have, as before.
+      problem = _orSent(e.why.message);
     } on GroupFailure catch (e) {
       _unsure = !_settles(e.status);
-      problem = _unsure
-          ? '${e.message} It may have been sent already. Trying again will '
-              'not send it twice.'
-          : e.message;
+      problem = _orSent(e.message);
     }
     if (mounted) {
       setState(() {

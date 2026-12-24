@@ -628,6 +628,7 @@ class _HomePageState extends State<HomePage> {
     final ticksLoaded = g.beginTrip(
       historyId: onDevice ? null : id,
       localSaveId: onDevice ? id : null,
+      sharedRef: rec['shared_ref'] as String?,
       completedDays: (rec['completed_days'] as List? ?? []).cast<int>(),
     );
     // The trip's own answers -- area, dates, daily window -- so "Edit trip"
