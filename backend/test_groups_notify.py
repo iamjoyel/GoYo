@@ -246,7 +246,7 @@ def test_message_is_not_for_somebody_who_joined_after_it(db, told):
     assert quotes == {**dict.fromkeys(_of(*c.inside), here), c.dee.email: None}
 
 
-def test_message_to_somebody_who_muted_the_group_sends_no_push(db, told):
+def test_message_to_somebody_who_muted_the_group_does_not_ring(db, told):
     c = _everybody(db, told)
     assert _mute(c.cy, c.group).status_code == 200
     assert _mute(c.ben, c.group, hours=2).status_code == 200
@@ -256,12 +256,30 @@ def test_message_to_somebody_who_muted_the_group_sends_no_push(db, told):
     # The open app is told, and that it is not to make anything of it.
     assert {who: e["quiet"] for who, e in told.events("group_message")} == {
         c.asha.email: False, c.ben.email: True, c.cy.email: True}
-    assert _with_bell(db, "group_message", *c.inside) == _of(c.ben, c.cy)
+    assert _with_bell(db, "group_message", *c.inside) == []
     # Ben's has ended since.
     _set_member(db, c.group, c.ben, muted_until=(
         datetime.now() - timedelta(seconds=1)).isoformat())
     _sent(_talk(c.asha, c.group))
     assert told.pushed("group_message") == _of(c.ben)
+    assert _with_bell(db, "group_message", *c.inside) == _of(c.ben)
+
+
+def test_muting_a_group_clears_its_messages_from_the_bell_and_nothing_else(
+        db, told):
+    c = _everybody(db, told)
+    other = _made_by(db, c.asha, c.ben)
+    for group in (c.group, other):
+        _sent(_talk(c.asha, group))
+    _send_invites(c.asha, _made_by(db, c.asha), [c.ben])
+    assert len(_bells(db, c.ben, "group_message")) == 2
+    invited = len(_bells(db, c.ben, "group_invite"))
+    assert invited and _mute(c.ben, c.group).status_code == 200
+    left = [json.loads(r.payload)["ref"]
+            for r in _bells(db, c.ben, "group_message")]
+    assert len(left) == 1 and left != [c.group.ref]
+    assert len(_bells(db, c.ben, "group_invite")) == invited
+    assert _with_bell(db, "group_message", c.cy) == _of(c.cy)
 
 
 def test_message_leaves_no_bell_row_for_somebody_who_turned_the_bell_off(

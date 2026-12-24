@@ -18043,13 +18043,7 @@ def _push_to_devices(db: Session, emails, kind: str, payload: dict) -> None:
         wanted = sorted({e.strip().lower() for e in (emails or ())
                          if isinstance(e, str) and e.strip()})
         if kind == "message" and wanted and payload.get("match_id"):
-            # A muted conversation reaches the bell and the live socket, never
-            # the phone. ConnectMute is defined further down; this runs later.
-            now = datetime.now().isoformat()
-            muted = {e for (e,) in db.query(ConnectMute.user_email).filter(
-                ConnectMute.match_id == payload["match_id"],
-                ConnectMute.user_email.in_(wanted),
-                or_(ConnectMute.until.is_(None), ConnectMute.until > now))}
+            muted = _who_muted(db, payload["match_id"], wanted)
             wanted = [e for e in wanted if e not in muted]
         if not wanted:
             return
@@ -18204,6 +18198,19 @@ class ConnectMute(Base):
     created_at = Column(String)
     __table_args__ = (UniqueConstraint('user_email', 'match_id',
                                        name='_connect_mute_uc'),)
+
+def _muted_now():
+    """The condition for a ConnectMute that holds at this moment."""
+    return or_(ConnectMute.until.is_(None),
+               ConnectMute.until > datetime.now().isoformat())
+
+def _who_muted(db: Session, match_id: int, addresses) -> set:
+    """Those of `addresses`, in lower case, who muted this one-to-one chat:
+    their phone does not ring for it, and the bell and the count in the app say
+    nothing. The message arrives as ever."""
+    return {e for (e,) in db.query(ConnectMute.user_email).filter(
+        ConnectMute.match_id == match_id,
+        ConnectMute.user_email.in_(addresses), _muted_now())}
 
 class NearbyLinkConsent(Base):
     """An "Add on Connect" both people signed offline, as uploaded."""
@@ -20445,6 +20452,9 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
                 ConnectMessage.sender_email != email,
                 ConnectMessage.read == False)
         .group_by(ConnectMessage.match_id).all())
+    muted = {m for (m,) in db.query(ConnectMute.match_id).filter(
+        ConnectMute.user_email == email.strip().lower(),
+        ConnectMute.match_id.in_(match_ids), _muted_now())}
     out = []
     for match_id, matched_at, other_email in chats:
         if other_email not in others:
@@ -20473,6 +20483,7 @@ def connect_matches(email: str, db: Session = Depends(get_db)):
                 "created_at": last.created_at,
             }, trips.get(last.id)) if last else None,
             "unread": unread_by_match.get(match_id, 0),
+            "muted": match_id in muted,
         })
     return {"matches": out}
 
@@ -21061,30 +21072,36 @@ def _chat_notify_message(db: Session, other_email: str,
                          msg: "ConnectMessage") -> None:
     """Tell the other person in a one-to-one chat of a message that is already
     committed: the bell, a push and their open app. Commits the bell row.
+    Somebody who muted the chat has only their open app told, and that it is not
+    to make anything of it.
 
     One that carries a trip is told once too, as a message: `kind` says it is a
     trip to an app that knows of them, and any other opens the chat as ever."""
     match_id = msg.match_id
     carries_trip = msg.shared_trip_id is not None
     kind = {"kind": "trip"} if carries_trip else {}
-    db.add(ConnectNotification(
-        user_email=other_email, type="message",
-        payload=pyjson.dumps({
-            # match_id is what the client opens the chat from; the sender's
-            # address was never read and only sat here waiting to leak.
-            "match_id": match_id,
-            # An encrypted message has no preview we could honestly show, and
-            # of a trip the bell says no more than the push.
-            "text": (push_service.TRIP_COPY[0] if carries_trip
-                     else "Voice message" if msg.audio_url
-                     else "New message" if msg.encrypted else msg.text[:120]),
-            **kind,
-        }),
-        created_at=_now_str(),
-    ))
-    db.commit()
-    _push_to_devices(db, [other_email], "message",
-                     {"match_id": match_id, **kind})
+    quiet = bool(_who_muted(db, match_id, [other_email.strip().lower()]))
+    if not quiet:
+        db.add(ConnectNotification(
+            user_email=other_email, type="message",
+            payload=pyjson.dumps({
+                # match_id is what the client opens the chat from, and must stay
+                # first (_chat_bells); the sender's address was never read and
+                # only sat here waiting to leak.
+                "match_id": match_id,
+                # An encrypted message has no preview we could honestly show,
+                # and of a trip the bell says no more than the push.
+                "text": (push_service.TRIP_COPY[0] if carries_trip
+                         else "Voice message" if msg.audio_url
+                         else "New message" if msg.encrypted
+                         else msg.text[:120]),
+                **kind,
+            }),
+            created_at=_now_str(),
+        ))
+        db.commit()
+        _push_to_devices(db, [other_email], "message",
+                         {"match_id": match_id, **kind})
     message = {"id": msg.id, "mine": False, "text": msg.text,
                "encrypted": bool(msg.encrypted),
                "audio_url": msg.audio_url, "audio_secs": msg.audio_secs,
@@ -21098,7 +21115,18 @@ def _chat_notify_message(db: Session, other_email: str,
             # The type only: a database error quotes what it was asked.
             log.error("[trips] card not found: %s", type(exc).__name__)
     _connect_ws.push(other_email, {
-        "type": "message", "match_id": match_id, "message": message})
+        "type": "message", "match_id": match_id, "quiet": quiet,
+        "message": message})
+
+def _chat_bells(email: str, match_id: int):
+    """The condition for this person's bell rows about messages in this one
+    chat, as _chat_notify_message writes them. The comma keeps chat 5 apart
+    from chat 50."""
+    row = ConnectNotification
+    return and_(func.lower(row.user_email) == email.strip().lower(),
+                row.type == "message",
+                row.payload.startswith(f'{{"match_id": {int(match_id)},',
+                                       autoescape=True))
 
 def _chat_notify_changed(other_email: str, match_id: int,
                          message_id: int) -> None:
@@ -21471,19 +21499,20 @@ def _group_notify_message(db: Session, group_id: int, ref: str,
             # phone knows.
             del shown["liked"]
         # `quiet` for somebody who muted it, so that the app counts it as
-        # little as their phone rings for it.
+        # little as their phone rings for it. Their bell says nothing either.
         event = ({"type": "group_message_changed"} if changed else
                  {"type": "group_message", "quiet": _group_muted(reader)})
         _connect_ws.push(address, {**event, "ref": ref, "message": shown})
-        if reader.id != msg.sender_id and not blocked:
+        if (reader.id != msg.sender_id and not blocked
+                and not _group_muted(reader)):
             others.append(reader)
     if changed or msg.deleted_at:
         return
     _group_bell(db, "group_message", ref, others)
     db.commit()
     _push_to_devices(
-        db, _group_push_due(group_id, [r for r in others if not _group_muted(r)],
-                            message_id), "group_message", {"ref": ref})
+        db, _group_push_due(group_id, others, message_id),
+        "group_message", {"ref": ref})
 
 @_group_notice
 def _group_notify_invited(db: Session, group_id: int, ref: str,
@@ -22901,6 +22930,10 @@ def _set_group_mute(request: Request, db: Session, ref: str, muted: bool,
     group, mine = _group_for(db, uid, ref, lock=True)
     mine.muted, mine.muted_until = muted, until
     answer = {"ref": group.ref, "until": until}
+    if _group_muted(mine):
+        db.query(ConnectNotification).filter(_group_bells(
+            group.ref, [_caller_account(request, db).email],
+            ["group_message"])).delete(synchronize_session=False)
     db.commit()
     return answer
 
@@ -22908,8 +22941,9 @@ def _set_group_mute(request: Request, db: Session, ref: str, muted: bool,
 @_one_at_a_time
 def connect_group_mute(ref: str, data: GroupMuteSchema, request: Request,
                        db: Session = Depends(get_db)):
-    """Silence this group's phone notifications for the caller, for so many
-    hours or until they unmute it. Everything else still arrives."""
+    """Silence this group for the caller, for so many hours or until they
+    unmute it: no push, no bell row, and what waits in the bell from it goes.
+    The messages arrive as ever."""
     until = None
     if data.hours is not None:
         try:
@@ -25323,12 +25357,15 @@ class ConnectMuteSchema(BaseModel):
 @app.put("/api/connect/mutes/{match_id}")
 def connect_mute(match_id: int, data: ConnectMuteSchema, request: Request,
                  db: Session = Depends(get_db)):
-    """Silence this conversation's phone notifications. Nothing else changes:
-    no block, the bell and the live socket still carry it. `until` is UTC (a
-    time with no offset is read as UTC), stored as this server's local time
-    like every other time it compares."""
+    """Silence this conversation: no push, no bell row, and what waits in the
+    bell from it goes. Nothing else changes: no block, and the live socket still
+    carries it, marked quiet. `until` is UTC (a time with no offset is read as
+    UTC), stored as this server's local time like every other time it
+    compares."""
     email = _caller(request)
-    _match_or_403(db, match_id, email)
+    # A match names an account as it spells itself; a mute, in lower case.
+    account = _caller_account(request, db)
+    _match_or_403(db, match_id, account.email)
     until = None
     if data.until:
         parsed = _client_time(data.until)
@@ -25345,6 +25382,10 @@ def connect_mute(match_id: int, data: ConnectMuteSchema, request: Request,
                               created_at=_iso_now())
             db.add(row)
         row.until = until
+        # Not for a mute that is over already.
+        if until is None or until > datetime.now().isoformat():
+            db.query(ConnectNotification).filter(
+                _chat_bells(email, match_id)).delete(synchronize_session=False)
         db.commit()
 
     try:

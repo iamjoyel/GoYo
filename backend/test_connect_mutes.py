@@ -1,10 +1,13 @@
-"""Muting a conversation: no phone notifications, nothing else.
+"""Muting a conversation: nothing rings for it, and nothing else changes.
 
-Mute is the gentle tool. It must not block, must not hide the conversation,
-and must not touch the bell or the live WebSocket -- only the phone push, and
-only for that one conversation, and only while the mute lasts. A merged
-Bluetooth thread in the app uses the same row, so this is the one switch.
+Mute is the gentle tool. It must not block and must not hide the conversation:
+the message arrives, the open app hears of it, and the chat list counts it. But
+there is no push and no bell row, and the live event says that it is quiet, so
+that the app raises no number for it. Only for that one conversation, and only
+while the mute lasts. A merged Bluetooth thread in the app uses the same row,
+so this is the one switch.
 """
+import json
 from datetime import datetime, timedelta
 
 from test_support_nearby import use_scratch_db
@@ -157,3 +160,113 @@ def test_until_is_read_as_utc_whatever_the_server_clock(monkeypatch):
             < timedelta(minutes=1), sent
     assert client.put(f"/api/connect/mutes/{mid}", json={"until": "soon"},
                       headers=headers("mute_tz_a@goyo.test")).status_code == 422
+
+
+# ── The bell, the live event and the list ────────────────────────────────────
+
+def _say(monkeypatch, sender, reader, mid):
+    """Send a message; (reader's bell rows about messages, live events to them,
+    pushes)."""
+    pool, live = _Pool(), []
+    monkeypatch.setattr(main, "_PUSH_SENDER", object())
+    monkeypatch.setattr(main, "_PUSH_POOL", pool)
+    monkeypatch.setattr(main._connect_ws, "push",
+                        lambda who, event: live.append((who, event)))
+    r = client.post(f"/api/connect/chat/{mid}/messages", headers=headers(sender),
+                    json={"sender_email": sender, "text": "hello"})
+    assert r.status_code == 200, r.text
+    return (_bell(reader), [e for who, e in live
+                            if who == reader and e["type"] == "message"],
+            pool.sent)
+
+
+def _bell(reader):
+    with main.SessionLocal() as db:
+        return [json.loads(p)["match_id"] for (p,) in
+                db.query(main.ConnectNotification.payload).filter(
+                    main.ConnectNotification.user_email == reader,
+                    main.ConnectNotification.type == "message")
+                .order_by(main.ConnectNotification.id)]
+
+
+def _pair(a, b):
+    user(a)
+    user(b)
+    _phone(b, f"tok-{b}")
+    return match(a, b)
+
+
+def test_a_muted_conversation_leaves_no_bell_row_and_says_that_it_is_quiet(
+        monkeypatch):
+    a, b = "quiet_a@goyo.test", "quiet_b@goyo.test"
+    mid = _pair(a, b)
+    client.put(f"/api/connect/mutes/{mid}", json={}, headers=headers(b))
+    bells, live, pushes = _say(monkeypatch, a, b, mid)
+    assert (bells, pushes) == ([], [])
+    # It arrives all the same.
+    assert [(e["quiet"], e["message"]["text"]) for e in live] == [(True, "hello")]
+    # The other person did not mute it.
+    bells, live, _ = _say(monkeypatch, b, a, mid)
+    assert bells == [mid] and [e["quiet"] for e in live] == [False]
+
+
+def test_a_mute_that_has_ended_rings_again(monkeypatch):
+    a, b = "ended_a@goyo.test", "ended_b@goyo.test"
+    mid = _pair(a, b)
+    client.put(f"/api/connect/mutes/{mid}", json={}, headers=headers(b))
+    with main.SessionLocal() as db:
+        db.query(main.ConnectMute).filter_by(match_id=mid).update(
+            {"until": (datetime.now() - timedelta(seconds=1)).isoformat()})
+        db.commit()
+    bells, live, pushes = _say(monkeypatch, a, b, mid)
+    assert bells == [mid] and not live[0]["quiet"] and len(pushes) == 1
+
+
+def test_muting_clears_what_is_waiting_in_the_bell_for_that_chat_alone(
+        monkeypatch):
+    a, b, c = "clear_a@goyo.test", "clear_b@goyo.test", "clear_c@goyo.test"
+    mid, other = _pair(a, b), _pair(c, b)
+    _say(monkeypatch, a, b, mid)
+    _say(monkeypatch, c, b, other)
+    with main.SessionLocal() as db:       # one whose number starts the same
+        db.add(main.ConnectNotification(
+            user_email=b, type="message", created_at=main._now_str(),
+            payload=json.dumps({"match_id": int(f"{mid}0"), "text": "x"})))
+        db.commit()
+    client.put(f"/api/connect/mutes/{mid}", json={}, headers=headers(b))
+    assert _bell(b) == [other, int(f"{mid}0")]
+    client.delete(f"/api/connect/mutes/{mid}", headers=headers(b))
+    assert _bell(b) == [other, int(f"{mid}0")]
+
+
+def test_the_chat_list_says_what_is_muted(monkeypatch):
+    a, b, c = "list_a@goyo.test", "list_b@goyo.test", "list_c@goyo.test"
+    mid, other = _pair(a, b), _pair(c, b)
+
+    def muted():
+        rows = client.get(f"/api/connect/matches/{b}",
+                          headers=headers(b)).json()["matches"]
+        return {m["match_id"]: m["muted"] for m in rows}
+
+    assert muted() == {mid: False, other: False}
+    client.put(f"/api/connect/mutes/{mid}", json={}, headers=headers(b))
+    _say(monkeypatch, a, b, mid)
+    assert muted() == {mid: True, other: False}
+    with main.SessionLocal() as db:
+        db.query(main.ConnectMute).filter_by(match_id=mid).update(
+            {"until": (datetime.now() - timedelta(seconds=1)).isoformat()})
+        db.commit()
+    assert muted() == {mid: False, other: False}
+
+
+def test_an_account_spelled_with_capitals_can_mute(monkeypatch):
+    a, b = "caps_a@goyo.test", "Caps_B@goyo.test"
+    mid = _pair(a, b)
+    r = client.put(f"/api/connect/mutes/{mid}", json={}, headers=headers(b))
+    assert r.status_code == 200, r.text
+    bells, live, _ = _say(monkeypatch, a, b, mid)
+    assert bells == []
+    assert client.delete(f"/api/connect/mutes/{mid}",
+                         headers=headers(b)).status_code == 200
+    bells, _, _ = _say(monkeypatch, a, b, mid)
+    assert bells == [mid]

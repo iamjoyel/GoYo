@@ -1,6 +1,6 @@
 # Chat follow-ups — plan
 
-Status: waiting for the owner's approval. Design approved 2026-12-24 (`design.md`).
+Status: approved by the owner on 2026-12-24. Design approved 2026-12-24 (`design.md`).
 
 Work happens on `feat/chat-followups`, from main 7f698d0, in `.worktrees/social-travel`. Nothing is pushed without a yes.
 

@@ -392,7 +392,7 @@ def test_share_gives_open_phones_the_card_the_chat_shows(anywhere, told):
     [(who, heard)] = told.live
     said = _chat(ben, chat)[-1]
     assert who == ben.email and heard == {
-        "type": "message", "match_id": chat, "message": {
+        "type": "message", "match_id": chat, "quiet": False, "message": {
             k: said[k] for k in ("id", "mine", "text", "encrypted", "audio_url",
                                  "audio_secs", "created_at", "trip")}}
     assert heard["message"]["trip"] == {
@@ -434,8 +434,7 @@ def test_share_is_told_though_its_card_cannot_be_looked_up(
 
 
 @pytest.mark.parametrize("muted", [False, True])
-def test_share_to_a_muted_chat_reaches_the_bell_and_no_phone(anywhere,
-                                                             monkeypatch, muted):
+def test_share_to_a_muted_chat_rings_nowhere(anywhere, monkeypatch, muted):
     """Not with `told`, which stands in for what decides who gets a push."""
     db = anywhere
     asha = _person(db)
@@ -456,7 +455,7 @@ def test_share_to_a_muted_chat_reaches_the_bell_and_no_phone(anywhere,
             (1, "message", {"match_id": chat, "kind": "trip"})])
         db.rollback()
         assert db.query(main.ConnectNotification).filter_by(
-            user_email=ben.email).count() == 1
+            user_email=ben.email).count() == (0 if muted else 1)
     finally:
         db.rollback()
         for table in (main.PushDevice, main.ConnectMute):
@@ -1426,7 +1425,7 @@ def test_card_changes_nothing_in_a_chat_without_trips(anywhere, told):
         "other": listed.json()["matches"][0]["other"],
         "last_message": {"text": "c2VhbGVk", "voice": False, "deleted": False,
                          "encrypted": True, "mine": False, "created_at": NOW},
-        "unread": 2}]})
+        "unread": 2, "muted": False}]})
     page = _asked(asha, f"chat/{chat}/messages?email={asha.email}")
     assert page.text == _bytes({"messages": [
         {"id": first, "mine": True, "text": "hi", "encrypted": False,
