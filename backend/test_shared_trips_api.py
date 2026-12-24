@@ -47,12 +47,12 @@ from sqlalchemy.orm.exc import StaleDataError  # noqa: E402
 # Fixtures among them: pytest finds those by name in this module.
 from test_groups_api import (  # noqa: E402,F401
     PG, _account, _answer, _block, _clean_up, _close, _fill, _friend, _headers,
-    _idle_maintenance, _join, _keys, _leave, _made_by, _match, _pg_factory,
+    _idle_maintenance, _join, _keys, _leave, _made_by, _match, _page, _pg_factory,
     _person, _queries, _remove, _restrict, _seal, _send, _send_invites, _sent,
     _set_member, _together, _until_blocking, client, pg_only)
 from test_groups_deletion import (  # noqa: E402
-    _ask_deletion_of, _clean as _clean_erased, _closed_for, _erase,
-    _one_after_the_other, _record)
+    _ask_deletion_of, _clean as _clean_erased, _closed_for, _emptied_for,
+    _erase, _one_after_the_other, _record)
 from test_groups_notify import _of, told  # noqa: E402,F401
 from test_groups_reports import _evidence, _report, _reports  # noqa: E402
 
@@ -392,7 +392,7 @@ def test_share_gives_open_phones_the_card_the_chat_shows(anywhere, told):
     [(who, heard)] = told.live
     said = _chat(ben, chat)[-1]
     assert who == ben.email and heard == {
-        "type": "message", "match_id": chat, "message": {
+        "type": "message", "match_id": chat, "quiet": False, "message": {
             k: said[k] for k in ("id", "mine", "text", "encrypted", "audio_url",
                                  "audio_secs", "created_at", "trip")}}
     assert heard["message"]["trip"] == {
@@ -434,8 +434,7 @@ def test_share_is_told_though_its_card_cannot_be_looked_up(
 
 
 @pytest.mark.parametrize("muted", [False, True])
-def test_share_to_a_muted_chat_reaches_the_bell_and_no_phone(anywhere,
-                                                             monkeypatch, muted):
+def test_share_to_a_muted_chat_rings_nowhere(anywhere, monkeypatch, muted):
     """Not with `told`, which stands in for what decides who gets a push."""
     db = anywhere
     asha = _person(db)
@@ -456,7 +455,7 @@ def test_share_to_a_muted_chat_reaches_the_bell_and_no_phone(anywhere,
             (1, "message", {"match_id": chat, "kind": "trip"})])
         db.rollback()
         assert db.query(main.ConnectNotification).filter_by(
-            user_email=ben.email).count() == 1
+            user_email=ben.email).count() == (0 if muted else 1)
     finally:
         db.rollback()
         for table in (main.PushDevice, main.ConnectMute):
@@ -1426,7 +1425,7 @@ def test_card_changes_nothing_in_a_chat_without_trips(anywhere, told):
         "other": listed.json()["matches"][0]["other"],
         "last_message": {"text": "c2VhbGVk", "voice": False, "deleted": False,
                          "encrypted": True, "mine": False, "created_at": NOW},
-        "unread": 2}]})
+        "unread": 2, "muted": False}]})
     page = _asked(asha, f"chat/{chat}/messages?email={asha.email}")
     assert page.text == _bytes({"messages": [
         {"id": first, "mine": True, "text": "hi", "encrypted": False,
@@ -1473,7 +1472,7 @@ def test_card_changes_nothing_in_a_group_without_trips(anywhere, told):
             "id": said, "kind": "text", "text": "c2VhbGVk", "encrypted": True,
             "key_version": 1, "deleted": False, "hidden": False, "mine": False,
             "sender_name": "Benedikt", "created_at": NOW}}],
-        "invitations": []})
+        "invitations": [], "kept": []})
 
 
 def test_card_is_the_same_wherever_the_message_is_shown(anywhere, told):
@@ -2987,6 +2986,21 @@ def test_erase_of_somebody_who_never_shared_counts_nothing(db, told):
     assert _trip_refs(db) == {ref} and _loose(db) == []
 
 
+def test_trip_in_a_chat_that_was_kept_opens_for_its_owner_alone(anywhere, told):
+    """Whoever left can no longer read a chat where somebody else's trip is, so
+    its card must not say that it opens."""
+    db = anywhere
+    asha, ben, _, group = _both(db)
+    hers, _ = _sent_there(asha, group)
+    his, _ = _sent_there(ben, group)
+    assert _leave(ben, group).status_code == 200
+    cards = [m["trip"] for m in _page(ben, group)["messages"] if "trip" in m]
+    assert cards == [{**main._trip_card(), "mine": False},
+                     {**cards[1], "ref": his, "shared": True, "mine": True}]
+    _not_found(ben, hers)
+    assert _opened(ben, his)["shared"] is True
+
+
 @pytest.mark.parametrize("how", ["left", "closed", "account"])
 def test_erase_of_a_group_takes_its_trips(anywhere, told, how):
     db = anywhere
@@ -3004,6 +3018,10 @@ def test_erase_of_a_group_takes_its_trips(anywhere, told, how):
             assert _leave(asha, group).status_code == 200
         else:
             _erased(db, asha)
+        # Ben kept the chat, and may still open what he shared in it.
+        assert _opened(ben, theirs)["shared"] is True
+        _emptied_for(db, group, days=31)
+        assert main.erase_closed_groups(db) == 1
     assert db.query(main.ConnectGroup).filter_by(id=group.id).count() == 0
     assert _loose(db) == []
     assert _trip_refs(db) == (set() if how == "account" else {both})
@@ -3197,7 +3215,11 @@ def test_sweep_of_trips_reads_no_table_from_end_to_end(PG):
         run("INSERT INTO shared_trip_targets (shared_trip_id, group_id,"
             " message_id) SELECT t.id, g.id, t.id FROM shared_trips t,"
             " connect_groups g WHERE g.ref = 'many'")
-        for table in ("shared_trips", "shared_trip_targets"):
+        run("INSERT INTO shared_trip_links (shared_trip_id, token, created_at,"
+            " expires_at) SELECT id, 'many' || id, '2020-01-01 00:00:00',"
+            " '2020-01-31 00:00:00' FROM shared_trips WHERE ref LIKE 'many%'")
+        for table in ("shared_trips", "shared_trip_targets",
+                      "shared_trip_links"):
             run(f"ANALYZE {table}")
         first = run("SELECT min(id) FROM shared_trips").scalar()
         asked = main._unshared_trips(session, first, _ago(days=30)).statement
@@ -3256,7 +3278,8 @@ def test_share_racing_each_kind_of_erasure_leaves_nothing_over(
         db.rollback()
         # What went to the chat that is still there, if anything did.
         assert db.query(main.SharedTripTarget).count() == {
-            ("recipient", "share"): 2, ("last to leave", "share"): 2,
+            # Whoever left last keeps the chat, and the trip in it.
+            ("recipient", "share"): 2, ("last to leave", "share"): 3,
             ("closed group", "share"): 2}.get((what, first), 0)
         _clean(db)
 

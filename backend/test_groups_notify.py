@@ -246,7 +246,7 @@ def test_message_is_not_for_somebody_who_joined_after_it(db, told):
     assert quotes == {**dict.fromkeys(_of(*c.inside), here), c.dee.email: None}
 
 
-def test_message_to_somebody_who_muted_the_group_sends_no_push(db, told):
+def test_message_to_somebody_who_muted_the_group_does_not_ring(db, told):
     c = _everybody(db, told)
     assert _mute(c.cy, c.group).status_code == 200
     assert _mute(c.ben, c.group, hours=2).status_code == 200
@@ -256,12 +256,30 @@ def test_message_to_somebody_who_muted_the_group_sends_no_push(db, told):
     # The open app is told, and that it is not to make anything of it.
     assert {who: e["quiet"] for who, e in told.events("group_message")} == {
         c.asha.email: False, c.ben.email: True, c.cy.email: True}
-    assert _with_bell(db, "group_message", *c.inside) == _of(c.ben, c.cy)
+    assert _with_bell(db, "group_message", *c.inside) == []
     # Ben's has ended since.
     _set_member(db, c.group, c.ben, muted_until=(
         datetime.now() - timedelta(seconds=1)).isoformat())
     _sent(_talk(c.asha, c.group))
     assert told.pushed("group_message") == _of(c.ben)
+    assert _with_bell(db, "group_message", *c.inside) == _of(c.ben)
+
+
+def test_muting_a_group_clears_its_messages_from_the_bell_and_nothing_else(
+        db, told):
+    c = _everybody(db, told)
+    other = _made_by(db, c.asha, c.ben)
+    for group in (c.group, other):
+        _sent(_talk(c.asha, group))
+    _send_invites(c.asha, _made_by(db, c.asha), [c.ben])
+    assert len(_bells(db, c.ben, "group_message")) == 2
+    invited = len(_bells(db, c.ben, "group_invite"))
+    assert invited and _mute(c.ben, c.group).status_code == 200
+    left = [json.loads(r.payload)["ref"]
+            for r in _bells(db, c.ben, "group_message")]
+    assert len(left) == 1 and left != [c.group.ref]
+    assert len(_bells(db, c.ben, "group_invite")) == invited
+    assert _with_bell(db, "group_message", c.cy) == _of(c.cy)
 
 
 def test_message_leaves_no_bell_row_for_somebody_who_turned_the_bell_off(
@@ -436,7 +454,7 @@ def test_bell_forgets_an_invitation_once_it_is_settled(db, told):
     for settle in (lambda g: _answer(ben, g, "accept"),
                    lambda g: _answer(ben, g, "decline"),
                    lambda g: _cancel(asha, g, ben), lambda g: _close(asha, g),
-                   lambda g: _leave(asha, g)):   # the last one: it is erased
+                   lambda g: _leave(asha, g)):   # the last one: it ends
         for seen in (False, True):
             group = SimpleNamespace(ref=_create(asha, [ben]).json()["ref"])
             other = SimpleNamespace(ref=_create(asha, [ben]).json()["ref"])
@@ -582,11 +600,12 @@ def test_group_change_reaches_the_people_who_would_see_it(db, told, storage):
     assert _who_hears(c, told, lambda: _leave(cy, group)) == _of(
         asha, ben, cy)
     assert _send_invites(asha, group, [fay]).status_code == 200
+    # Cy too, who kept the chat until now.
     assert _who_hears(c, told, lambda: _close(asha, group)
-                      ) == _of(asha, ben, fay)
+                      ) == _of(asha, ben, cy, fay)
 
 
-def test_group_erased_by_its_last_member_is_gone_for_whoever_was_invited(
+def test_group_its_last_member_left_is_gone_for_whoever_was_invited(
         db, told):
     asha = _person(db)
     ben = _friend(db, asha)

@@ -52,7 +52,8 @@ NOW = "2026-12-23 10:00:00"
 GROUP_TABLES = ("connect_groups", "connect_group_members", "connect_group_keys",
                 "connect_group_messages", "connect_group_message_likes",
                 "connect_group_actions")
-TRIP_TABLES = ("shared_trips", "shared_trip_targets")
+TRIP_TABLES = ("shared_trips", "shared_trip_targets", "shared_trip_links",
+               "shared_trip_link_openers")
 # Both kinds of message, and how each says which trip it carries.
 CARRIERS = ("connect_messages", "connect_group_messages")
 
@@ -221,6 +222,10 @@ def test_each_link_of_a_shared_trip_says_what_happens_too(engine):
         ("shared_trip_targets", "shared_trip_id"): ("shared_trips", "id", "CASCADE"),
         ("shared_trip_targets", "match_id"): ("connect_matches", "id", "CASCADE"),
         ("shared_trip_targets", "group_id"): ("connect_groups", "id", "CASCADE"),
+        ("shared_trip_links", "shared_trip_id"): ("shared_trips", "id", "CASCADE"),
+        ("shared_trip_link_openers", "link_id"):
+            ("shared_trip_links", "id", "CASCADE"),
+        ("shared_trip_link_openers", "user_id"): ("users", "id", "CASCADE"),
     }
 
 
@@ -232,6 +237,12 @@ def test_shared_trips_have_the_indexes_their_lookups_need_and_no_more(engine):
         ("shared_trip_id",),                    # where one trip went
         ("match_id", "shared_trip_id"),         # the cards in a chat; a chat erased
         ("group_id", "shared_trip_id")}         # the same for a group
+    assert _indexed(engine, "shared_trip_links") == {
+        ("shared_trip_id",),                    # the one link of a trip
+        ("token",)}                             # opening one
+    assert _indexed(engine, "shared_trip_link_openers") == {
+        ("link_id", "user_id"),                 # once each; a link's, when erased
+        ("user_id",)}                           # an account's, when erased
     # The way is always from the message to its trip, by the trip's own number.
     for table in CARRIERS:
         assert not [ix for ix in _indexed(engine, table) if "shared_trip_id" in ix]

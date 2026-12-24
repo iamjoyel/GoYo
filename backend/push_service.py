@@ -184,6 +184,9 @@ def build_message(token: str, kind: str, payload: dict | None) -> dict | None:
         # stack of identical "New message" rows. Per chat, not global: two
         # people writing at once are still two notifications.
         android_notification["tag"] = f"chat-{match_id}"
+    if kind == "match" and _trip_ref(payload) is not None:
+        # They asked to connect for a trip, which the tap then opens.
+        data["trip_ref"] = _trip_ref(payload)
     if _is_trip(kind, payload):
         # Beside the type, which stays the one that installed apps open a chat
         # for.
@@ -350,6 +353,14 @@ def _support_ref(payload: dict) -> str | None:
 def _group_ref(payload: dict) -> str | None:
     """A group's ref as FCM data text, or None: _support_ref's rule."""
     value = payload.get("ref")
+    if isinstance(value, str) and _GROUP_REF.fullmatch(value):
+        return value
+    return None
+
+
+def _trip_ref(payload: dict) -> str | None:
+    """A shared trip's ref as FCM data text, or None: _support_ref's rule."""
+    value = payload.get("trip_ref")
     if isinstance(value, str) and _GROUP_REF.fullmatch(value):
         return value
     return None

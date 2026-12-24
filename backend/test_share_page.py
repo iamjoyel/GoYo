@@ -173,6 +173,42 @@ def test_missing_page_has_no_place_data():
     assert '<meta name="robots" content="noindex">' in html
 
 
+def _trip_page(url="https://goyonders.com/t/" + "B" * 22):
+    return share_page.render_trip_page(
+        url=url, play_url=PLAY, app_store_url=APP_STORE, app_store_id="6825384223",
+        android_package="com.goyonders.goyo", default_image=DEFAULT_IMAGE)
+
+
+def test_trip_page_ships_the_blocks_its_own_csp_allows():
+    def h(s):
+        return "'sha256-%s'" % base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()
+    for html in (_trip_page(), _trip_page(None)):
+        assert "<style>%s</style>" % share_page.TRIP_CSS in html
+        assert "<script>%s</script>" % share_page.TRIP_JS in html
+        assert html.count("<style") == html.count("<script") == 1
+        assert " style=" not in html and " onclick=" not in html
+    assert h(share_page.TRIP_CSS) in share_page.TRIP_CSP
+    assert h(share_page.TRIP_JS) in share_page.TRIP_CSP
+    assert "default-src 'none'" in share_page.TRIP_CSP
+
+
+def test_trip_page_says_what_to_do_and_leaves_by_itself_nowhere():
+    html = _trip_page()
+    assert "Someone shared a trip with you on GoYo" in html
+    assert "Installed GoYo? Come back and tap the link again." in html
+    assert ('data-intent="intent://goyonders.com/t/%s#Intent;scheme=https;'
+            "package=com.goyonders.goyo;S.browser_fallback_url=" % ("B" * 22)) in html
+    # Only the button leads anywhere: there is something to read first.
+    assert "location." not in share_page.TRIP_JS
+    assert "setTimeout" not in share_page.TRIP_JS
+
+
+def test_trip_page_for_a_link_cut_short_names_no_link():
+    html = _trip_page(None)
+    assert "This link is incomplete" in html
+    assert "data-intent=" not in html and "/t/" not in html.split("<main")[1]
+
+
 # ── .well-known ────────────────────────────────────────────────────────────
 
 def test_assetlinks_blank_is_an_empty_list():
@@ -202,5 +238,5 @@ def test_aasa_needs_a_real_team_id():
     out = share_page.aasa_json("ABCDE12345", "com.goyonders.goyo")
     assert out == {"applinks": {"details": [{
         "appIDs": ["ABCDE12345.com.goyonders.goyo"],
-        "components": [{"/": "/p/*"}],
+        "components": [{"/": "/p/*"}, {"/": "/t/*"}],
     }]}}

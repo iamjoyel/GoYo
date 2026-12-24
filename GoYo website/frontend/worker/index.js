@@ -1,6 +1,7 @@
-// The site is static assets, apart from three paths: a shared spot's page
-// (/p/<token>) and the two files that let Android and iOS open those links
-// in GoYo. The backend renders and owns all three; this Worker passes them
+// The site is static assets, apart from four paths: a shared spot's page
+// (/p/<token>), the page for a link to a trip (/t/<token>) and the two files
+// that let Android and iOS open those links in GoYo. The backend renders and
+// owns all four; this Worker passes them
 // through unchanged, status, body and headers, so the page keeps its own
 // CSP and cache headers. wrangler.jsonc's `run_worker_first` sends only these
 // paths here: every other request is served from ./dist exactly as before.
@@ -12,7 +13,7 @@ export const API_ORIGIN = 'https://api.goyonders.com'
 
 // Any single segment: the backend checks the token and answers a truncated or
 // mistyped one with its own branded 404 page, store buttons and all.
-const SHARE_PAGE = /^\/p\/[^/]+$/
+const SHARE_PAGE = /^\/[pt]\/[^/]+$/
 const WELL_KNOWN = new Set([
   '/.well-known/assetlinks.json',
   '/.well-known/apple-app-site-association',

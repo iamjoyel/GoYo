@@ -45,6 +45,20 @@ void main() {
         'If a group, a message or a shared trip was reported, the report is kept, '
         'with a copy of what was reported, so that our moderators can deal with '
         'it.',
+    // Added with kept chats and links to trips, approved the same day
+    'If you leave a group, or are removed from it, you keep a '
+        'read-only copy of the chat up to that moment until you delete '
+        'it. Others who leave keep theirs. When the last person leaves, '
+        'the group and its messages are erased 30 days later.',
+    'You can also make a link to a trip and send it outside GoYo. '
+        'The link and its page show nothing about the trip. A GoYo '
+        'member who opens it sees your first name and photo and can ask '
+        'to connect; the trip opens only for people you are connected '
+        'with. A link works for 30 days or until you stop it.',
+    // Added with the picture that goes with a link, approved the same day
+    'On Android the app sends a picture of the trip card along with the link. '
+        'It shows the title, place, dates and photo of the trip to anyone who '
+        'receives it, and they can pass it on.',
     // Terms, Connect
     'You can chat in groups of up to 50 people. Only the people who run a '
         'group can invite others, and you decide whether to join. The people who '

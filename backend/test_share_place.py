@@ -342,4 +342,5 @@ def test_aasa_names_the_app(monkeypatch):
     assert r.headers["content-type"].startswith("application/json")
     body = r.json()
     assert body["applinks"]["details"][0]["appIDs"] == ["ABCDE12345.com.goyonders.goyo"]
-    assert body["applinks"]["details"][0]["components"] == [{"/": "/p/*"}]
+    assert body["applinks"]["details"][0]["components"] == [
+        {"/": "/p/*"}, {"/": "/t/*"}]

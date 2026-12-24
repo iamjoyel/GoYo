@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import worker, { API_ORIGIN } from './index.js'
 
@@ -67,6 +68,28 @@ describe('share proxy worker', () => {
     expect(res.status).toBe(404)
   })
 
+  it('forwards a link to a trip in the same way, whole or cut short', async () => {
+    const fetch = stubUpstream()
+    for (const token of ['Ab3_-Ab3_-Ab3_-Ab3_-xy', 'Ab3_-Ab3']) {
+      await worker.fetch(new Request(`https://goyonders.com/t/${token}?utm=1`, {
+        headers: { cookie: 'session=secret' },
+      }))
+      const [url, init] = fetch.mock.calls.at(-1)
+      expect(url).toBe(`${API_ORIGIN}/t/${token}?utm=1`)
+      expect(new Headers(init.headers).has('cookie')).toBe(false)
+    }
+  })
+
+  it('is asked for every path it answers', () => {
+    // Without its line there, a path is looked for among the site's own files.
+    const config = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8')
+    const first = config.slice(config.indexOf('"run_worker_first"'))
+    for (const path of ['/p/*', '/t/*', '/.well-known/assetlinks.json',
+      '/.well-known/apple-app-site-association']) {
+      expect(first, path).toContain(`"${path}"`)
+    }
+  })
+
   it('refuses other methods without calling the API', async () => {
     const fetch = stubUpstream()
     const res = await worker.fetch(new Request(`https://goyonders.com/p/${TOKEN}`, { method: 'POST', body: 'x' }))
@@ -77,7 +100,7 @@ describe('share proxy worker', () => {
 
   it('never proxies any other path', async () => {
     const fetch = stubUpstream()
-    for (const path of [`/p/${TOKEN}/x`, '/p/', '/api/app/places', '/.well-known/other', '/']) {
+    for (const path of [`/p/${TOKEN}/x`, '/p/', `/t/${TOKEN}/x`, '/t/', '/terms', '/api/app/places', '/.well-known/other', '/']) {
       const res = await worker.fetch(new Request(`https://goyonders.com${path}`))
       expect(res.status, path).toBe(404)
     }
