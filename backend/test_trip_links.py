@@ -196,10 +196,12 @@ def test_a_link_keeps_a_copy_and_is_sent_to_nobody(anywhere, told):
     before = _rows(anywhere)
     told.clear()
     answer = _shared(_make(asha))
-    assert sorted(answer) == ["created_at", "expires_at", "title", "token", "url"]
+    assert sorted(answer) == ["created_at", "destination", "expires_at", "title",
+                              "token", "url"]
     assert re.fullmatch(r"[A-Za-z0-9_-]{22}", answer["token"])
     assert answer["url"] == f"https://goyonders.com/t/{answer['token']}"
     assert answer["title"] == "Spring in Edinburgh"
+    assert answer["destination"] == "Edinburgh"
     made, ends = (datetime.strptime(answer[k], "%Y-%m-%d %H:%M:%S")
                   for k in ("created_at", "expires_at"))
     assert ends - made == timedelta(days=30)
@@ -211,6 +213,17 @@ def test_a_link_keeps_a_copy_and_is_sent_to_nobody(anywhere, told):
     assert kept.owner_id == asha.id
     assert STAY not in kept.copy_json and "vegan" not in kept.copy_json
     assert _opened(asha, kept.ref)["mine"] is True
+
+
+def test_the_answer_does_not_name_a_hidden_stay(db):
+    """What it says goes in a picture, outside GoYo."""
+    asha = _person(db)
+    key = uuid.uuid4().hex
+    for _ in range(2):          # made, and asked for again
+        answer = _shared(_make(asha, client_id=key, destination=STAY))
+        assert answer["destination"] is None and STAY not in json.dumps(answer)
+    told = _shared(_make(asha, destination=STAY, include_stay=True))
+    assert told["destination"] == STAY
 
 
 @pytest.mark.parametrize("fields, detail", [
@@ -741,11 +754,17 @@ def test_a_report_reaches_the_admins_with_what_it_was_about(db, told):
     assert "Trip opened by a link" in seen
     assert "shared_trip" in seen
     token = main.create_session_token("admin@reports.test", amr="otp")
-    inbox = client.get("/api/admin/inbox", params={"view": "reports"},
-                       headers={"authorization": f"Bearer {token}"})
-    assert inbox.status_code == 200, inbox.text
-    assert [i for i in inbox.json()["items"]
-            if (i["kind"], i["id"]) == ("report", report.id)], inbox.text
+    found, page, pages = [], 0, 1
+    while page < pages:                  # other tests' reports are there too
+        page += 1
+        inbox = client.get(
+            "/api/admin/inbox", params={"view": "reports", "page": page},
+            headers={"authorization": f"Bearer {token}"})
+        assert inbox.status_code == 200, inbox.text
+        body = inbox.json()
+        pages = -(-body["total"] // body["page_size"])
+        found += [(i["kind"], i["id"]) for i in body["items"]]
+    assert ("report", report.id) in found
 
 
 def test_a_report_counts_against_somebody_spelled_with_capitals(db, told):
