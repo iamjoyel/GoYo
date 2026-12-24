@@ -136,6 +136,25 @@ def _chat_wrapper(master: bytes, match_id: int) -> bytes:
     ).derive(master)
 
 
+def wrap_group_key(group_id: int, version: int, raw: bytes) -> str:
+    """Wrap one version of a group's chat key, bound to that group and version.
+
+    Stored once, under the server's secret, rather than once per member the
+    way a one-to-one chat key is. The server can open both forms, so a copy
+    per member would add ways to fail at joining without adding protection.
+    Who may have the key is decided by the caller, from membership.
+
+    This is not end-to-end encryption: like the rest of this file, it keeps
+    the key out of a stolen database, not away from GoYo.
+    """
+    return _seal(_derive("group", f"{group_id}:{version}"), raw)
+
+
+def unwrap_group_key(group_id: int, version: int,
+                     wrapped: str) -> Optional[bytes]:
+    return _open(_derive("group", f"{group_id}:{version}"), wrapped)
+
+
 def wrap_evidence(report_id: int, raw: bytes) -> str:
     """Wrap a reported Nearby message for storage, bound to its report.
 

@@ -11,6 +11,7 @@ file points GOYO_DATABASE_URL at its own scratch database (see test_app_security
 so the fixture looks `main` up only if a test file has already imported it.
 """
 import sys
+from concurrent.futures import Future
 
 import pytest
 
@@ -52,6 +53,32 @@ def _photo_check_says_safe(request):
     if mod is not None and "real_photo_check" not in request.fixturenames:
         patch.setattr(mod, "check",
                       lambda img: (mod.SAFE, dict(_SAFE_SCORES)))
+    yield
+    patch.undo()
+
+
+class _AtOnce:
+    """Stands in for a pool of threads: the call is made before submit returns."""
+
+    def submit(self, call, *args):
+        done = Future()
+        done.set_result(call(*args))
+        return done
+
+    def shutdown(self, **_):
+        """An app that is started and stopped within one test stops its pools."""
+
+
+@pytest.fixture(autouse=True)
+def _groups_are_told_at_once():
+    """In production a group's people are told of a change after the answer has
+    gone out, on _GROUP_NOTICE_POOLS. In a test that would be a race with its
+    own assertions and with the next test's database, so it happens within the
+    request. A test of the pools themselves puts real ones back."""
+    main = sys.modules.get("main")
+    patch = pytest.MonkeyPatch()
+    if main is not None:
+        patch.setattr(main, "_GROUP_NOTICE_POOLS", [_AtOnce()])
     yield
     patch.undo()
 

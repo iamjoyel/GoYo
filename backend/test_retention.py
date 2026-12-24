@@ -70,6 +70,26 @@ def test_no_policy_touches_data_a_traveller_owns():
             f"{policy.name} would expire {policy.table}, which belongs to the user")
 
 
+def test_what_only_counts_the_days_groups_and_invitations_goes_after_a_month(db):
+    """The limits look one day back (social/groups.py). Beyond that, these rows
+    say who made a group and when, long after the group itself was erased."""
+    who = main.User(email="counted@example.com", status="Active")
+    db.add(who)
+    db.flush()
+    for days in (0, 2, 29, 31, 400):
+        db.add(main.ConnectGroupAction(
+            user_id=who.id, kind="create", client_id=f"attempt-{days}",
+            created_at=(datetime.now() - timedelta(days=days)).strftime(
+                "%Y-%m-%d %H:%M:%S")))
+    db.commit()
+    assert run_retention(db)["connect_group_actions"] == 2
+    assert sorted(a.client_id for a in db.query(main.ConnectGroupAction)) == [
+        "attempt-0", "attempt-2", "attempt-29"]
+    db.query(main.ConnectGroupAction).delete()
+    db.delete(who)
+    db.commit()
+
+
 # --------------------------------------------------------------------------
 # login codes -- dead the moment they expire
 # --------------------------------------------------------------------------

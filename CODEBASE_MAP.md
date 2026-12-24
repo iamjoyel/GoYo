@@ -190,7 +190,40 @@ case from before cases can still reach its owner; the owner's purge passes
 `test_case_files.py`, `test_support_conversations.py`, `test_admin_roles.py`,
 `test_admin_role_routes.py`.
 
-### Tables (57)
+### Group chat (social-travel PR 1, 2026-12-23)
+
+Server only so far; the app, the admin panel and trip sharing follow in their
+own PRs. Design and plan: `.claude/workflow/social-travel/`. In `main.py` every
+part is a section headed `# ── Groups: …`; find them by that, not by line.
+
+| Section | What is there |
+|---|---|
+| tables | `ConnectGroup`, `…Member` (one row per person per group for good), `…Key` (one per version), `…Message` (`kind="system"`: `text` is an event code, `subject_id` whom it is about), `…MessageLike`, `…Action` (counts the daily limits, swept after 30 days). `safety_reports.group_id` |
+| who may see one | `_group_caller` then `_group_for(db, uid, ref, need=, lock=)`: every route starts with these. Anything not yours is one plain 404. `_lock_group` before a change; `_people` is the only way a person is described to others |
+| telling people | `_group_event`, `_group_notify_message`, `_group_notify_invited`: call them after the commit, with values and not rows. They run after the answer on `_GROUP_NOTICE_POOLS`, one thread per half of the groups, which is what keeps a group's notices in order |
+| making one · inviting · answering · leaving, removing, roles · details | `/api/connect/groups` and below. `_ensure_admin`, `_end_membership` (raises `key_version`), `_erase_group` |
+| when an account goes or comes back | `_groups_follow_account` (after the commit of a deletion, suspension or restore), `give_groups_an_admin` and `erase_closed_groups` (daily sweep; 30 days after closing), `_erase_from_groups` (inside `purge_personal_data`) |
+| keys · messages · reports | `_group_keys`, `_group_text` (opens and judges what is sent), `_group_message_out` (one viewer's version: needs their `first_message_id` and blocks), `_file_group_report` |
+
+- `backend/social/groups.py` is pure: roles, status moves, limits, names. It has
+  its own `COPY` line in the Dockerfile.
+- **Locks, in this order:** account, then group. Nothing that takes `_PAIR_LOCK`
+  may have queried before it waits, or it holds a connection meanwhile.
+- **Who counts as in a group** is `_takes_part()`: the account is Active and not
+  under 18. Never write `User.status == "Active"` in group code.
+- **A block** takes back the blocker's open invitations to that person
+  (`_uninvite_blocked`, called by both routes that write a `ConnectBlock`).
+- **The key is the server's**, one per version, wrapped with
+  `key_service.wrap_group_key`. Recoverable, NOT end-to-end, like one-to-one.
+- A newcomer sees nothing from before `first_message_id`, and no
+  `reply_to_id` that points there.
+- Whoever blocked somebody sees a placeholder; nothing differs for the blocked.
+- **Older apps:** pushes say `type: "intro"` plus `kind` and `ref`; bell rows are
+  `type: "admin"` plus `kind`; live events are `group_message`,
+  `group_message_changed`, `group_changed`, `group_invite`, never `message`.
+- In tests, `conftest.py` runs the notices inline.
+
+### Tables (63)
 
 Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
 
@@ -206,6 +239,8 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
   `connect_intros` `connect_messages` `connect_message_likes`
   `connect_master_keys` `connect_chat_keys` `connect_notifications`
   `connect_blocks` `connect_reports` `connect_image_hashes` `mesh_reports`
+  `connect_groups` `connect_group_members` `connect_group_keys`
+  `connect_group_messages` `connect_group_message_likes` `connect_group_actions`
 - **Secure Nearby & safety** `nearby_device_keys` `nearby_key_challenges`
   `nearby_preferences` `nearby_blocks` `connect_mutes` `nearby_link_consents`
   `safety_reports` (allegations) `safety_evidence` (wrapped at rest, `purge_after`)

@@ -294,6 +294,60 @@ def test_a_match_id_of_digits_is_kept_as_text():
     assert msg["message"]["android"]["notification"]["tag"] == "chat-42"
 
 
+_GROUP_REF = "Zk3_-" * 4 + "aB"           # the shape of token_urlsafe(16)
+
+
+@pytest.mark.parametrize("kind,title,body,tag", [
+    ("group_invite", "Group invitation", "You have been invited to a group.",
+     f"group-invite-{_GROUP_REF}"),
+    ("group_message", "New group message",
+     "You have a new message in a group.", f"group-{_GROUP_REF}"),
+])
+def test_a_group_push_is_the_same_whatever_it_is_about(kind, title, body, tag):
+    """The payload a careless caller might pass; only the ref gets through."""
+    payload = {"ref": _GROUP_REF, "match_id": 9, "title": _NAME, "body": _TEXT,
+               "name": _NAME, "email": _EMAIL, "text": _TEXT, "type": _TEXT}
+    assert build_message(_TOKEN, kind, payload) == {
+        "message": {
+            "token": _TOKEN,
+            "notification": {"title": title, "body": body},
+            "data": {"type": "intro", "kind": kind, "ref": _GROUP_REF},
+            "android": {
+                "priority": "HIGH",
+                "notification": {"channel_id": CHANNEL_CONNECT, "tag": tag},
+            },
+        }
+    }
+
+
+@pytest.mark.parametrize("kind", ["group_invite", "group_message"])
+@pytest.mark.parametrize("ref", [None, 7, True, "", "general", "short",
+                                 "has a space in it, see", "x" * 41,
+                                 "x" * 22 + "\n", "../../etc/passwd0000",
+                                 "caf\u00e9-caf\u00e9-caf\u00e9-caf\u00e9", ["x" * 22]])
+def test_a_group_ref_that_is_not_one_is_dropped(kind, ref):
+    msg = build_message(_TOKEN, kind, {"ref": ref})["message"]
+    assert msg["data"] == {"type": "intro", "kind": kind}
+    assert "tag" not in msg["android"]["notification"]
+    assert build_message(_TOKEN, kind, None)["message"] == msg
+
+
+@pytest.mark.parametrize("kind", ["group_invite", "group_message"])
+def test_a_group_push_opens_the_chats_list_in_an_app_already_installed(kind):
+    """Its `type` has to be one that openFromNotification in the app's
+    app_routing.dart has always known, and one it does not look for a chat
+    under. Anything newer would leave the tap where it was."""
+    routing = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                           "flutter_app", "lib", "services", "app_routing.dart")
+    data = build_message(_TOKEN, kind, {"ref": _GROUP_REF})["message"]["data"]
+    assert data["type"] in ("match", "message", "intro", "place_rejected",
+                            "support", "admin")
+    with open(routing, encoding="utf-8") as source:
+        case = source.read().split(f"case '{data['type']}':")[1]
+    assert "goToChatsList();" in case.split("return ")[0]
+    assert all(isinstance(v, str) for v in data.values())
+
+
 # ── classify: which replies delete a token ───────────────────────────────────
 
 def _fcm_error(code: int, status: str, error_code: str | None = None) -> dict:
