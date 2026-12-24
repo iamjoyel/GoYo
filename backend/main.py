@@ -14649,6 +14649,14 @@ def admin_cases_attention(actor: str = Depends(require_perm("case.view")),
     return _case_attention(db)
 
 
+def _case_wants_attention():
+    """The condition behind `total`: New, or Urgent and not yet solved."""
+    status_expr = _case_status_expr()
+    return or_(status_expr == "New",
+               and_(_case_priority_expr() == "Urgent",
+                    status_expr.notin_(CASE_SOLVED)))
+
+
 def _case_attention(db: Session) -> dict:
     """The cases trio, shared by the old route above and the bell below, so
     the overlap that docstring explains cannot come back in a second copy."""
@@ -14660,7 +14668,7 @@ def _case_attention(db: Session) -> dict:
     urgent = (db.query(func.count(PhotoReport.id))
               .filter(unsolved_urgent).scalar() or 0)
     total = (db.query(func.count(PhotoReport.id))
-             .filter(or_(status_expr == "New", unsolved_urgent)).scalar() or 0)
+             .filter(_case_wants_attention()).scalar() or 0)
     return {"new": new, "urgent": urgent, "total": total}
 
 
@@ -14681,47 +14689,16 @@ def _bell_mark(db: Session, uid):
     return db.get(AdminBellSeen, uid)
 
 
-@dataclasses.dataclass(frozen=True)
-class _BellMarkWas:
-    """A copy of an AdminBellSeen row's values, taken before it is overwritten.
+def _since(db, column, mark_id, waiting):
+    """How many of the rows still `waiting` arrived after the mark.
 
-    POST /attention/seen has to answer the question the admin asked -- "what
-    has arrived since I last looked?" -- and only then record that they have
-    looked now. Measuring against the row it is in the middle of updating
-    would make every since_seen zero by construction, and the "n new"
-    annotation unreachable in the panel.
-
-    Deliberately duck-shaped like the ORM row, so _attention_counts takes
-    either without caring which it has.
-    """
-    seen_at: object = None
-    last_case_id: object = None
-    last_feedback_id: object = None
-    last_photo_id: object = None
-    last_signup_id: object = None
-    last_deletion_id: object = None
-
-
-def _bell_mark_was(mark) -> _BellMarkWas:
-    """Snapshot a mark before it moves. A row that has never been written
-    yields all-None, which reads exactly as "never opened the bell"."""
-    return _BellMarkWas(
-        seen_at=mark.seen_at,
-        last_case_id=mark.last_case_id,
-        last_feedback_id=mark.last_feedback_id,
-        last_photo_id=mark.last_photo_id,
-        last_signup_id=mark.last_signup_id,
-        last_deletion_id=mark.last_deletion_id,
-    )
-
-
-def _since(db, column, mark_id):
-    """How many rows of `column`'s table are newer than the mark.
+    The same condition as the count it is printed beside, so "3 waiting, 5
+    new" cannot happen: a row a colleague has already dealt with, or a photo
+    that passed its check and never waited, is not news about this queue.
 
     None when there is no mark, which the caller drops from the answer
     entirely. An admin who has never opened the bell is owed "we cannot say",
-    not a zero, and certainly not the size of the whole table announced as
-    news.
+    not a zero, and certainly not the whole backlog announced as news.
 
     By id and never by time: see AdminBellSeen's docstring for why a
     timestamp comparison here would pass on the UTC server and be wrong on
@@ -14729,7 +14706,8 @@ def _since(db, column, mark_id):
     """
     if mark_id is None:
         return None
-    return db.query(func.count(column)).filter(column > mark_id).scalar() or 0
+    return (db.query(func.count(column))
+            .filter(column > mark_id, waiting).scalar() or 0)
 
 
 def _photos_waiting(db: Session):
@@ -14757,8 +14735,8 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
     never merely by looking at them. A dot that emptied because somebody
     glanced at it would be a lie the next morning.
 
-    `since_seen` is what has arrived since this admin last opened the bell.
-    It annotates the rows; it does not drive the dot.
+    `since_seen` is how much of what is waiting arrived since this admin last
+    opened the bell. It annotates the rows; it does not drive the dot.
 
     Travellers are the one group outside the dot. A signup is not a task, and
     counting it would mean a bell that always shows a number because the app
@@ -14779,7 +14757,8 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
     # Casework: every role has it (_CASEWORK, and Read-only reads everything).
     cases = _case_attention(db)
     cases_since = _since(db, PhotoReport.id,
-                         mark.last_case_id if mark else None)
+                         mark.last_case_id if mark else None,
+                         _case_status_expr() == "New")
     if cases_since is not None:
         cases["since_seen"] = cases_since
     out["cases"] = cases
@@ -14797,14 +14776,24 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
     dot += unread
 
     if admin_roles.allows(role, "GET", "/api/admin/photo-review"):
-        waiting = (db.query(func.count(VisitPhoto.id))
-                   .filter(_photos_waiting(db)).scalar() or 0)
-        photos = {"waiting": waiting}
-        since = _since(db, VisitPhoto.id, mark.last_photo_id if mark else None)
+        in_queue = _photos_waiting(db)
+        photos = {"waiting": (db.query(func.count(VisitPhoto.id))
+                              .filter(in_queue).scalar() or 0)}
+        since = _since(db, VisitPhoto.id,
+                       mark.last_photo_id if mark else None, in_queue)
         if since is not None:
             photos["since_seen"] = since
         out["photos"] = photos
-        dot += waiting
+        # A reported photo is on two lists at once: its case, counted above,
+        # and the review queue. Deciding either closes both, so the dot
+        # counts it once. The rows still give each page's own figure, as they
+        # do for a case that is New and Urgent together.
+        in_a_counted_case = (db.query(PhotoReport.photo_id)
+                             .filter(_case_wants_attention(),
+                                     PhotoReport.photo_id.isnot(None)))
+        dot += (db.query(func.count(VisitPhoto.id))
+                .filter(in_queue, VisitPhoto.id.notin_(in_a_counted_case))
+                .scalar() or 0)
 
     # The rest of the panel: Super Admin and Read-only only. A Moderator sent
     # to /api/admin/stats or /api/admin/feedback collects a 403, so a row
@@ -14814,7 +14803,8 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
                  .filter(AppFeedback.status == "New").scalar() or 0)
         feedback = {"new": fresh}
         since = _since(db, AppFeedback.id,
-                       mark.last_feedback_id if mark else None)
+                       mark.last_feedback_id if mark else None,
+                       AppFeedback.status == "New")
         if since is not None:
             feedback["since_seen"] = since
         out["feedback"] = feedback
@@ -14825,7 +14815,8 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
                    .filter(DeletionRequest.status == "Pending").scalar() or 0)
         deletions = {"pending": pending}
         since = _since(db, DeletionRequest.id,
-                       mark.last_deletion_id if mark else None)
+                       mark.last_deletion_id if mark else None,
+                       DeletionRequest.status == "Pending")
         if since is not None:
             deletions["since_seen"] = since
         out["deletions"] = deletions
@@ -14838,13 +14829,11 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
         # row for neither.
         travellers: dict = {}
         if mark is not None and mark.last_signup_id is not None:
-            # Its own filtered count rather than _since, which counts a whole
-            # table: audit_logs holds every admin action ever taken, and only
-            # the signups are travellers joining.
-            travellers["since_seen"] = (
-                db.query(func.count(AuditLog.id))
-                .filter(AuditLog.action == "signup_completed",
-                        AuditLog.id > mark.last_signup_id).scalar() or 0)
+            # audit_logs holds every admin action ever taken; only the
+            # signups are travellers joining.
+            travellers["since_seen"] = _since(
+                db, AuditLog.id, mark.last_signup_id,
+                AuditLog.action == "signup_completed")
         out["travellers"] = travellers
 
     out["dot"] = dot
@@ -14885,28 +14874,41 @@ def admin_attention_seen(request: Request, actor: str = Depends(admin_actor),
         return _attention_counts(db, admin_role_of(request), None)
 
     def top(column):
-        return db.query(func.max(column)).scalar()
+        return db.query(func.max(column)).scalar() or 0
 
+    # Read BEFORE the answer is counted: something landing in between is then
+    # announced twice, where the other way round it would never be announced.
+    marks = {
+        # With its zone, because the panel prints it in the admin's own clock
+        # and a browser reads a bare timestamp as already being local.
+        "seen_at": datetime.now(dt_timezone.utc).isoformat(),
+        "last_case_id": top(PhotoReport.id),
+        "last_feedback_id": top(AppFeedback.id),
+        "last_photo_id": top(VisitPhoto.id),
+        "last_deletion_id": top(DeletionRequest.id),
+        # The whole audit log's high-water mark rather than the newest
+        # signup's. Both give the same answer -- a later signup has a higher
+        # id than every row before it -- and this is a MAX over the primary
+        # key instead of a filtered scan.
+        "last_signup_id": top(AuditLog.id),
+    }
+    # Counted while the row still holds the previous look, and before the
+    # write, so an answer that fails to build does not use up the news.
     mark = db.get(AdminBellSeen, user.id)
+    answer = _attention_counts(db, admin_role_of(request), mark)
+
     if mark is None:
         mark = AdminBellSeen(user_id=user.id)
         db.add(mark)
-    # Taken BEFORE the marks move: the answer is measured against where the
-    # bell was when the admin opened it, not against where it is being put.
-    was = _bell_mark_was(mark)
-    mark.seen_at = datetime.now().isoformat()
-    mark.last_case_id = top(PhotoReport.id) or 0
-    mark.last_feedback_id = top(AppFeedback.id) or 0
-    mark.last_photo_id = top(VisitPhoto.id) or 0
-    mark.last_deletion_id = top(DeletionRequest.id) or 0
-    # The whole audit log's high-water mark rather than the newest signup's.
-    # The two give the same answer -- a signup written later has a higher id
-    # than every row before it, whatever their action -- and this one is a
-    # MAX over the primary key instead of a filtered scan of a table that
-    # holds every admin action ever taken.
-    mark.last_signup_id = top(AuditLog.id) or 0
-    db.commit()
-    return _attention_counts(db, admin_role_of(request), was)
+    for name, value in marks.items():
+        setattr(mark, name, value)
+    try:
+        db.commit()
+    except IntegrityError:
+        # A first look in two tabs at once: the other one has just recorded
+        # this same moment, so there is nothing left to write.
+        db.rollback()
+    return answer
 
 
 @app.get("/api/admin/cases/{case_id}")

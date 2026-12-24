@@ -104,7 +104,7 @@ def _seen(email=SUPER):
     return r.json()
 
 
-def _case(status="New", priority="Normal"):
+def _case(status="New", priority="Normal", photo_id=None):
     db = _db()
     # reporter_id is NOT NULL: a case is always somebody's report.
     reporter = db.query(main.User).filter(main.User.email == TRAVELLER).one()
@@ -112,6 +112,7 @@ def _case(status="New", priority="Normal"):
                            created_at="2026-12-01T00:00:00",
                            reporter_id=reporter.id,
                            status=status, priority=priority,
+                           photo_id=photo_id,
                            case_ref=main._new_case_ref(db))
     db.add(row)
     db.commit()
@@ -360,3 +361,94 @@ def test_unread_support_is_never_marked_seen(world):
     _unread_support()
     _seen()
     assert _bell()["support"]["unread"] == 1
+
+# ── "n new" is about the queue it is printed beside ──────────────────────────
+
+def _photo(status=None):
+    db = _db()
+    owner = db.query(main.User).filter(main.User.email == TRAVELLER).one()
+    row = main.VisitPhoto(user_id=owner.id, user_email=TRAVELLER,
+                          image_url="uploads/bell.jpg",
+                          created_at="2026-12-01T00:00:00",
+                          moderation_status=status)
+    db.add(row)
+    db.commit()
+    pid = row.id
+    db.close()
+    return pid
+
+
+def test_a_photo_that_passed_its_check_is_not_new_to_review(world):
+    """Most uploads never wait for anyone. Counting them all read as "1
+    photo waiting for review, 4 new" with nothing new waiting."""
+    _photo("pending")
+    _seen()
+    _photo("approved")
+    _photo("approved")
+    _photo(None)
+    assert _bell()["photos"] == {"waiting": 1, "since_seen": 0}
+    _photo("pending")
+    assert _bell()["photos"] == {"waiting": 2, "since_seen": 1}
+
+
+def test_what_a_colleague_already_dealt_with_is_not_new(world):
+    """The suffix can never be larger than the number it is printed beside."""
+    _seen()
+    _case()
+    _case(status="Resolved")
+    _feedback()
+    _feedback(status="Fixed")
+    _deletion()
+    _deletion(status="Completed")
+    body = _bell()
+    assert (body["cases"]["new"], body["cases"]["since_seen"]) == (1, 1)
+    assert body["feedback"] == {"new": 1, "since_seen": 1}
+    assert body["deletions"] == {"pending": 1, "since_seen": 1}
+
+
+def test_one_reported_photo_is_one_item_of_work(world):
+    """It is on two lists, and deciding either closes both."""
+    pid = _photo("approved")
+    _case(photo_id=pid)
+    body = _bell()
+    assert body["cases"]["new"] == 1
+    assert body["photos"]["waiting"] == 1
+    assert body["dot"] == 1
+    _photo("pending")                      # held, and nobody's case
+    assert _bell()["dot"] == 2
+
+
+def test_a_photo_whose_case_the_dot_skips_still_counts(world):
+    """Under Review and not urgent is outside the cases figure, so the photo
+    still waiting for a decision has to be counted as itself."""
+    _case(status="Under Review", photo_id=_photo("approved"))
+    body = _bell()
+    assert body["cases"]["total"] == 0
+    assert body["dot"] == 1
+
+
+def test_the_time_of_the_look_says_which_zone_it_is_in(world):
+    """A browser reads a bare timestamp as local, so an admin in India was
+    told 04:10 for a look at 09:40."""
+    _seen()
+    stamp = main.datetime.fromisoformat(_bell()["seen_at"])
+    assert stamp.utcoffset() == main.timedelta(0)
+
+
+def test_two_first_looks_at_once_both_answer(world, monkeypatch):
+    """Two tabs, neither finding a mark. The loser's insert hits the primary
+    key, and must still get its figures rather than a 500."""
+    _case()
+    real = main._attention_counts
+
+    def overtaken(db, role, mark):
+        out = real(db, role, mark)
+        other = _db()
+        uid = other.query(main.User.id).filter(main.User.email == SUPER).scalar()
+        other.add(main.AdminBellSeen(user_id=uid, last_case_id=0))
+        other.commit()
+        other.close()
+        return out
+
+    monkeypatch.setattr(main, "_attention_counts", overtaken)
+    assert _seen()["cases"]["new"] == 1

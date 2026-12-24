@@ -5,9 +5,9 @@
  * bell at all -- it reads as "all clear".
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 import { Topbar } from './Topbar';
 import { auth } from '../auth';
 import type { AdminSession } from '../auth';
@@ -60,6 +60,7 @@ const renderBell = () => render(
   <MemoryRouter>
     <Topbar toggleSidebar={() => {}} />
     <Where />
+    <Link to="/users">elsewhere</Link>
   </MemoryRouter>,
 );
 
@@ -132,11 +133,47 @@ describe('the notification bell', () => {
     // No dot, and above all not a zero: nothing has been measured yet.
     expect(screen.queryByText('0')).toBeNull();
     expect(bell()).toBeInTheDocument();
-    /* Honest limit: a zeroed answer and no answer at all are INDISTINGUISHABLE
-     * on screen -- both draw no dot and "Nothing is waiting" -- so no test
-     * here can tell the initial null from a `{ dot: 0 }`. The distinction is
-     * kept in the state because the next figure added to the panel may well
-     * read the object, and would then be told zero by something unmeasured. */
+  });
+
+  it('never says all clear before it has an answer', async () => {
+    mocks.attention.mockReturnValue(new Promise(() => {}));
+    mocks.attentionSeen.mockRejectedValue(new Error('network'));
+    const press = userEvent.setup();
+    renderBell();
+    await press.click(bell());
+    expect(await screen.findByText(/could not check/i)).toBeInTheDocument();
+    expect(screen.queryByText(/nothing is waiting/i)).toBeNull();
+    expect(screen.queryByText(/caught up/i)).toBeNull();
+  });
+
+  it('leaves the figures alone while they are being read', async () => {
+    /* The mark has moved by now, so any poll can only answer "nothing new". */
+    const wiped = full({ travellers: { since_seen: 0 } });
+    let late: (a: AdminAttention) => void = () => {};
+    mocks.attention.mockReturnValue(new Promise(r => { late = r; }));
+    mocks.attentionSeen.mockResolvedValue(full());
+    const press = userEvent.setup();
+    renderBell();
+    await press.click(bell());
+    expect(await screen.findByRole('button', { name: /8 travellers joined/i })).toBeInTheDocument();
+
+    const asked = mocks.attention.mock.calls.length;
+    document.dispatchEvent(new Event('visibilitychange'));   // back to the tab
+    expect(mocks.attention).toHaveBeenCalledTimes(asked);
+    await act(async () => late(wiped));                      // one already out
+    expect(screen.getByRole('button', { name: /8 travellers joined/i })).toBeInTheDocument();
+
+    await press.click(bell());                               // closing resumes
+    expect(mocks.attention).toHaveBeenCalledTimes(asked + 1);
+  });
+
+  it('re-reads the figures when the admin moves to another page', async () => {
+    /* Acting on one page changes what another would show. */
+    const press = userEvent.setup();
+    renderBell();
+    await waitFor(() => expect(mocks.attention).toHaveBeenCalledTimes(1));
+    await press.click(screen.getByText('elsewhere'));
+    await waitFor(() => expect(mocks.attention).toHaveBeenCalledTimes(2));
   });
 
   it('marks the bell read on opening, and takes that answer', async () => {
@@ -222,10 +259,5 @@ describe('the notification bell', () => {
     await press.click(bell());
     await press.click(await screen.findByText(/new cases to triage/i));
     expect(screen.getByTestId('where')).toHaveTextContent('/moderation?status=New');
-
-    /* And arriving re-reads the figures: acting on one page changes what
-     * another would show, so the bell an admin carries with them must not be
-     * the one they left the last page with. */
-    await waitFor(() => expect(mocks.attention).toHaveBeenCalledTimes(2));
   });
 });

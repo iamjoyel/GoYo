@@ -7,6 +7,7 @@ import type {
   FeedbackAssignee, FeedbackDetail, FeedbackEvent, FeedbackFacets, FeedbackItem, FeedbackKind,
   FeedbackQuery, FeedbackStatus,
 } from '../api';
+import { useLocation } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
@@ -615,13 +616,21 @@ function DetailDrawer({ id, detail, error, assigneeNames, onClose, onOpen, onRet
  * chips can read higher than the list below them without either being wrong.
  */
 export function Feedback() {
+  // Keyed on the visit, so following the bell's link while already on this
+  // page opens the rows it promised instead of keeping the old filters.
+  const { key, search } = useLocation();
+  const asked = new URLSearchParams(search).get('status');
+  return <FeedbackBoard key={key} initialStatus={STATUSES.find(s => s === asked) ?? 'All'} />;
+}
+
+function FeedbackBoard({ initialStatus }: { initialStatus: ListQuery['status'] }) {
   const toast = useToast();
   const [items, setItems] = useState<FeedbackItem[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState<ListQuery>({
     ...NO_FILTERS,
-    page: 1, page_size: DEFAULT_PAGE_SIZE, status: 'All',
+    page: 1, page_size: DEFAULT_PAGE_SIZE, status: initialStatus,
     sort: DEFAULT_SORT, order: 'desc',
   });
   // The filter vocabulary and the assignee picker, both from the server: the

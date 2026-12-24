@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle, Bell, Images, Inbox, Menu, LogOut, MessageSquare, UserPlus, UserX,
 } from 'lucide-react';
@@ -51,22 +51,34 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
    * "all clear" is the one thing an unmeasured count must never say.
    */
   const [attention, setAttention] = useState<AdminAttention | null>(null);
+  // The last open got no answer. Said only when there is nothing older to show.
+  const [failed, setFailed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
   const userRef = useRef<HTMLDivElement>(null);
-
-  const load = useCallback(() => {
-    api.attention().then(setAttention).catch(() => { /* keep the last good one */ });
-  }, []);
 
   /*
    * Polled, and re-read when the admin moves between pages -- acting on one
    * page changes what another would show. `pollWhileVisible` stops while the
    * tab is hidden and refreshes the moment it comes back, so a dashboard
    * left open behind other windows is not asking all day.
+   *
+   * Not while the bell is open. Opening it has already moved the mark, so a
+   * poll would answer "nothing new" and wipe the figures off the screen while
+   * they are being read -- including one already on its way, hence `live`.
+   * Closing starts the polling again, with a read straight away.
    */
-  useEffect(() => pollWhileVisible(load, POLL_MS), [load, location.pathname]);
+  useEffect(() => {
+    if (notifOpen) return;
+    let live = true;
+    const stop = pollWhileVisible(() => {
+      api.attention()
+        .then(next => { if (live) setAttention(next); })
+        .catch(() => { /* keep the last good one */ });
+    }, POLL_MS);
+    return () => { live = false; stop(); };
+  }, [location.pathname, notifOpen]);
 
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
@@ -78,18 +90,18 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
   }, []);
 
   /*
-   * Opening the bell is what marks it read, and it takes the fresh view
-   * back in the same round trip -- so the numbers on screen are exactly the
-   * ones just marked seen, which two calls could only disagree about.
+   * Opening the bell is what marks it read, and the same round trip answers
+   * what has arrived since the look before -- which a second call could not,
+   * the mark having moved.
    *
-   * Closing it does nothing. A second open with nothing in between simply
-   * marks the same place again.
+   * Closing marks nothing.
    */
   const toggleNotifications = () => {
     const opening = !notifOpen;
     setNotifOpen(opening);
     if (opening) {
-      api.attentionSeen().then(setAttention).catch(() => { /* leave it unread */ });
+      setFailed(false);
+      api.attentionSeen().then(setAttention).catch(() => setFailed(true));
     }
   };
 
@@ -206,12 +218,14 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
                 * its only source.
                 */}
               <div className="dropdown-header">
-                {dot > 0
-                  ? `${dot} item${dot > 1 ? 's' : ''} wanting attention`
-                  : 'Nothing is waiting'}
+                {!attention
+                  ? (failed ? 'Could not check what is waiting' : 'Checking\u2026')
+                  : dot > 0
+                    ? `${dot} item${dot > 1 ? 's' : ''} wanting attention`
+                    : 'Nothing is waiting'}
               </div>
               {rows}
-              {rows.length === 0 && (
+              {attention && rows.length === 0 && (
                 <div className="dropdown-item" style={{ color: 'var(--muted)' }}>
                   You are all caught up.
                 </div>

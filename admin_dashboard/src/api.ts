@@ -1960,11 +1960,11 @@ export const api = {
   attention: () =>
     axios.get<AdminAttention>(`${ADMIN}/attention`).then(res => res.data),
   /**
-   * Mark this admin's bell read, and take the fresh view back.
+   * Mark this admin's bell read, and answer what has arrived since the look
+   * before this one.
    *
-   * One round trip rather than a POST and then a GET: opening the bell is
-   * the moment the numbers it is about to show become the numbers that were
-   * just marked seen, and two calls could only disagree about them.
+   * One round trip rather than a POST and then a GET: once the mark has
+   * moved, a GET can only say that nothing is new.
    */
   attentionSeen: () =>
     axios.post<AdminAttention>(`${ADMIN}/attention/seen`).then(res => res.data),
