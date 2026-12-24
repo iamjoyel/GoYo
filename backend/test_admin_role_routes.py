@@ -444,9 +444,17 @@ def _declared_perms(route) -> set:
     return found
 
 
+# Writes that are only ever about the admin sending them: proving your own
+# mailbox, and marking your own bell read. The rule this list encodes is not
+# "small" or "harmless" -- it is that the route takes no target. Each of these
+# acts on the caller's own row and can reach no other admin, no traveller and
+# no content, so there is no permission that would mean anything on it.
+# /api/admin/attention/seen takes no request body at all: everything it writes
+# is a MAX() the server computed itself.
 SELF_SERVICE = {"/api/admin/me", "/api/admin/login-email/start",
                 "/api/admin/login-email/verify-current",
-                "/api/admin/login-email/confirm"}
+                "/api/admin/login-email/confirm",
+                "/api/admin/attention/seen"}
 
 
 @pytest.mark.parametrize("role", ["moderator", "support_agent", "read_only"])

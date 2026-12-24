@@ -86,6 +86,8 @@ const convDetail = (id: number, text: string, caseOver: {
   /** The report deleted under the conversation: `case` is then null, which
    *  is a case that cannot be linked to rather than one with blank fields. */
   gone?: boolean;
+  /** Reported as explicit or hateful: the evidence tiles warn first. */
+  sensitive?: boolean;
 } = {}): SupportConversationDetail => ({
   conversation: {
     id,
@@ -113,6 +115,7 @@ const convDetail = (id: number, text: string, caseOver: {
     priority: caseOver.priority ?? 'Normal',
     assignee_email: caseOver.assignee_email ?? null,
     place_name: caseOver.place_name === undefined ? 'Blue Lagoon' : caseOver.place_name,
+    sensitive: caseOver.sensitive ?? false,
   },
   messages: [{
     id: id * 10,
@@ -1146,6 +1149,26 @@ describe('a picture sent with a message', () => {
     expect(screen.queryByRole('button', { name: /show photo/i })).toBeNull();
   });
 
+
+  it('warns on the tiles of a case reported as explicit', async () => {
+    mocks.supportThreads.mockResolvedValue(listOf([ANA_CASE_A, ANA]));
+    mocks.conversationDetail.mockImplementation((id: number) => {
+      const view = convDetail(id, 'Ana: the photo is still up',
+                              { sensitive: true });
+      return Promise.resolve({
+        ...view,
+        messages: [{ ...view.messages[0], files: [travellerFile('ev-9')] }],
+      });
+    });
+    renderWith();
+
+    await screen.findByText(/the photo is still up/i);
+    // The tile says what it is before it is on screen -- the choice not to
+    // look is only the admin's while it is still unfetched.
+    expect(await screen.findByRole(
+      'button', { name: /reported as explicit/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^show photo$/i })).toBeNull();
+  });
   /* Our own attachment is gated on nothing beyond case.view and is audited
      nowhere, so holding it back would be a click in the way. */
   it('loads our own attachment without being asked', async () => {

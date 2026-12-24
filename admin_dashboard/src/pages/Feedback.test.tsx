@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import { Link, MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { Feedback } from './Feedback';
 import type { FeedbackItem, FeedbackQuery, FeedbackResponse } from '../api';
@@ -82,25 +83,32 @@ beforeEach(() => {
   mocks.feedbackAssignees.mockResolvedValue([]);
 });
 
+const renderPage = (at = '/feedback') => render(
+  <MemoryRouter initialEntries={[at]}>
+    <Link to="/feedback?status=New">bell</Link>
+    <Feedback />
+  </MemoryRouter>,
+);
+
 const footer = () => document.querySelector('.pagination')!;
 
 describe('the range label', () => {
   it('states no range at all when there is nothing', async () => {
     total = 0;
-    render(<Feedback />);
+    renderPage();
     // "Showing 0–0 of 0" states a range that does not exist.
     expect(await screen.findByText(/no feedback to show/i)).toBeInTheDocument();
   });
 
   it('does not write a range for a single item', async () => {
     total = 1;
-    render(<Feedback />);
+    renderPage();
     expect(await screen.findByText(/^1 item$/)).toBeInTheDocument();
   });
 
   it('counts from one, not zero', async () => {
     total = 31;
-    render(<Feedback />);
+    renderPage();
     await waitFor(() => expect(footer()).toHaveTextContent(/showing 1–31 of 31 items/i));
   });
 });
@@ -108,7 +116,7 @@ describe('the range label', () => {
 describe('paging', () => {
   it('cannot go back from the first page', async () => {
     total = 60;
-    render(<Feedback />);
+    renderPage();
     await screen.findByText('Report number 1');
     expect(screen.getByRole('button', { name: /previous/i })).toBeDisabled();
     expect(screen.getByRole('button', { name: /next/i })).toBeEnabled();
@@ -116,7 +124,7 @@ describe('paging', () => {
 
   it('cannot go past the last page', async () => {
     total = 10;
-    render(<Feedback />);
+    renderPage();
     await screen.findByText('Report number 1');
     // One page of ten at the default size of fifty.
     expect(screen.getByRole('button', { name: /next/i })).toBeDisabled();
@@ -125,7 +133,7 @@ describe('paging', () => {
   it('asks the server for the next page', async () => {
     total = 60;
     const press = userEvent.setup();
-    render(<Feedback />);
+    renderPage();
     await screen.findByText('Report number 1');
 
     await press.click(screen.getByRole('button', { name: /next/i }));
@@ -148,7 +156,7 @@ describe('paging', () => {
   it('does not overshoot when Next is clicked twice before the first answer', async () => {
     total = 60;
     const press = userEvent.setup();
-    render(<Feedback />);
+    renderPage();
     await screen.findByText('Report number 1');
 
     hold = true;
@@ -170,7 +178,7 @@ describe('paging', () => {
     // filter with two pages is an empty table over a total of sixty.
     total = 60;
     const press = userEvent.setup();
-    render(<Feedback />);
+    renderPage();
     await screen.findByText('Report number 1');
     await press.click(screen.getByRole('button', { name: /next/i }));
     await waitFor(() => expect(asked.at(-1)?.page).toBe(2));
@@ -179,5 +187,27 @@ describe('paging', () => {
 
     await waitFor(() => expect(asked.at(-1)?.q).toBe('rotate'));
     expect(asked.at(-1)?.page).toBe(1);
+  });
+});
+
+describe('arriving from the bell', () => {
+  const lastStatus = () => mocks.feedback.mock.lastCall?.[0]?.status;
+
+  it('opens on the status the link asked for', async () => {
+    renderPage('/feedback?status=New');
+    await waitFor(() => expect(lastStatus()).toBe('New'));
+  });
+
+  it('applies it even when the page is already open', async () => {
+    const press = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(lastStatus()).toBe(''));
+    await press.click(screen.getByText('bell'));
+    await waitFor(() => expect(lastStatus()).toBe('New'));
+  });
+
+  it('ignores a status the server does not know', async () => {
+    renderPage('/feedback?status=Nonsense');
+    await waitFor(() => expect(lastStatus()).toBe(''));
   });
 });
