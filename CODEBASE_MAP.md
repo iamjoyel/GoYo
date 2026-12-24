@@ -360,7 +360,7 @@ builder + reply classifier; pure like `retention.py`/`preferences.py` — no
 FastAPI, SQLAlchemy or Pydantic, never imports main.py, the network arrives as
 an injected `post`) · `knowledge_pipeline.py`
 · `seed_admin.py` · `dev_sqlite.py` (the local entry point) ·
-`backfill_image_variants.py` (re-runnable R2 variant backfill), `reconcile_media.py` (read-only report of bucket objects no row references; deletes nothing), `cdn_purge.py` (Cloudflare purge-by-URL, off unless `GOYO_CF_ZONE_ID` + `GOYO_CF_PURGE_TOKEN`). Tests: 47 files —
+`backfill_image_variants.py` (re-runnable R2 variant backfill), `reconcile_media.py` (read-only report of bucket objects no row references; deletes nothing), `erasure_leftovers_check.py` (read-only report of rows an account erase missed, and erases that never ran; prints record ids, no addresses), `cdn_purge.py` (Cloudflare purge-by-URL, off unless `GOYO_CF_ZONE_ID` + `GOYO_CF_PURGE_TOKEN`). Tests: 47 files —
 29 in `backend/` (every one listed in `ci-backend.yml`), 15 in
 `backend/itinerary/`, 3 in `backend/knowledge/`. Secure Nearby added 10 more to the CI list
 plus `test_support_nearby.py` (shared set-up, no tests; per-file `keyring()` so files
