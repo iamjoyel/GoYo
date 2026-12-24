@@ -190,7 +190,70 @@ case from before cases can still reach its owner; the owner's purge passes
 `test_case_files.py`, `test_support_conversations.py`, `test_admin_roles.py`,
 `test_admin_role_routes.py`.
 
-### Tables (57)
+### Group chat (social-travel PR 1, 2026-12-23)
+
+No app shows groups yet; that follows in its own PR. Trip sharing is below. Design and plan: `.claude/workflow/social-travel/`. In `main.py` every
+part is a section headed `# ── Groups: …`; find them by that, not by line.
+
+| Section | What is there |
+|---|---|
+| tables | `ConnectGroup`, `…Member` (one row per person per group for good), `…Key` (one per version), `…Message` (`kind="system"`: `text` is an event code, `subject_id` whom it is about), `…MessageLike`, `…Action` (counts the daily limits, swept after 30 days). `safety_reports.group_id` |
+| who may see one | `_group_caller` then `_group_for(db, uid, ref, need=, lock=)`: every route starts with these. Anything not yours is one plain 404. `_lock_group` before a change; `_people` is the only way a person is described to others |
+| telling people | `_group_event`, `_group_notify_message`, `_group_notify_invited`: call them after the commit, with values and not rows. They run after the answer on `_GROUP_NOTICE_POOLS`, one thread per half of the groups, which is what keeps a group's notices in order |
+| making one · inviting · answering · leaving, removing, roles · details | `/api/connect/groups` and below. `_ensure_admin`, `_end_membership` (raises `key_version`), `_erase_group` |
+| when an account goes or comes back | `_groups_follow_account` (after the commit of a deletion, suspension or restore), `give_groups_an_admin` and `erase_closed_groups` (daily sweep; 30 days after closing), `_erase_from_groups` (inside `purge_personal_data`) |
+| keys · messages · reports | `_group_keys`, `_group_text` (opens and judges what is sent), `_group_message_out` (one viewer's version: needs their `first_message_id` and blocks), `_file_group_report` |
+| `# ── Admin: a reported group` | `POST /api/admin/safety/groups/{id}/reset-name`, `/reset-photo`, `/close` with a report about that group and a reason (`account.restrict`). `_moderate_group` saves the audit row in the same commit, and refuses (409) when `shown` is no longer what is there. The chat gets a line about nobody: `goyo_renamed`, `goyo_photo_removed`, `goyo_closed`. The report's detail has `group`, without name and photo for whoever may not view evidence. In the panel: `GroupPanel` in `Safety.tsx` |
+
+- `backend/social/groups.py` is pure: roles, status moves, limits, names. It has
+  its own `COPY` line in the Dockerfile.
+- **Locks, in this order:** account, then group. Nothing that takes `_PAIR_LOCK`
+  may have queried before it waits, or it holds a connection meanwhile.
+- **Who counts as in a group** is `_takes_part()`: the account is Active and not
+  under 18. Never write `User.status == "Active"` in group code.
+- **A block** takes back the blocker's open invitations to that person
+  (`_uninvite_blocked`, called by both routes that write a `ConnectBlock`).
+- **The key is the server's**, one per version, wrapped with
+  `key_service.wrap_group_key`. Recoverable, NOT end-to-end, like one-to-one.
+- A newcomer sees nothing from before `first_message_id`, and no
+  `reply_to_id` that points there.
+- Whoever blocked somebody sees a placeholder; nothing differs for the blocked.
+- **Older apps:** pushes say `type: "intro"` plus `kind` and `ref`; bell rows are
+  `type: "admin"` plus `kind`; live events are `group_message`,
+  `group_message_changed`, `group_changed`, `group_invite`, never `message`.
+- In tests, `conftest.py` runs the notices inline.
+
+### Shared trips (social-travel PR 2, 2026-12-23)
+
+Server only so far. A trip is shared as a copy that never changes, into one-to-one
+chats and groups, and can be taken back from each. Every part in `main.py` is a
+section headed `# ── Shared trips: …`; the lines are of the commit that added this.
+
+| Lines | Section | What is there |
+|---|---|---|
+| 17085–17152 | tables | `SharedTrip` (owner, card columns, `copy_json` up to 256 KB), `SharedTripTarget` (one per chat or group it went to; `revoked_at` = stopped there). `shared_trip_id` on both kinds of message: a plain number, which may outlive the trip |
+| 22870–22938 | the card in chat | `_open_trips` is the one rule for "can be opened from here"; `_trip_cards` (one query a page), `_with_trip` adds the `trip` key to a message |
+| 22939–23242 | sharing | `POST /api/connect/trips`: 1 to 10 chats, all or none, safe to retry by `client_id`. Each chat gets an ordinary message through its own send route's checks. `_lock_matches`, `_trip_copy` (slow: no lock and no connection held) |
+| 23243–23399 | opening and stopping | `GET /api/connect/trips/{ref}`; `DELETE /api/connect/trips/{ref}/targets/{chat\|group}/{message_id}` (needs the session only). Deleting the message stops it too (`_stop_trip`) |
+| 23400–23440 | what a report holds | `_trip_evidence`: title, destination, day themes and the names of the stops, read from the trip and not from its card, so stopping first is no way out. Stored by `_feed_safety_queue(trip=)` as evidence of kind `shared_trip`, beside the words. `POST /api/connect/report-message` takes an optional `message_id` for it |
+| 23441–23536 | erasing | `_erase_trip_targets` (a chat or group goes), `_erase_trips_of` (the account goes, inside `purge_personal_data`), `erase_unshared_trips` (daily sweep: sent nowhere any more, or stopped everywhere 30 days ago; `shared_trips_erased`) |
+| 20788 | groups: telling people | `_connect_notify_request`: the nameless notice of a like that is no match yet, one open bell row and one push in 6 hours (`connect_profiles.request_pushed_at`). `_waiting_likes` (19093) decides who counts |
+| 20297, 20340 | one-to-one chat | `_chat_notify_message` (new) and `_chat_notify_changed` (edited, deleted, liked, trip stopped) |
+
+- `backend/social/shared_trip.py` is pure and builds the copy from a list of
+  allowed fields, so what the planner adds later stays private. The stay is
+  hidden unless the sender includes it.
+- **Locks, in this order:** address, account, matches, groups; rows of a chat
+  or group only under its lock, except by the sweep. That takes none of the first four, and passes
+  over a target that somebody else holds.
+- **Older apps:** a trip's push and bell row are `message` plus `kind: "trip"`; a
+  like's push is `type: "intro"` and its bell row `type: "admin"`, both plus
+  `kind: "connection_request"`; the live event `message_changed` is new, and
+  carries numbers only.
+- Tests: `test_shared_trips_api.py`, `test_connect_request_notice.py`,
+  `social/test_shared_trip.py`.
+
+### Tables (79)
 
 Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
 
@@ -206,6 +269,9 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
   `connect_intros` `connect_messages` `connect_message_likes`
   `connect_master_keys` `connect_chat_keys` `connect_notifications`
   `connect_blocks` `connect_reports` `connect_image_hashes` `mesh_reports`
+  `connect_groups` `connect_group_members` `connect_group_keys`
+  `connect_group_messages` `connect_group_message_likes` `connect_group_actions`
+  `shared_trips` `shared_trip_targets`
 - **Secure Nearby & safety** `nearby_device_keys` `nearby_key_challenges`
   `nearby_preferences` `nearby_blocks` `connect_mutes` `nearby_link_consents`
   `safety_reports` (allegations) `safety_evidence` (wrapped at rest, `purge_after`)
@@ -696,7 +762,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   when a route no longer starts/ends where it should) and
   `components/RouteEditor.tsx` (OSM / GPX / paste / draw tabs, preview before
   Save; Leaflet map in lazy `RouteMap.tsx`, its own chunk; GPX parsed in the
-  browser by `lib/trailPoints.ts`), `Safety.tsx` 859 (**reports queue, actions,
+  browser by `lib/trailPoints.ts`), `Safety.tsx` 1,123 (**reports queue, actions,
   appeals**: evidence words only through an audited POST with a written reason,
   rendered as plain text; the action form says when a restriction can reach an
   offline phone; appeals flag self-review), `ContentManager.tsx` 597,

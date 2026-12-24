@@ -71,6 +71,7 @@ REFERENCE_QUERIES = [
     "SELECT profile_image_url FROM connect_profiles WHERE profile_image_url IS NOT NULL",
     "SELECT traveler_image_url FROM connect_profiles WHERE traveler_image_url IS NOT NULL",
     "SELECT image_url FROM visit_photos WHERE image_url IS NOT NULL",
+    "SELECT photo_url FROM connect_groups WHERE photo_url IS NOT NULL",
     "SELECT value FROM app_config WHERE key = 'hero_image' AND value IS NOT NULL",
     "SELECT audio_url FROM connect_messages WHERE audio_url IS NOT NULL",
 ]

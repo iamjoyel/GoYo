@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Eye, Gavel, Scale, Search, ShieldAlert, ShieldCheck, Undo2 } from 'lucide-react';
 import {
-  ACTION_KINDS, api, errorMessage, SAFETY_REASONS, SAFETY_SOURCES, SAFETY_STATUSES,
+  ACTION_KINDS, api, errorMessage, imageUrl, SAFETY_REASONS, SAFETY_SOURCES, SAFETY_STATUSES,
 } from '../api';
 import type {
-  ActionKind, ModerationAction, ModerationAppeal, SafetyEvidenceItem, SafetyQuery,
-  SafetyReport, SafetyReportDetail, SafetyReportList, SafetyStatus,
+  ActionKind, GroupAction, ModerationAction, ModerationAppeal, SafetyEvidenceItem, SafetyGroup,
+  SafetyQuery, SafetyReport, SafetyReportDetail, SafetyReportList, SafetyStatus,
 } from '../api';
 import { auth } from '../auth';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LoadError } from '../components/LoadError';
 import { Modal } from '../components/Modal';
+import { usePerms } from '../components/perms-context';
 import { useToast } from '../components/toast-context';
 import { lastPageOf } from '../lib/pager';
 
@@ -73,8 +74,41 @@ const statusBadge = (s: SafetyStatus) =>
   s === 'Actioned' ? 'badge badge-danger' : s === 'Dismissed' ? 'badge badge-neutral'
     : s === 'Under review' ? 'badge badge-warning' : 'badge badge-accent';
 
+/** What a report about a group is about. The other contexts are words already. */
+const CONTEXT_LABEL: Record<string, string> = {
+  group_message: 'Group message', group_name: 'Group name', group_photo: 'Group photo',
+};
+
+/**
+ * Evidence the server took from what it had stored itself, so nobody could put
+ * words in another person's mouth. The other kinds are words already.
+ */
+const SERVER_READ: Record<string, string> = {
+  group_message: 'Group message',
+  group_message_edited: 'Group message, as last edited',
+  group_name: 'Group name',
+  group_photo: 'Group photo',
+  shared_trip: 'Shared trip',
+};
+/** A message whose key was damaged: the evidence says that, not what it said. */
+const UNOPENED = 'group_message_unopened';
+const evidenceLabel = (kind: string) =>
+  kind === UNOPENED ? 'Group message that could not be opened' : SERVER_READ[kind] ?? kind;
+
+/** Why a report names no account. A key is only ever part of a Nearby one. */
+const nobodyNamed = (r: SafetyReport) => {
+  if (r.reported_key) return 'No account found for this key';
+  if (r.context === 'group_name') {
+    return 'Nobody to name: whoever chose this name was erased, or GoYo had reset it';
+  }
+  return r.group_id != null
+    ? 'The account this is about has been erased' : 'No account is linked to this report';
+};
+
 /** What the evidence view can honestly say about one item's signature. */
 const signatureLabel = (e: SafetyEvidenceItem) => {
+  if (e.kind === UNOPENED) return 'not signed: the server could not open it';
+  if (e.kind in SERVER_READ) return "not signed: read by the server itself, not the reporter's copy";
   if (e.kind === 'legacy_text' || e.kind === 'quote') return "not signed: the reporter's own copy";
   if (!e.readable || e.text === null) return 'signature could not be checked';
   return e.sig_recheck ? 'signature checked again: valid' : 'signature not valid';
@@ -122,6 +156,9 @@ function ReportsTab() {
   // rows on screen are dimmed while they belong to the previous filter.
   const [loading, setLoading] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
+  // Always the same one: given a new one, the report would listen for Escape
+  // anew, after a dialog that is open over it, and close along with that.
+  const closeReport = useCallback(() => setOpenId(null), []);
   // A slower, older response must never overwrite a newer one.
   const requestSeq = useRef(0);
 
@@ -256,12 +293,20 @@ function ReportsTab() {
                     <td>{SOURCE_LABEL[r.source] ?? r.source}</td>
                     <td>{r.reason}</td>
                     <td>{r.reporter}</td>
-                    <td>{r.reported_email ?? <span title={r.reported_key ?? ''}>key {r.reported_key?.slice(0, 8)}…</span>}</td>
+                    <td>
+                      {r.reported_email ?? (r.reported_key
+                        ? <span title={r.reported_key}>key {r.reported_key.slice(0, 8)}…</span>
+                        : 'No account')}
+                    </td>
                     <td>
                       {r.evidence_verified
                         ? <span className="badge badge-success">Verified</span>
                         : r.evidence_count > 0
-                          ? <span className="badge badge-neutral">{r.evidence_count} unverified</span>
+                          ? (
+                            <span className="badge badge-neutral">
+                              {r.evidence_count} {r.group_id != null ? 'from the server' : 'unverified'}
+                            </span>
+                          )
                           : <span className="badge badge-neutral">None</span>}
                     </td>
                     <td><span className={statusBadge(r.status)}>{r.status}</span></td>
@@ -282,7 +327,7 @@ function ReportsTab() {
           </div>
         </>)}
       {openId !== null && (
-        <ReportDetail id={openId} onClose={() => setOpenId(null)} onChanged={load} />
+        <ReportDetail id={openId} onClose={closeReport} onChanged={load} />
       )}
     </div>
   );
@@ -295,17 +340,30 @@ function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => v
   const [evidence, setEvidence] = useState<SafetyEvidenceItem[] | null>(null);
   const [viewReason, setViewReason] = useState('');
   const [busy, setBusy] = useState(false);
-  // A save and an action can each reload this; the later answer must win.
+  // A save and an action can each reload this; the later answer must win. One
+  // that fails takes nothing away: neither what is on the screen, with a dialog
+  // that may be open over it, nor an earlier answer that is still to come.
   const requestSeq = useRef(0);
+  const shownSeq = useRef(0);
+  // How often something was done to the group: a load that began before the
+  // last time knows the rest of the report, but not the group.
+  const groupSeq = useRef(0);
 
+  const show = useCallback((d: SafetyReportDetail, seq: number, asOf: number) => {
+    if (seq < shownSeq.current) return;
+    shownSeq.current = seq;
+    setDetail(old => (old && asOf !== groupSeq.current ? { ...d, group: old.group } : d));
+    setError('');
+  }, []);
   const load = useCallback(() => {
     const seq = ++requestSeq.current;
+    const asOf = groupSeq.current;
     return api.safetyReport(id)
-      .then(d => { if (seq === requestSeq.current) { setDetail(d); setError(''); } })
+      .then(d => show(d, seq, asOf))
       .catch(err => {
-        if (seq === requestSeq.current) setError(errorMessage(err, 'Could not load the report'));
+        if (seq > shownSeq.current) setError(errorMessage(err, 'Could not load the report'));
       });
-  }, [id]);
+  }, [id, show]);
   useEffect(() => { load(); }, [load]);
 
   const save = async (patch: { status?: SafetyStatus; assigned_to?: string; resolution?: string }) => {
@@ -320,6 +378,19 @@ function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => v
     } finally { setBusy(false); }
   };
 
+  const groupChanged = (group: SafetyGroup) => {
+    groupSeq.current += 1;
+    setDetail(d => d && { ...d, group });
+  };
+  // Something done to the group failed, perhaps because it is closed or gone,
+  // or only the answer was lost. If this fails as well the report stays as it
+  // is, with what was typed into it.
+  const lookAgain = () => {
+    const seq = ++requestSeq.current;
+    const asOf = groupSeq.current;
+    api.safetyReport(id).then(d => show(d, seq, asOf), () => {});
+  };
+
   const readEvidence = async () => {
     setBusy(true);
     try {
@@ -332,15 +403,15 @@ function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => v
   const r = detail?.report;
   return (
     <Modal isOpen title={`Report #${id}`} onClose={onClose} width={720} closeOnEscape>
-      {error ? <LoadError message={error} onRetry={load} />
-        : !detail || !r ? <div className="spinner" />
+      {error && <LoadError message={error} onRetry={load} />}
+      {!detail || !r ? !error && <div className="spinner" />
         : (<>
           <div className="grid-2">
             <div>
               <div className="metric-label">Allegation</div>
               <p style={{ margin: '4px 0' }}>
                 <strong>{r.reason}</strong> · {SOURCE_LABEL[r.source] ?? r.source}
-                {r.context ? ` · ${r.context}` : ''}
+                {r.context ? ` · ${CONTEXT_LABEL[r.context] ?? r.context}` : ''}
               </p>
               <p style={{ margin: '4px 0', color: 'var(--muted)' }}>
                 Reporter {r.reporter} · seen {timeAgo(r.captured_at)} · filed {timeAgo(r.created_at)}
@@ -349,12 +420,16 @@ function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => v
             </div>
             <div>
               <div className="metric-label">About</div>
-              <p style={{ margin: '4px 0' }}>{r.reported_email ?? 'No account found for this key'}</p>
+              <p style={{ margin: '4px 0' }}>{r.reported_email ?? nobodyNamed(r)}</p>
               {r.reported_key && <p style={{ margin: '4px 0', fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>{r.reported_key}</p>}
             </div>
           </div>
 
-          <SubjectPanel detail={detail} />
+          {(r.reported_email || r.reported_key) && <SubjectPanel detail={detail} />}
+          {detail.group && r.group_id != null && (
+            <GroupPanel reportId={r.id} groupId={r.group_id} group={detail.group}
+                        onChanged={groupChanged} onFailed={lookAgain} />
+          )}
 
           <div className="field" style={{ marginTop: 16 }}>
             <div className="metric-label">Evidence ({detail.evidence.length})</div>
@@ -362,10 +437,12 @@ function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => v
               <ul style={{ listStyle: 'none', padding: 0, margin: '6px 0' }}>
                 {detail.evidence.map(e => (
                   <li key={e.id} style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '4px 0' }}>
-                    <span>{e.kind}</span>
+                    <span>{evidenceLabel(e.kind)}</span>
                     <span style={{ color: 'var(--muted)' }}>{timeAgo(e.sent_at)}</span>
                     <span className={e.sig_valid ? 'badge badge-success' : 'badge badge-neutral'}>
-                      {e.sig_valid ? 'Signed by the reported key' : 'Not signed'}
+                      {e.sig_valid ? 'Signed by the reported key'
+                        : e.kind === UNOPENED ? 'Could not be opened'
+                          : e.kind in SERVER_READ ? 'Read by the server' : 'Not signed'}
                     </span>
                     {e.sig_valid && (
                       <span className={e.recipient_bound ? 'badge badge-success' : 'badge badge-warning'}>
@@ -386,12 +463,16 @@ function ReportDetail({ id, onClose, onChanged }: { id: number; onClose: () => v
               {evidence.map(e => (
                 <div key={e.id} style={{ margin: '8px 0' }}>
                   <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
-                    {e.kind} · {timeAgo(e.sent_at)} · {signatureLabel(e)}
+                    {evidenceLabel(e.kind)} · {timeAgo(e.sent_at)} · {signatureLabel(e)}
                   </div>
                   {/* Plain text only: React escapes it, and nothing here is ever linkified. */}
-                  <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: '2px 0' }}>
-                    {e.readable ? (e.text ?? '(no text)') : '(could not be decrypted)'}
-                  </p>
+                  {e.kind === 'group_photo' && e.readable && e.text ? (
+                    <GroupPhoto path={e.text} alt="Reported group photo" />
+                  ) : (
+                    <p style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: '2px 0' }}>
+                      {e.readable ? (e.text ?? '(no text)') : '(could not be decrypted)'}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -440,6 +521,188 @@ function SubjectPanel({ detail }: { detail: SafetyReportDetail }) {
             </li>
           ))}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/** A group's photo, or why there is none to see. */
+function GroupPhoto({ path, alt }: { path: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+  const src = imageUrl(path);
+  if (!src || failed) {
+    return (
+      <p style={{ margin: '4px 0', color: 'var(--muted)' }}>
+        {src ? 'This photo no longer loads. It may have been replaced or deleted since.'
+          : 'This photo is not stored anywhere this panel may load it from.'}
+      </p>
+    );
+  }
+  return (
+    <img src={src} alt={alt} onError={() => setFailed(true)}
+         style={{ display: 'block', maxWidth: '100%', maxHeight: 240, margin: '6px 0', borderRadius: 'var(--radius-sm)' }} />
+  );
+}
+
+const GROUP_ACTIONS: GroupAction[] = ['reset-name', 'reset-photo', 'close'];
+
+/** GROUP_RESET_NAME on the server. */
+const GROUP_RESET_NAME = 'Group';
+
+const GROUP_ACTION: Record<GroupAction, {
+  label: string; title: string; effect: string; confirm: string; busy: string; done: string;
+}> = {
+  'reset-name': {
+    label: 'Reset name…', title: "Reset this group's name?",
+    effect: `The group is called “${GROUP_RESET_NAME}” until one of its admins names it again. `
+      + 'Its members read that GoYo did it, not who or why.',
+    confirm: 'Reset name', busy: 'Resetting…', done: 'Name reset',
+  },
+  'reset-photo': {
+    label: 'Reset photo…', title: "Reset this group's photo?",
+    effect: 'The photo comes off and its file is deleted, so a report about it can no longer show it. '
+      + 'This cannot be undone. The admins of the group can set another. '
+      + 'Its members read that GoYo did it, not who or why.',
+    confirm: 'Reset photo', busy: 'Resetting…', done: 'Photo reset',
+  },
+  close: {
+    label: 'Close group…', title: 'Close this group?',
+    effect: 'Nobody can open this group any more, and it is erased after 30 days with its messages and photo. '
+      + 'This cannot be undone.',
+    confirm: 'Close group', busy: 'Closing…', done: 'Group closed',
+  },
+};
+
+/** Why a button has nothing to do. */
+const GROUP_HELD = {
+  closed: 'This group is closed. Nobody can open it, and it is erased 30 days after it was closed.',
+  'reset-name': `The name is already “${GROUP_RESET_NAME}”.`,
+  'reset-photo': 'This group has no photo.',
+};
+
+/**
+ * The group a report is about, as it is now, and what can be done to it. What
+ * was reported is in the evidence, and may be gone from here by now.
+ */
+function GroupPanel({ reportId, groupId, group, onChanged, onFailed }: {
+  reportId: number; groupId: number; group: SafetyGroup;
+  onChanged: (group: SafetyGroup) => void; onFailed: () => void;
+}) {
+  const toast = useToast();
+  const { can } = usePerms();
+  const ids = useId();
+  const [asking, setAsking] = useState<GroupAction | null>(null);
+  // What the dialog was opened to take off. Whatever it became meanwhile is
+  // behind the dialog, and nobody has looked at it.
+  const [shown, setShown] = useState<string>();
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  // The dialog gives the focus back to the button that opened it. When that
+  // one has nothing to do any more, or is gone, it comes here instead.
+  const panel = useRef<HTMLDivElement>(null);
+  const wasAsking = useRef(false);
+  useEffect(() => {
+    if (wasAsking.current && asking === null && document.activeElement === document.body) {
+      panel.current?.focus();
+    }
+    wasAsking.current = asking !== null;
+  }, [asking]);
+
+  const held = (action: GroupAction) => {
+    if (group.closed) return 'closed';
+    if (action === 'reset-name' && group.name === GROUP_RESET_NAME) return action;
+    if (action === 'reset-photo' && !group.photo_url) return action;
+    return null;
+  };
+  const reasonsHeld = [...new Set(GROUP_ACTIONS.map(held))].filter(why => why !== null);
+
+  const said = reason.trim();
+  const act = async () => {
+    if (!asking || busy) return;
+    setBusy(true); setError('');
+    try {
+      const answer = await api.moderateGroup(groupId, asking, { report_id: reportId, reason: said, shown });
+      toast.success(answer.changed ? GROUP_ACTION[asking].done : 'Nothing was left to do. The group is shown as it is now.');
+      onChanged(answer.group);
+      setAsking(null);
+    } catch (err) {
+      setError(errorMessage(err, 'Could not change the group'));
+      onFailed();
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div ref={panel} className="panel" role="group" aria-label="Group" tabIndex={-1}
+         style={{ margin: '16px 0', padding: 12 }}>
+      <div className="metric-label">Group, as it is now</div>
+      {group.erased ? (
+        <p style={{ margin: '6px 0', color: 'var(--muted)' }}>
+          This group no longer exists. Its name, photo and messages have been erased.
+        </p>
+      ) : (<>
+        <p style={{ margin: '6px 0', wordBreak: 'break-word' }}>
+          {group.name === null
+            ? 'Its name and photo are only shown to admins who may view evidence'
+            : <strong>{group.name}</strong>}
+          {group.people !== null && ` · ${group.people} ${group.people === 1 ? 'person' : 'people'}`}
+          {group.closed && <>{' '}<span className="badge badge-neutral">Closed</span></>}
+        </p>
+        {group.photo_url && <GroupPhoto key={group.photo_url} path={group.photo_url} alt="The group's photo now" />}
+        {!can('account.restrict') ? (
+          <p style={{ margin: '6px 0', color: 'var(--muted)' }}>
+            Your admin role may read this report but not act on the group.
+          </p>
+        ) : (<>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '8px 0' }}>
+            {GROUP_ACTIONS.map(action => {
+              const why = held(action);
+              return (
+                <button key={action} type="button" disabled={why !== null}
+                        className={action === 'close' ? 'btn btn-danger btn-sm' : 'btn btn-ghost btn-sm'}
+                        aria-describedby={why ? `${ids}-${why}` : undefined}
+                        onClick={() => {
+                          setAsking(action); setReason(''); setError('');
+                          setShown((action === 'reset-name' ? group.name
+                            : action === 'reset-photo' ? group.photo_url : null) ?? undefined);
+                        }}>
+                  {GROUP_ACTION[action].label}
+                </button>
+              );
+            })}
+          </div>
+          {reasonsHeld.map(why => (
+            <p key={why} id={`${ids}-${why}`} style={{ fontSize: '0.78rem', color: 'var(--faint)', margin: '4px 0' }}>
+              {GROUP_HELD[why]}
+            </p>
+          ))}
+        </>)}
+      </>)}
+      {/* Outside the branches above: a refusal can be because the group is
+          gone, and has to stay to be read. It cannot be put away while it
+          runs, or the answer would have nowhere to go. */}
+      {asking && (
+        <Modal isOpen title={GROUP_ACTION[asking].title} onClose={() => { if (!busy) setAsking(null); }} closeOnEscape
+               footer={<>
+                 <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setAsking(null)}>Cancel</button>
+                 {/* Not disabled while it runs, which would drop the focus out
+                     of the dialog: act() ignores a second click. */}
+                 <button className="btn btn-danger btn-sm" disabled={said.length < 10} aria-disabled={busy} onClick={act}>
+                   {busy ? GROUP_ACTION[asking].busy : GROUP_ACTION[asking].confirm}
+                 </button>
+               </>}>
+          <p>{GROUP_ACTION[asking].effect}</p>
+          <div className="field" style={{ marginTop: 12 }}>
+            <label htmlFor={`${ids}-reason`}>Reason (at least 10 characters)</label>
+            <textarea id={`${ids}-reason`} className="input" rows={3} value={reason} maxLength={1000}
+                      readOnly={busy} aria-describedby={`${ids}-hint`} onChange={e => setReason(e.target.value)} />
+            <p id={`${ids}-hint`} style={{ fontSize: '0.78rem', color: 'var(--faint)', marginTop: 6 }}>
+              It goes into the audit log, so write no personal details or message text in it. The group never sees it.
+            </p>
+          </div>
+          {error && <p role="alert" style={{ color: 'var(--danger)', fontSize: '0.85rem', marginTop: 10 }}>{error}</p>}
+        </Modal>
       )}
     </div>
   );
@@ -501,7 +764,8 @@ function IssueActionForm({ report, onIssued }: { report: SafetyReport; onIssued:
   if (!report.reported_email) {
     return (
       <p style={{ color: 'var(--muted)' }}>
-        No account is linked to this key, so no action can be taken. The report stays as a record.
+        {report.reported_key ? 'No account is linked to this key' : 'There is no account to act on'}, so no action can
+        be taken. The report stays as a record.
       </p>
     );
   }
