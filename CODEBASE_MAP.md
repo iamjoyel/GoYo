@@ -179,6 +179,7 @@ reports table. The design and the task list are in `.claude/workflow/case-suppor
 | 12533–12680 | Sweeps in `run_deletion_maintenance`: `expire_case_files` (7 days after the case's `solved_at` or the general thread's `resolved_at`, and each file a week old itself; per-case row lock), `sweep_unclaimed_case_files` (24 h), `sweep_orphaned_case_objects` (R2 only) |
 | 13374–13700 | Case constants (`CASE_STATUSES`, `CASE_STATUS_LABELS` is what travellers read, `CASE_FILE_KEEP_DAYS` = 7), `seed_case_defaults` (insert-only, at startup), `_claim_case_files`, `report_visit_photo` (opens the case, the reporter's conversation and its receipt message; `client_ref` makes a retry safe; the old `{reason}` body still works), `GET /api/app/report-categories` |
 | 13926–14790 | **Moderation Centre**: `_set_case_status` (solving sets `solved_at` and `closed_at`, resolves both conversations; reopening undoes it), `GET /api/admin/cases` (+ `/attention` for the bell), `GET`/`PATCH /api/admin/cases/{id}`, `…/notes`, `…/photo` (keep / hide / restore (from hidden only) / remove), `…/account-action`, `…/duplicate`, `…/messages` |
+| 14590–14790 | **The bell**: `GET /api/admin/attention` (every figure in one request, replacing the two the panel used to make — `/cases/attention` plus the whole deletion-requests table downloaded to count Pending in the browser) and `POST …/attention/seen`. `_attention_counts` splits WORK WAITING (`dot`, clears only when an admin acts) from `since_seen` (clears on a look); a group this role could not open is **absent, not zero**. `seen` answers from the mark as it WAS (`_BellMarkWas`) and stores the new one after, or every `since_seen` is zero by construction. Both self-gate, so `_SELF` in admin_roles grants them to every role; `/cases/attention` is kept for cached panel builds |
 | 14791–14990 | Report categories and sender names (`/api/admin/report-categories`, `/api/admin/support-identities`; written by Super Admins only, never deleted) |
 | 20229–20245 | `_refuse_unless_may_lift` (lifting a suspension needs `account.suspend`), `_refuse_if_photos_restricted` (spot photo add/replace) |
 | 21689 | `_issue_moderation_action`: shared by the Safety page and the case account action; `photos_restricted` is a new `ACTION_KINDS` entry |
@@ -222,6 +223,12 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
 - **Cases & support (2026-12-06)** `photo_reports` (the case) `report_categories`
   `support_conversations` `case_files` `case_events` `internal_notes` `support_identities`
   `app_feedback` `feedback_events` (per-item triage history) `telemetry_events`
+- **Admin bell (2026-12-24)** `admin_bell_seen` — one row per admin, keyed by
+  `users.id` (never the address: an admin may change the one they sign in
+  with). Each mark is the highest **id** that source had reached, never a
+  timestamp: these tables disagree about local vs UTC and carry no zone
+  marker, so a time comparison would pass on the UTC VM and be wrong by the
+  developer's own offset. NULL = never opened, read as "we cannot say"
 
 ### `backend/itinerary/` — the planning pipeline (17 modules)
 
@@ -713,10 +720,16 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   (emailed 6-digit code only: the password route refuses the Admin role),
   `NotFound.tsx` 39.
 - `components/`: Layout, Sidebar (filters by `navFor`; a group whose every
-  entry is hidden prints no heading), Topbar (the bell counts cases waiting as
-  well as deletion requests), Modal, ConfirmDialog, Toast
+  entry is hidden prints no heading), Topbar (the bell: one `api.attention()`
+  through `pollWhileVisible` every 60 s and on every navigation; opening it
+  calls `attentionSeen` and takes that answer; a row is drawn only for a
+  figure the server actually sent, so an absent group and a zero both print
+  nothing), Modal, ConfirmDialog, Toast
   (+ `toast-context.ts`), Charts (+ `chart-colors.ts`), Pagination, Thumb,
-  TravellerPhotosPanel, `AuthedImage` (280 — fetches a blob **with** the
+  TravellerPhotosPanel, `MessageFiles` (+ `GoneTile`: the pictures sent with
+  a support message, shared by all three transcripts — ours load at once,
+  a traveller's wait to be activated because each fetch writes an
+  `evidence_viewed` line), `AuthedImage` (280 — fetches a blob **with** the
   Authorization header, and **never** before it is activated, because the
   server writes an `evidence_viewed` audit line per file ref; `ref_`, not
   `ref`), `Lightbox` (one picture, big enough to judge), `LoadError` (what a
