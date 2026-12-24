@@ -46,6 +46,7 @@ from test_groups_api import (  # noqa: E402,F401
     PG, _block, _headers, _idle_maintenance, _match, _person, _pg_factory,
     _queries, _restrict, _together, client, pg_only)
 from test_groups_notify import _bells, told  # noqa: E402,F401
+from test_groups_reports import _admin  # noqa: E402
 from test_shared_trips_api import (  # noqa: E402
     STAY, _ago, _both, _clean, _erase, _erased, _get, _not_found, _opened,
     _pair, _payload, _plan, _rows, _sent_there, _share, _shared, _to_chat,
@@ -726,6 +727,25 @@ def test_a_trip_opened_by_a_link_can_be_reported(anywhere, told, since):
         asha.email, "harassment", "it is about me")
     assert db.query(main.ConnectReport).filter_by(
         reporter_email=ben.email, reported_email=asha.email).count() == 1
+
+
+def test_a_report_reaches_the_admins_with_what_it_was_about(db, told):
+    asha, (ben, _) = (a := _person(db)), _pair(db, a)
+    token = _made(asha, title="A foul title")
+    assert _state(_open(ben, token))["state"] == "open"
+    assert _report(ben, _ref(db, token)).status_code == 200
+    db.rollback()
+    report = db.query(main.SafetyReport).filter_by(
+        reporter_email=ben.email).one()
+    seen = json.dumps(_admin("GET", f"reports/{report.id}"))
+    assert "Trip opened by a link" in seen
+    assert "shared_trip" in seen
+    token = main.create_session_token("admin@reports.test", amr="otp")
+    inbox = client.get("/api/admin/inbox", params={"view": "reports"},
+                       headers={"authorization": f"Bearer {token}"})
+    assert inbox.status_code == 200, inbox.text
+    assert [i for i in inbox.json()["items"]
+            if (i["kind"], i["id"]) == ("report", report.id)], inbox.text
 
 
 def test_a_report_counts_against_somebody_spelled_with_capitals(db, told):

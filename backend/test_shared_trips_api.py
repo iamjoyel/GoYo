@@ -3215,7 +3215,11 @@ def test_sweep_of_trips_reads_no_table_from_end_to_end(PG):
         run("INSERT INTO shared_trip_targets (shared_trip_id, group_id,"
             " message_id) SELECT t.id, g.id, t.id FROM shared_trips t,"
             " connect_groups g WHERE g.ref = 'many'")
-        for table in ("shared_trips", "shared_trip_targets"):
+        run("INSERT INTO shared_trip_links (shared_trip_id, token, created_at,"
+            " expires_at) SELECT id, 'many' || id, '2020-01-01 00:00:00',"
+            " '2020-01-31 00:00:00' FROM shared_trips WHERE ref LIKE 'many%'")
+        for table in ("shared_trips", "shared_trip_targets",
+                      "shared_trip_links"):
             run(f"ANALYZE {table}")
         first = run("SELECT min(id) FROM shared_trips").scalar()
         asked = main._unshared_trips(session, first, _ago(days=30)).statement
