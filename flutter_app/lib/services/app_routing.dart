@@ -5,8 +5,13 @@ import 'package:flutter/foundation.dart';
 /// with the spot itself waiting on ExploreFocus. [support] is the Connect tab
 /// too, with the conversation with us waiting on [AppRouting.openSupportRef];
 /// it is its own value so that a caller can tell it apart from a chat with
-/// another traveller.
-enum NotificationTarget { connect, profile, stay, explore, support }
+/// another traveller. [sharedTrip] is a trip on top of whatever is open, waiting
+/// on [AppRouting.openTripRef]. Never a notification's either are [tripLink],
+/// for the link that waits on WaitingTripLink if there is one, and [planner],
+/// for the + in a chat.
+enum NotificationTarget {
+  connect, profile, stay, explore, support, sharedTrip, tripLink, planner, //
+}
 
 /// Where a tapped notification wants to go.
 ///
@@ -47,6 +52,9 @@ class AppRouting {
   /// Switch to the Connect tab and open this group. The value is its ref.
   static final ValueNotifier<String?> openGroupRef = ValueNotifier(null);
 
+  /// Open this trip, which they asked for with a link.
+  static final ValueNotifier<String?> openTripRef = ValueNotifier(null);
+
   static void goToChat(int matchId) => openChatMatchId.value = matchId;
   static void goToChatsList() => openChatsList.value = true;
   static void goToSupport(String ref) => openSupportRef.value = ref;
@@ -57,6 +65,13 @@ class AppRouting {
   static void consumeTab() => openTab.value = null;
   static void consumeSupport() => openSupportRef.value = null;
   static void consumeGroup() => openGroupRef.value = null;
+
+  /// The trip that was asked for, which then is asked for no more.
+  static String? takeTrip() {
+    final ref = openTripRef.value;
+    openTripRef.value = null;
+    return ref;
+  }
 
   /// Publishes the chat intent a notification asks for and returns the tab it
   /// belongs on. It does not switch tabs itself: the caller does, because the
@@ -81,8 +96,15 @@ class AppRouting {
   /// What is about a group, and a request to connect, also has two shapes, of
   /// which only [kind] says what it is: 'intro' as a push, a type that older
   /// apps know and open the Chats list for, and 'admin' in the bell.
+  ///
+  /// A new connection that began with a link to a trip opens the trip, which
+  /// [tripRef] names, and not the chat.
   static NotificationTarget openFromNotification(String? type, Object? matchId,
-      {Object? kind, Object? ref}) {
+      {Object? kind, Object? ref, Object? tripRef}) {
+    if (type == 'match' && tripRef is String && tripRef.isNotEmpty) {
+      openTripRef.value = tripRef;
+      return NotificationTarget.sharedTrip;
+    }
     if (type == 'intro' || type == 'admin') {
       switch (kind) {
         case 'group_message' when ref is String && ref.isNotEmpty:

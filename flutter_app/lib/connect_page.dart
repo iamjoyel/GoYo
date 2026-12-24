@@ -15,6 +15,7 @@ import 'groups/group_chat_page.dart';
 import 'groups/group_lines.dart';
 import 'groups/group_models.dart';
 import 'groups/group_tiles.dart';
+import 'groups/kept_group.dart';
 import 'help_page.dart';
 import 'personal_info_page.dart' show dobChangeRequestDraft;
 import 'nearby_mesh_page.dart';
@@ -26,11 +27,14 @@ import 'services/message_filter.dart';
 import 'services/app_routing.dart';
 import 'services/server_time.dart';
 import 'services/tab_refresh.dart';
+import 'trips/saved_trip_picker.dart';
 import 'trips/shared_trip.dart';
 import 'trips/trip_actions.dart';
+import 'trips/trip_share_api.dart';
 import 'widgets/action_popover.dart';
 import 'services/voice_note_service.dart';
 import 'widgets/message_bubble.dart';
+import 'widgets/mute_actions.dart';
 import 'services/connect_service.dart';
 import 'services/people_cache.dart';
 import 'widgets/user_avatar.dart';
@@ -197,7 +201,8 @@ class _ConnectPageState extends State<ConnectPage> {
           builder: (_) => _ChatScreen(
               email: email,
               matchId: matchId,
-              other: Map<String, dynamic>.from(hit['other'])),
+              other: Map<String, dynamic>.from(hit['other']),
+              muted: hit['muted'] == true),
         ),
       );
       _chatsKey.currentState?.refresh();
@@ -336,7 +341,7 @@ class _ConnectPageState extends State<ConnectPage> {
       _chatsKey.currentState?.refresh();
     } else if (event['type'] == 'message') {
       _chatsKey.currentState?.refresh();
-      if (_subPage != 1) {
+      if (_subPage != 1 && ConnectService.isUnread(event)) {
         final msg = event['message'] ?? {};
         // Never the payload. Sealed, it is a line of base64; unsealed while
         // the gate is shut, it is the message the gate exists to withhold --
@@ -657,7 +662,11 @@ class _ConnectPageState extends State<ConnectPage> {
         child: _ProfileSetupForm(
           email: _email!,
           existing: null,
-          onSaved: (p) => setState(() => _profile = p),
+          onSaved: (p) {
+            setState(() => _profile = p);
+            // A link to a trip may have waited for this card.
+            AppRouting.openTab.value = NotificationTarget.tripLink;
+          },
         ),
       );
     }
@@ -3981,6 +3990,9 @@ class _ChatsViewState extends State<_ChatsView> {
   Map<String, String> _groupLines = {};
   List<GroupInvitation> _invitations = [];
 
+  /// Chats they kept of groups they are out of.
+  List<KeptGroup> _keptGroups = [];
+
   /// The refs of the invitations whose answer is on its way.
   final Set<String> _answering = {};
 
@@ -4084,6 +4096,7 @@ class _ChatsViewState extends State<_ChatsView> {
       _groupsFailed = groups == null;
       _groups = groups?.groups ?? _groups;
       _invitations = groups?.invitations ?? _invitations;
+      _keptGroups = groups?.kept ?? _keptGroups;
     });
     if (groups == null) return;
     final lines = await groupPreviews(groups.groups);
@@ -4178,11 +4191,34 @@ class _ChatsViewState extends State<_ChatsView> {
     }
   }
 
-  Future<void> _openGroup(String ref) async {
-    await Navigator.push(context,
-        MaterialPageRoute<void>(builder: (_) => GroupChatPage(ref: ref)));
+  Future<void> _openGroup(String ref, {KeptGroup? kept}) async {
+    await Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+            builder: (_) => GroupChatPage(ref: ref, kept: kept)));
     refresh();
   }
+
+  /// The chat of a group they are out of, held.
+  void _onKeptHeld(KeptGroup kept, Offset at) => ActionPopover.show(
+        context: context,
+        anchorPoint: at,
+        header: Text(kept.name, style: GoYoType.heading),
+        actions: [
+          PopoverAction(
+            icon: Icons.delete_rounded,
+            label: 'Delete chat',
+            destructive: true,
+            onSelected: () async {
+              if (!mounted || !await deleteKeptChat(context, kept)) return;
+              if (!mounted) return;
+              setState(() => _keptGroups =
+                  [for (final k in _keptGroups) if (k.ref != kept.ref) k]);
+              refresh();
+            },
+          ),
+        ],
+      );
 
   Future<void> _createGroup() async {
     final made = await Navigator.push<GroupSummary>(
@@ -4412,12 +4448,15 @@ class _ChatsViewState extends State<_ChatsView> {
     final img = (images['main'] ?? images['dp'])?.toString();
     final name = (p['display_name'] ?? '').toString();
     final starred = p['starred'] == true;
+    final wantsTrip = p['wants_trip'] == true;
 
     return SoftPressable(
       onTap: () => _openLikedYou(p),
-      semanticLabel: starred
-          ? '$name starred you. Open their card'
-          : '$name liked you. Open their card',
+      semanticLabel: wantsTrip
+          ? '$name wants to open your trip. Open their card'
+          : starred
+              ? '$name starred you. Open their card'
+              : '$name liked you. Open their card',
       builder: (context, s) => SizedBox(
         width: 66,
         child: Column(
@@ -4444,7 +4483,7 @@ class _ChatsViewState extends State<_ChatsView> {
                     ),
                   ),
                 ),
-                if (starred)
+                if (starred || wantsTrip)
                   Positioned(
                     right: 0,
                     bottom: 0,
@@ -4452,8 +4491,10 @@ class _ChatsViewState extends State<_ChatsView> {
                       padding: const EdgeInsets.all(3),
                       decoration: BoxDecoration(
                           color: GoYo.floatSurface, shape: BoxShape.circle),
-                      child: Icon(Icons.star_rounded,
-                          size: GoYoIconSize.small, color: GoYo.brassInk),
+                      child: Icon(
+                          wantsTrip ? Icons.map_rounded : Icons.star_rounded,
+                          size: GoYoIconSize.small,
+                          color: wantsTrip ? GoYo.accent : GoYo.brassInk),
                     ),
                   ),
               ],
@@ -4508,6 +4549,14 @@ class _ChatsViewState extends State<_ChatsView> {
               const SizedBox(height: 12),
               Expanded(child: ProfileCard(profile: p, onReport: null)),
               const SizedBox(height: 12),
+              if (p['wants_trip'] == true) ...[
+                Text(
+                    'Wants to open your trip. Connecting opens it for them and '
+                    'starts a chat.',
+                    textAlign: TextAlign.center,
+                    style: GoYoType.subtle),
+                const SizedBox(height: 12),
+              ],
               SoftButton.primary(
                 expand: true,
                 label: 'Connect',
@@ -4564,7 +4613,8 @@ class _ChatsViewState extends State<_ChatsView> {
   Widget _conversations() {
     final failed = _matchesFailed || _groupsFailed;
     if (_matches.isEmpty && _intros.isEmpty && _likedYou.isEmpty &&
-        _groups.isEmpty && _invitations.isEmpty && !failed) {
+        _groups.isEmpty && _invitations.isEmpty && _keptGroups.isEmpty &&
+        !failed) {
       return Center(
         child: SingleChildScrollView(
           child: SoftEmptyState(
@@ -4581,7 +4631,7 @@ class _ChatsViewState extends State<_ChatsView> {
         ),
       );
     }
-    final chats = latestFirst(_matches, _groups);
+    final chats = latestFirst(_matches, _groups, _keptGroups);
     return RefreshIndicator(
       key: _pullKey,
       onRefresh: refresh,
@@ -4614,6 +4664,7 @@ class _ChatsViewState extends State<_ChatsView> {
                 padding: const EdgeInsets.only(bottom: GoYoSpace.md),
                 child: GroupInvitationCard(
                   invitation: invitation,
+                  hasOldChat: _keptGroups.any((k) => k.ref == invitation.ref),
                   answering: _answering.contains(invitation.ref),
                   onJoin: () => _answer(invitation, join: true),
                   onDecline: () => _answer(invitation, join: false),
@@ -4678,13 +4729,19 @@ class _ChatsViewState extends State<_ChatsView> {
               dividerIndent: 76,
               children: [
                 for (final chat in chats)
-                  chat is GroupSummary
-                      ? GroupTile(
-                          group: chat,
-                          preview: _groupLines[chat.ref],
-                          onTap: () => _openGroup(chat.ref),
-                        )
-                      : _matchTile(chat as Map<String, dynamic>),
+                  switch (chat) {
+                    GroupSummary() => GroupTile(
+                        group: chat,
+                        preview: _groupLines[chat.ref],
+                        onTap: () => _openGroup(chat.ref),
+                      ),
+                    KeptGroup() => KeptGroupTile(
+                        kept: chat,
+                        onTap: () => _openGroup(chat.ref, kept: chat),
+                        onHeld: (at) => _onKeptHeld(chat, at),
+                      ),
+                    _ => _matchTile(chat as Map<String, dynamic>),
+                  },
               ],
             ),
         ],
@@ -4709,6 +4766,7 @@ class _ChatsViewState extends State<_ChatsView> {
               '${withoutUpdateLine('${last['text']}')}'
           : 'You matched — say hi!',
       unread: m['unread'] ?? 0,
+      muted: m['muted'] == true,
       onTap: () async {
         await Navigator.push(
           context,
@@ -4717,6 +4775,7 @@ class _ChatsViewState extends State<_ChatsView> {
                 email: widget.email,
                 matchId: m['match_id'],
                 other: other,
+                muted: m['muted'] == true,
                 client: widget.client),
           ),
         );
@@ -4731,6 +4790,9 @@ class _ChatScreen extends StatefulWidget {
   final int matchId;
   final Map<String, dynamic> other;
 
+  /// As the list had it when this was opened.
+  final bool muted;
+
   /// What the messages go through, in tests.
   final http.Client? client;
 
@@ -4738,6 +4800,7 @@ class _ChatScreen extends StatefulWidget {
       {required this.email,
       required this.matchId,
       required this.other,
+      this.muted = false,
       this.client});
 
   @override
@@ -4752,12 +4815,47 @@ class _ChatScreenState extends State<_ChatScreen> {
   /// Anchors the overflow menu to the button that opens it, so the card
   /// unfolds out of the control rather than arriving from nowhere.
   final GlobalKey _moreKey = GlobalKey();
+  final GlobalKey _addKey = GlobalKey();
   StreamSubscription? _sub;
   Timer? _again;
   bool _loading = true;
   bool _sending = false;
 
   late final http.Client _client = widget.client ?? http.pinnedClient;
+
+  late bool _muted = widget.muted;
+
+  void _chooseMute() {
+    if (!mounted) return;
+    askHowLongToMute(context,
+        anchorKey: _moreKey,
+        onChosen: (hours) => _setMuted(true, hours: hours));
+  }
+
+  /// Silence this chat for [hours], or with null until they end it; or end it.
+  /// The menu says the other thing only once the server has heard.
+  Future<void> _setMuted(bool muted, {double? hours}) async {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    String said;
+    try {
+      await const GroupApi().connect(muted ? 'PUT' : 'DELETE',
+          '/mutes/${widget.matchId}', muted ? {'hours': hours} : null);
+      if (mounted) setState(() => _muted = muted);
+      said = !muted
+          ? 'Notifications are back on for this chat.'
+          : switch (hours) {
+              null => 'Muted until you turn it back on.',
+              < 24 => 'Muted for ${hours.round()} hours.',
+              _ => 'Muted for a week.',
+            };
+    } on GroupFailure catch (e) {
+      said = '${muted ? 'Not muted' : 'Still muted'}. ${e.message}';
+    }
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(said)));
+  }
 
   /// Block the person you're talking to, then leave the conversation — the
   /// server drops the match for both sides, so staying here would only show a
@@ -5691,6 +5789,7 @@ class _ChatScreenState extends State<_ChatScreen> {
           ...tripActions(context, trip,
               messageId: m['id'] as int,
               group: false,
+              origin: rect,
               onStopped: () => _change(
                   m, (now) => now['trip'] = {'shared': false, 'mine': true})),
         if (hasWords && trip == null)
@@ -5734,6 +5833,15 @@ class _ChatScreenState extends State<_ChatScreen> {
     if (!mounted || _locked) return;
     final now = _current(m);
     if (now['deleted'] != true) setState(() => _replyingTo = now);
+  }
+
+  Future<void> _shareSaved() async {
+    final sent = await shareSavedTrip(context,
+        anchorKey: _addKey,
+        to: TripChat.friend(
+            widget.matchId, (widget.other['display_name'] ?? 'Friend').toString(),
+            photoUrl: GroupPerson.fromMatch({'other': widget.other})?.photoUrl));
+    if (sent && mounted) await _fetch();
   }
 
   /// Report one message. Its text is the plaintext as it was displayed —
@@ -5934,6 +6042,15 @@ class _ChatScreenState extends State<_ChatScreen> {
               anchorKey: _moreKey,
               actions: [
                 PopoverAction(
+                  icon: _muted
+                      ? Icons.notifications_active_rounded
+                      : Icons.notifications_off_rounded,
+                  label: _muted
+                      ? 'Turn notifications back on'
+                      : 'Mute notifications',
+                  onSelected: _muted ? () => _setMuted(false) : _chooseMute,
+                ),
+                PopoverAction(
                   icon: Icons.block_rounded,
                   label: 'Block',
                   destructive: true,
@@ -5994,10 +6111,18 @@ class _ChatScreenState extends State<_ChatScreen> {
           if (!_locked)
             SafeArea(
             child: Container(
-              padding: const EdgeInsets.fromLTRB(16, 8, 12, 12),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
               color: GoYo.ground,
               child: Row(
                 children: [
+                  SoftIconButton(
+                    key: _addKey,
+                    icon: Icons.add_rounded,
+                    tooltip: 'Share a saved trip',
+                    circle: true,
+                    onPressed: _recording ? null : _shareSaved,
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       controller: _input,

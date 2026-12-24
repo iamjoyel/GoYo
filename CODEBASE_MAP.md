@@ -228,10 +228,23 @@ part is a section headed `# ── Groups: …`; find them by that, not by line.
   `group_message` says `quiet` when this member muted the group. Every
   connection is first told `ready`, so that a page reads again.
 - In tests, `conftest.py` runs the notices inline.
+- **A kept chat** (chat-followups, 2026-12-24): whoever leaves or is removed
+  keeps the chat to read, up to the line that says so. `_end_membership` stores
+  `last_message_id`, `last_key_version` and `left_name` on their row, and
+  `_keeps_group(mine)` is the one question. Only `need="reader"` (messages, keys,
+  reports) and `need="kept"` (`DELETE …/{ref}/kept`) let them in; any other route
+  answers 404. They are told nothing of how the group is now: no name, photo,
+  people, likes, or what a message says since it was changed (`changed_after`).
+  It ends when they delete it, join again, or the group is closed.
+- The last to leave sets `emptied_at`; `erase_closed_groups` erases the group 30
+  days later, `connect_group_delete_kept` at once with the last kept copy.
+- Mutes: a muted chat or group gets no bell row and no push, and its live event
+  says `quiet`. `connect_mute` takes `hours` (none = until ended); matches carry
+  `muted`.
 
 ### Shared trips (social-travel PR 2, 2026-12-23)
 
-Server only so far. A trip is shared as a copy that never changes, into one-to-one
+A trip is shared as a copy that never changes, into one-to-one
 chats and groups, and can be taken back from each. Every part in `main.py` is a
 section headed `# ── Shared trips: …`; the lines are of the commit that added this.
 
@@ -246,6 +259,18 @@ section headed `# ── Shared trips: …`; the lines are of the commit that ad
 | 20788 | groups: telling people | `_connect_notify_request`: the nameless notice of a like that is no match yet, one open bell row and one push in 6 hours (`connect_profiles.request_pushed_at`). `_waiting_likes` (19093) decides who counts |
 | 20297, 20340 | one-to-one chat | `_chat_notify_message` (new) and `_chat_notify_changed` (edited, deleted, liked, trip stopped) |
 
+- **Links for outside GoYo** (chat-followups, 2026-12-24; section `# ── Shared
+  trips: links to send outside GoYo`): `SharedTripLink` makes a trip of its own
+  that went to no chat, `SharedTripLinkOpener` is who opened it or asked by it.
+  `/api/connect/trip-links`: make, list, stop, `/open`, `/ask`. `_trip_link` has
+  the rule: connected with the owner opens it, anybody else sees a first name and
+  a photo, and every other case is one 404. Asking is a like
+  (`_connect_if_both_asked` for two who asked each other); the `match` it leads to
+  carries `trip_ref`. 30 days, erased 30 days after it ended. `POST
+  /api/connect/trips/{ref}/report` is for whoever came by a link.
+- `GET /t/{token}` (`share_page.render_trip_page`) is the same page for every
+  token and asks the database nothing. The website's Worker must pass `/t/*` to
+  the API as it does `/p/*` (`wrangler.jsonc`), or links show the website's 404.
 - `backend/social/shared_trip.py` is pure and builds the copy from a list of
   allowed fields, so what the planner adds later stays private. The stay is
   hidden unless the sender includes it.
@@ -256,10 +281,10 @@ section headed `# ── Shared trips: …`; the lines are of the commit that ad
   like's push is `type: "intro"` and its bell row `type: "admin"`, both plus
   `kind: "connection_request"`; the live event `message_changed` is new, and
   carries numbers only.
-- Tests: `test_shared_trips_api.py`, `test_connect_request_notice.py`,
+- Tests: `test_shared_trips_api.py`, `test_trip_links.py`, `test_connect_request_notice.py`,
   `social/test_shared_trip.py`.
 
-### Tables (79)
+### Tables (81)
 
 Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
 
@@ -277,7 +302,8 @@ Defined 615–1231, 8572–9022 and 9090–9341. Grouped by domain:
   `connect_blocks` `connect_reports` `connect_image_hashes` `mesh_reports`
   `connect_groups` `connect_group_members` `connect_group_keys`
   `connect_group_messages` `connect_group_message_likes` `connect_group_actions`
-  `shared_trips` `shared_trip_targets`
+  `shared_trips` `shared_trip_targets` `shared_trip_links`
+  `shared_trip_link_openers`
 - **Secure Nearby & safety** `nearby_device_keys` `nearby_key_challenges`
   `nearby_preferences` `nearby_blocks` `connect_mutes` `nearby_link_consents`
   `safety_reports` (allegations) `safety_evidence` (wrapped at rest, `purge_after`)
@@ -728,6 +754,11 @@ could not be loaded.
 | `close_page.dart` | `closePage` pops down to and including one page, and does nothing once that page is gone. For a page that ends when an answer comes, which can be after Back |
 | `group_tiles.dart` · `group_lines.dart` | `ChatListRow` (one-to-one chats use it too), the invitation card, `latestFirst`; what a system line and a preview say |
 
+- A kept chat is the same `GroupChatPage` with `_kept` set, by the word of the
+  newest page: read, copy and report, and `_overLine` where the text bar was. Its
+  row and "Delete chat" are in `kept_group.dart`. When `_kept` comes or goes the
+  page starts again (`_startAgain`), since what it had was read as the other.
+- `widgets/mute_actions.dart` asks how long, for both kinds of chat.
 - Keys: `ConnectCrypto.encryptGroup` / `decryptGroup` / `refreshGroupKey`. They
   throw where the one-to-one ones answer null: a group's words are never sent
   readable. On `key_changed` the page fetches the key and sends once more.
@@ -746,9 +777,15 @@ could not be loaded.
 | `shared_trip.dart` | `SharedTripCard` (total `fromJson`; no `ref` means no longer shared), `SharedTrip` (`payloadToSave`), and the words a trip is told in. Older apps show the message's own text, so it ends in a line asking to update, which `withoutUpdateLine` takes off |
 | `trip_share_api.dart` | The four calls. `share` seals the text for each chat itself, and once more after `key_changed`; one `client_id` per page makes a retry safe |
 | `share_trip_page.dart` | From "Share" on a trip (`TripHeaderBar.onShare`): name, stay (off), friends and groups. The gutter is inside what scrolls, or card shadows are cut off |
-| `trip_card.dart` · `trip_actions.dart` | The card in both chats; open, save, stop sharing. The card is `GroupMessage.trip`, or `trip` on a one-to-one message |
-| `shared_trip_page.dart` | The whole trip. Its map is `ItineraryMapPage(shared: true)`: nothing to complete |
+| `trip_card.dart` · `trip_actions.dart` | The card in both chats; open, save, share outside, stop sharing. The card is `GroupMessage.trip`, or `trip` on a one-to-one message |
+| `shared_trip_page.dart` | The whole trip. Its map is `ItineraryMapPage(shared: true)`: nothing to complete. `byLink`: no Discuss, and a Report of its own |
+| `saved_trip_picker.dart` | The + in both text bars: a saved trip, then the share page with `only:` that chat |
+| `trip_link_api.dart` · `trip_links_section.dart` | Links for outside GoYo: made, listed and stopped on the share page. `trip_outside.dart` hands one to the phone with a picture of the card (Android only: on an iPhone some apps drop the words, and the link with them), and makes one from the traveller's own trip message, never with the stay. The picture's title and destination are the link's, from the server, because the phone's may name a hidden stay. `WaitingTripLink` keeps one through a sign-in or the making of a card, for a day |
+| `trip_link_page.dart` | What a link opens: ask to connect, waiting, no card, gone, or the trip in its place |
 
+- A `/t/<22 characters>` link comes in through `share_links.dart` and
+  `NotificationTarget.tripLink`; the shell opens it (`_openTripLink`). A `match`
+  notice with `trip_ref` opens the trip (`sharedTrip`), not the chat.
 - With the stay hidden a leg can be only its kind, with no times. The trip page,
   the map and `saved_page.dart` must not fill the gaps with made-up figures.
 - A saved copy is a row in `LocalItineraryStore` with `shared_ref`. Opening one calls

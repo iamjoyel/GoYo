@@ -73,7 +73,8 @@ class GroupApi {
 
   // ── Groups ────────────────────────────────────────────────────────────────
 
-  /// The groups they are in, latest activity first, and their invitations.
+  /// The groups they are in, latest activity first, their invitations, and the
+  /// chats they kept of groups they are out of.
   Future<GroupList> list() async {
     final body = await _read('GET', '');
     final groups = body['groups'], invitations = body['invitations'];
@@ -82,6 +83,10 @@ class GroupApi {
       groups: [for (final row in groups) ?GroupSummary.fromJson(row)],
       invitations: [
         for (final row in invitations) ?GroupInvitation.fromJson(row),
+      ],
+      kept: [
+        if (body['kept'] case final List kept)
+          for (final row in kept) ?KeptGroup.fromJson(row),
       ],
     );
   }
@@ -163,6 +168,16 @@ class GroupApi {
   Future<void> leave(String ref, {String? successorId}) =>
       _call('POST', '${_in(ref)}/leave', {'successor_id': ?successorId});
 
+  /// Delete the chat they kept of a group they are out of. Also when it is gone
+  /// already: a second try finds that when the answer to the first was lost.
+  Future<void> deleteKept(String ref) async {
+    try {
+      await _call('DELETE', '${_in(ref)}/kept');
+    } on GroupFailure catch (e) {
+      if (!e.gone) rethrow;
+    }
+  }
+
   Future<void> removeMember(String ref, String id) =>
       _call('DELETE', '${_in(ref)}/members/${Uri.encodeComponent(id)}');
 
@@ -198,7 +213,7 @@ class GroupApi {
             ? '?after=$after'
             : '';
     return GroupPage.fromJson(
-            await _read('GET', '${_in(ref)}/messages$query')) ??
+            await _read('GET', '${_in(ref)}/messages$query'), ref) ??
         (throw _unreadable);
   }
 

@@ -1058,7 +1058,10 @@ class _HomePageState extends State<HomePage> {
           Icons.people_rounded,
           GoYo.accent,
           'New connection',
-          'You and ${other['first_name'] ?? 'a traveller'} are now connected — say hi!',
+          payload['trip_ref'] is String
+              ? 'You and ${other['first_name'] ?? 'a traveller'} are now '
+                  'connected. Open the trip they shared.'
+              : 'You and ${other['first_name'] ?? 'a traveller'} are now connected — say hi!',
         );
       case 'message':
         if (payload['kind'] == 'trip') {
@@ -1161,7 +1164,9 @@ class _HomePageState extends State<HomePage> {
         : <String, dynamic>{};
     switch (AppRouting.openFromNotification(
         n['type']?.toString(), payload['match_id'],
-        kind: payload['kind'], ref: payload['ref'])) {
+        kind: payload['kind'],
+        ref: payload['ref'],
+        tripRef: payload['trip_ref'])) {
       case NotificationTarget.connect:
         widget.onOpenConnect?.call();
         break;
@@ -1175,8 +1180,16 @@ class _HomePageState extends State<HomePage> {
         Navigator.of(context).maybePop();
         _openSupportChat();
         return;
+      case NotificationTarget.sharedTrip:
+        // Closed first, as for support.
+        Navigator.of(context).maybePop();
+        AppRouting.openTab.value = NotificationTarget.sharedTrip;
+        return;
       case NotificationTarget.stay:
-      case NotificationTarget.explore:   // share links only; never a notification's
+      // Never a notification's:
+      case NotificationTarget.explore:
+      case NotificationTarget.tripLink:
+      case NotificationTarget.planner:
         return;   // team notices stay put
     }
     Navigator.of(context).maybePop();

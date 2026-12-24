@@ -10,6 +10,7 @@ import 'package:flutter_app/services/connect_service.dart';
 import 'package:flutter_app/services/secure_http.dart' as http;
 import 'package:flutter_app/trips/shared_trip.dart';
 import 'package:flutter_app/trips/trip_card.dart';
+import 'package:flutter_app/trips/trip_outside.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/testing.dart';
@@ -25,8 +26,25 @@ void main() {
   late Map<String, Object?> row;
   late List<String> asked;
   late List<Map<String, dynamic>> bodies;
+  late List<String> sent;
+  late List<int> working;
+  http.Response? Function(http.Request)? instead;
 
   setUp(() async {
+    sent = [];
+    working = [];
+    instead = null;
+    forgetOutsideLinks();
+    sendOutside = (text, picture, origin) async {
+      expect(picture, isNotNull);
+      expect(origin, isNotNull);
+      sent.add(text.split(' ').last);
+    };
+    drawTrip = (_, trip) async => utf8.encode(trip.title);
+    addTearDown(() {
+      sendOutside = systemSend;
+      drawTrip = tripPicture;
+    });
     server = FakeGroupServer();
     await server.start();
     asked = [];
@@ -51,7 +69,25 @@ void main() {
     if (request.body.isNotEmpty) {
       bodies.add(json.decode(request.body) as Map<String, dynamic>);
     }
+    if (instead?.call(request) case final other?) return other;
     Object body = {'ok': true};
+    Map<String, Object> link(int n) => {
+          'token': 'T$n', 'url': 'https://goyonders.com/t/T$n', 'title': 'x',
+          'destination': 'Isle of Skye',
+          'expires_at': '2027-01-19 10:00:00',
+        };
+    if (path == '/api/connect/trip-links') {
+      if (request.method == 'GET') {
+        body = {'links': [for (final n in working) link(n)]};
+      } else {
+        final n = {
+          for (final b in bodies)
+            if (b.containsKey('include_stay')) b['client_id']
+        }.length;
+        working = {...working, n}.toList();
+        body = link(n);
+      }
+    }
     if (path == '/api/connect/trips/t-1') body = tripBody();
     if (path.startsWith('/api/connect/chat/')) body = {'messages': [row]};
     if (path.startsWith('/api/connect/matches/') ||
@@ -123,7 +159,9 @@ void main() {
     await menu(tester);
     expect(find.text('Save trip'), findsOneWidget);
     expect(find.text('Report'), findsOneWidget);
-    for (final not in ['Copy', 'Edit', 'Stop sharing', 'Delete']) {
+    for (final not in [
+      'Copy', 'Edit', 'Stop sharing', 'Delete', 'Share outside GoYo',
+    ]) {
       expect(find.text(not), findsNothing, reason: not);
     }
   });
@@ -141,6 +179,65 @@ void main() {
     expect(asked, contains('DELETE /api/connect/trips/t-1/targets/chat/5'));
     expect(find.text('This trip is no longer shared'), findsOneWidget);
     expect(find.text('View itinerary'), findsNothing);
+  });
+
+  Future<void> outside(WidgetTester tester) async {
+    await menu(tester);
+    await tester.tap(find.text('Share outside GoYo'));
+    await settle(tester);
+  }
+
+  List<Map<String, dynamic>> asks() =>
+      [for (final b in bodies) if (b.containsKey('include_stay')) b];
+
+  testWidgets('held, their own trip is shared outside, without the stay',
+      (tester) async {
+    row.addAll({'mine': true, 'trip': tripCard(mine: true)});
+    await openChat(tester);
+    await outside(tester);
+    expect(sent, ['https://goyonders.com/t/T1']);
+    expect(asks().single, containsPair('include_stay', false));
+    expect(asks().single, containsPair('title', 'Skye in spring'));
+    // Which a copy without its request does not say.
+    expect(asks().single, containsPair('destination', 'Isle of Skye'));
+    expect(find.textContaining('works for 30 days'), findsOneWidget);
+  });
+
+  testWidgets('again it is the same link, until that one is stopped',
+      (tester) async {
+    row.addAll({'mine': true, 'trip': tripCard(mine: true)});
+    await openChat(tester);
+    await outside(tester);
+    await outside(tester);
+    expect(asks(), hasLength(1));
+    expect(sent.toSet(), {'https://goyonders.com/t/T1'});
+    working = [];
+    await outside(tester);
+    expect(sent.last, 'https://goyonders.com/t/T2');
+  });
+
+  testWidgets('a try whose answer was lost makes no second link',
+      (tester) async {
+    row.addAll({'mine': true, 'trip': tripCard(mine: true)});
+    await openChat(tester);
+    instead = (request) => request.method == 'POST' &&
+            request.url.path.endsWith('/trip-links')
+        ? throw http.ClientException('no signal')
+        : null;
+    await outside(tester);
+    expect(find.text('Not shared. ${GroupFailure.offlineMessage}'),
+        findsOneWidget);
+    expect(sent, isEmpty);
+    instead = null;
+    await outside(tester);
+    expect(sent, ['https://goyonders.com/t/T1']);
+    expect(asks().first['client_id'], asks().last['client_id']);
+  });
+
+  testWidgets('in a group, too', (tester) async {
+    await openGroup(tester, mine: true);
+    await outside(tester);
+    expect(sent, ['https://goyonders.com/t/T1']);
   });
 
   testWidgets('one told of without its trip is read again', (tester) async {

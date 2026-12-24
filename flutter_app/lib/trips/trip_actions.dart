@@ -10,10 +10,13 @@ import '../widgets/action_popover.dart';
 import '../widgets/soft.dart';
 import 'shared_trip.dart';
 import 'shared_trip_page.dart';
+import 'trip_outside.dart';
 import 'trip_share_api.dart';
 
-/// Open the whole of it. True when they want to talk about it afterwards.
-Future<bool> openSharedTrip(BuildContext context, SharedTripCard trip) async {
+/// Open the whole of it. True when they want to talk about it afterwards, which
+/// is offered only if they [canDiscuss] it.
+Future<bool> openSharedTrip(BuildContext context, SharedTripCard trip,
+    {bool canDiscuss = true}) async {
   final ref = trip.ref;
   if (ref == null) return false;
   final prefs = await SharedPreferences.getInstance();
@@ -22,7 +25,9 @@ Future<bool> openSharedTrip(BuildContext context, SharedTripCard trip) async {
         context,
         MaterialPageRoute(
           builder: (_) => SharedTripPage(
-              ref: ref, email: prefs.getString('user_email') ?? ''),
+              ref: ref,
+              email: prefs.getString('user_email') ?? '',
+              canDiscuss: canDiscuss),
         ),
       ) ??
       false;
@@ -30,17 +35,26 @@ Future<bool> openSharedTrip(BuildContext context, SharedTripCard trip) async {
 
 /// The part of a message's menu that is about the trip it carries. [group] says
 /// which kind of chat [messageId] is in, and [onStopped] is called once the trip
-/// cannot be opened from there any more.
+/// cannot be opened from there any more. [origin] is where the message is, for
+/// an iPad's share menu to point at.
 List<PopoverAction> tripActions(
   BuildContext context,
   SharedTripCard trip, {
   required int messageId,
   required bool group,
   required VoidCallback onStopped,
+  Rect? origin,
 }) {
   final ref = trip.ref;
   if (!trip.shared || ref == null) return const [];
   return [
+    // A friend's is not theirs to pass on.
+    if (trip.mine)
+      PopoverAction(
+        icon: Icons.ios_share_rounded,
+        label: 'Share outside GoYo',
+        onSelected: () => _shareOutside(context, trip, origin),
+      ),
     if (trip.mine)
       PopoverAction(
         icon: Icons.link_off_rounded,
@@ -82,6 +96,29 @@ List<PopoverAction> tripActions(
         },
       ),
   ];
+}
+
+Future<void> _shareOutside(
+    BuildContext context, SharedTripCard trip, Rect? origin) async {
+  if (!context.mounted) return;
+  final messenger = ScaffoldMessenger.of(context);
+  _say(messenger, 'Making a link…');
+  try {
+    if (await shareTripMessage(context, trip, origin)) {
+      _say(
+          messenger,
+          'The link works for 30 days. To stop it sooner, open a saved trip '
+          'and tap Share.');
+    }
+  } on GroupFailure catch (e) {
+    _say(
+        messenger,
+        e.gone
+            ? 'Not shared: this trip is no longer shared.'
+            : 'Not shared. ${e.message}');
+  } catch (_) {
+    _say(messenger, "Your phone's share menu didn't open. Try again.");
+  }
 }
 
 const _alreadySaved = 'Already in your saved trips.';

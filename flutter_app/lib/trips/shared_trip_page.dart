@@ -13,11 +13,14 @@ import '../saved_page.dart'
     show clock12, compactDuration, freeTimeLabel, legTravelMode, travelBadgeText;
 import '../services/local_itinerary_store.dart';
 import '../services/saved_spots_store.dart';
+import '../widgets/action_popover.dart';
 import '../widgets/place_image.dart';
 import '../widgets/place_sheet.dart';
+import '../widgets/report_reasons.dart';
 import '../widgets/soft.dart';
 import 'shared_trip.dart';
 import 'trip_actions.dart';
+import 'trip_link_api.dart';
 import 'trip_share_api.dart';
 
 /// Pops with true when they want to talk about it in the chat it came from.
@@ -25,12 +28,25 @@ import 'trip_share_api.dart';
 /// It never touches ItineraryGlobalState: the traveller's own trip stays the
 /// one that is open in the planner.
 class SharedTripPage extends StatefulWidget {
-  const SharedTripPage({super.key, required this.ref, required this.email});
+  const SharedTripPage(
+      {super.key,
+      required this.ref,
+      required this.email,
+      this.byLink = false,
+      bool canDiscuss = true})
+      : canDiscuss = canDiscuss && !byLink;
 
   final String ref;
 
   /// The reader's own, for what the map shows of their places.
   final String email;
+
+  /// They came by a link: there is no chat to talk about it in, and no message
+  /// there to report.
+  final bool byLink;
+
+  /// Not in a chat they can only read, either.
+  final bool canDiscuss;
 
   @override
   State<SharedTripPage> createState() => _SharedTripPageState();
@@ -41,6 +57,24 @@ class _SharedTripPageState extends State<SharedTripPage> {
   GroupFailure? _failure;
   bool _saved = false;
   bool _saving = false;
+  final _moreKey = GlobalKey();
+
+  Future<void> _report(SharedTrip trip) async {
+    final reason = await askReportReason(context,
+        title: 'Report this trip', quoted: trip.card.title);
+    if (reason == null || !mounted) return;
+    String said;
+    try {
+      await const TripLinkApi().report(widget.ref, reason);
+      said = 'Reported. Our team will review this trip.';
+    } on GroupFailure catch (e) {
+      said = 'Not reported. ${e.message}';
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(said)));
+  }
 
   @override
   void initState() {
@@ -125,27 +159,46 @@ class _SharedTripPageState extends State<SharedTripPage> {
                       tooltip: 'Map',
                       onPressed: () => _openMap(trip),
                     ),
+                  if (widget.byLink && trip != null && !trip.card.mine)
+                    SoftIconButton(
+                      key: _moreKey,
+                      icon: Icons.more_vert_rounded,
+                      tooltip: 'More',
+                      onPressed: () => ActionPopover.show(
+                        context: context,
+                        anchorKey: _moreKey,
+                        actions: [
+                          PopoverAction(
+                            icon: Icons.flag_rounded,
+                            label: 'Report',
+                            destructive: true,
+                            onSelected: () => _report(trip),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
             const SizedBox(height: GoYoSpace.md),
             Expanded(child: _body(trip, gutter)),
-            if (trip != null)
+            if (trip != null && (widget.canDiscuss || !trip.card.mine))
               Padding(
                 padding: EdgeInsets.fromLTRB(
                     gutter, GoYoSpace.md, gutter, GoYoSpace.md),
                 child: Row(
                   children: [
-                    Expanded(
-                      child: SoftButton.secondary(
-                        label: 'Discuss',
-                        icon: Icons.chat_bubble_outline_rounded,
-                        expand: true,
-                        onPressed: () => Navigator.pop(context, true),
+                    if (widget.canDiscuss)
+                      Expanded(
+                        child: SoftButton.secondary(
+                          label: 'Discuss',
+                          icon: Icons.chat_bubble_outline_rounded,
+                          expand: true,
+                          onPressed: () => Navigator.pop(context, true),
+                        ),
                       ),
-                    ),
                     if (!trip.card.mine) ...[
-                      const SizedBox(width: GoYoSpace.md),
+                      if (widget.canDiscuss) const SizedBox(width: GoYoSpace.md),
                       Expanded(
                         child: SoftButton.primary(
                           label: _saved ? 'Saved' : 'Save',
@@ -174,11 +227,14 @@ class _SharedTripPageState extends State<SharedTripPage> {
         child: SingleChildScrollView(
           padding: EdgeInsets.symmetric(horizontal: gutter),
           child: failure.gone
-              ? const SoftEmptyState(
+              ? SoftEmptyState(
                   icon: Icons.link_off_rounded,
                   title: 'This trip is no longer shared',
-                  message: 'Whoever shared it took it back, or you are not in '
-                      'that chat any more.',
+                  message: widget.byLink
+                      ? 'The link to it was stopped or has run out, or you '
+                          'are not connected any more.'
+                      : 'Whoever shared it took it back, or you are not in '
+                          'that chat any more.',
                 )
               : SoftNotice.error(
                   title: "Couldn't load this trip",

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_app/groups/group_api.dart';
 import 'package:flutter_app/groups/group_chat_page.dart';
+import 'package:flutter_app/groups/group_models.dart';
 import 'package:flutter_app/services/connect_crypto.dart';
 import 'package:flutter_app/services/connect_service.dart';
 import 'package:flutter_app/services/secure_http.dart' as http;
@@ -11,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import 'fake_group_server.dart';
+import 'fake_trip.dart';
 
 void main() {
   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
@@ -390,6 +392,43 @@ void main() {
     expect(find.text('You deleted this'), findsOneWidget);
   });
 
+  testWidgets('taken out while saving an edit, no message is said to be gone',
+      (tester) async {
+    await server.say(null, 'helo');
+    await open(tester);
+    await tester.longPress(find.text('helo'));
+    await settle(tester);
+    await tester.tap(find.text('Edit'));
+    await settle(tester);
+    server.instead = (what) {
+      if (what.startsWith('PATCH')) server.out = 'removed';
+      return null;
+    };
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Save'));
+    await settle(tester);
+    await settle(tester);
+    expect(find.textContaining('was deleted'), findsNothing);
+    expect(find.text('helo'), findsOneWidget);
+    expect(find.textContaining('You were removed from this group.'),
+        findsOneWidget);
+  });
+
+  testWidgets('taken out between two answers, the chat stays', (tester) async {
+    await server.say('Ben', 'hi');
+    // The messages were read as a member; the group is not there any more.
+    server.instead = (what) {
+      if (what == 'GET ') server.out = 'removed';
+      return null;
+    };
+    await open(tester);
+    expect(find.byType(GroupChatPage), findsOneWidget);
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.textContaining('You were removed from this group.'),
+        findsOneWidget);
+  });
+
   testWidgets('answering quotes, also what is further back', (tester) async {
     await server.say('Cy', 'the question');
     for (var i = 0; i < 55; i++) {
@@ -527,6 +566,173 @@ void main() {
     expect(find.textContaining("not in this group any more"), findsOneWidget);
   });
 
+  /// Everything somebody who is out of a group may ask of it.
+  const allowed = {'GET /messages', 'POST /key', 'DELETE /kept'};
+
+  testWidgets('out of the group, the chat is there to read and no more',
+      (tester) async {
+    server
+      ..out = 'left'
+      ..name = 'What they call it now'
+      ..nameThen = 'Skye';
+    await server.say('Ben', 'castle at six?');
+    await server.say(null, 'yes!');
+    server.add({'changed_after': true, 'text': null,
+      'sender': FakeGroupServer.person('u-ben', 'Ben')});
+    server.add({'kind': 'system', 'text': 'left', 'mine': true});
+    await openOver(tester, () => const GroupChatPage(ref: 'g-1'));
+    expect(find.text('Skye'), findsOneWidget);
+    expect(find.text('What they call it now'), findsNothing);
+    expect(find.text('castle at six?'), findsOneWidget);
+    expect(find.text('Edited after you left'), findsOneWidget);
+    expect(find.textContaining('You left this group.'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    // It was not known beforehand, so the group itself was asked for once.
+    expect(server.asked.where((a) => a == 'GET '), hasLength(1));
+    server.asked.clear();
+
+    // The title leads nowhere, a swipe answers nothing, two taps like nothing.
+    await tester.tap(find.text('Skye'));
+    await settle(tester);
+    expect(find.text('Group details'), findsNothing);
+    await tester.drag(find.text('castle at six?'), const Offset(80, 0));
+    await settle(tester);
+    expect(find.textContaining('Replying'), findsNothing);
+    await tester.tap(find.text('castle at six?'));
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(find.text('castle at six?'));
+    await settle(tester);
+
+    await menu(tester, 'castle at six?');
+    for (final not in ['Like', 'Reply', 'Edit', 'Delete', 'Save trip']) {
+      expect(find.text(not), findsNothing, reason: not);
+    }
+    expect(find.text('Copy'), findsOneWidget);
+    await tester.tap(find.text('Report'));
+    await settle(tester);
+    await tester.tap(find.text('Harassment or abuse'));
+    await settle(tester);
+    expect(find.textContaining('Reported.'), findsOneWidget);
+    // Their own from a minute ago too.
+    await menu(tester, 'yes!');
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Edit'), findsNothing);
+    expect(find.text('Delete'), findsNothing);
+    await tester.tapAt(const Offset(5, 790));
+    await settle(tester);
+    await menu(tester, 'Edited after you left');
+    expect(find.text('Copy'), findsNothing);
+    expect(find.text('Report'), findsOneWidget);
+    await tester.tapAt(const Offset(5, 790));
+    await settle(tester);
+
+    ConnectService.instance.receive('{"type": "ready"}');
+    await settle(tester);
+    expect(server.asked.toSet().difference(allowed),
+        {'POST /messages/1/report'});
+  });
+
+  testWidgets('known to be over, only the chat is ever asked for',
+      (tester) async {
+    server.out = 'removed';
+    await server.say('Ben', 'hi');
+    await openOver(
+        tester,
+        () => const GroupChatPage(
+            ref: 'g-1',
+            kept: KeptGroup(
+                ref: 'g-1', name: 'Skye', removed: true, leftAt: 'x')));
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.text('You were removed'), findsOneWidget);
+    expect(find.textContaining('You were removed from this group.'),
+        findsOneWidget);
+    expect(server.asked.toSet(), {'GET /messages', 'POST /key'});
+  });
+
+  testWidgets('taken out while it is open, it turns to reading where it is',
+      (tester) async {
+    await server.say('Ben', 'hi');
+    await open(tester);
+    await tester.enterText(find.byType(TextField), 'about to say');
+    server.out = 'removed';
+    server.add({'kind': 'system', 'text': 'removed', 'mine': true});
+    server.tell('group_changed');
+    await settle(tester);
+    await settle(tester);
+    expect(find.byType(GroupChatPage), findsOneWidget);
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.text('You were removed'), findsNWidgets(2));
+    expect(find.byType(TextField), findsNothing);
+
+    // Invited back and in again, from another phone of theirs.
+    server.out = null;
+    server.messages.clear();
+    await server.say('Ben', 'welcome back');
+    ConnectService.instance.receive('{"type": "ready"}');
+    await settle(tester);
+    await settle(tester);
+    expect(find.text('welcome back'), findsOneWidget);
+    expect(find.text('hi'), findsNothing);
+    expect(find.text('3 people'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
+  });
+
+  testWidgets('words that were on their way when they were taken out',
+      (tester) async {
+    await open(tester);
+    server.instead = (what) {
+      if (what != 'POST /messages') return null;
+      server.out = 'removed';
+      return FakeGroupServer.refuse(404, 'Group not found');
+    };
+    await write(tester, 'too late');
+    await settle(tester);
+    expect(find.text('too late'), findsNothing);
+    expect(find.textContaining('You were removed from'), findsOneWidget);
+    // Nothing unsent holds them there.
+    await tester.tap(find.byTooltip('Back'));
+    await settle(tester);
+    expect(find.text('open'), findsOneWidget);
+  });
+
+  testWidgets('the chat is deleted from under it', (tester) async {
+    server.out = 'left';
+    await server.say('Ben', 'hi');
+    await open(tester);
+    await tester.tap(find.text('Delete chat'));
+    await settle(tester);
+    expect(find.text('Delete this chat?'), findsOneWidget);
+    await tester.tap(find.text('Delete'));
+    await settle(tester);
+    expect(server.asked, contains('DELETE /kept'));
+    expect(find.text('open'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('of trips in it, only their own can still be stopped',
+      (tester) async {
+    server.out = 'left';
+    server.add({'text': 'x', 'mine': true, 'trip': tripCard(mine: true)});
+    server.add({'text': 'x', 'trip': tripCard(shared: false),
+      'sender': FakeGroupServer.person('u-ben', 'Ben')});
+    await open(tester);
+    await menu(tester, 'Skye in spring');
+    expect(find.text('Stop sharing'), findsOneWidget);
+    expect(find.text('Reply'), findsNothing);
+  });
+
+  testWidgets('locked, it says whose chat it is and no word of it',
+      (tester) async {
+    server.out = 'left';
+    await server.say('Ben', 'secret');
+    ConnectCrypto.lock();
+    await open(tester);
+    expect(find.text('Skye'), findsOneWidget);
+    expect(find.text('Messages are locked'), findsOneWidget);
+    expect(find.text('Delete chat'), findsOneWidget);
+    expect(find.text('secret'), findsNothing);
+  });
+
   testWidgets('one that could not be loaded can be tried again',
       (tester) async {
     server.instead = (_) => throw http.ClientException('no signal');
@@ -551,6 +757,14 @@ void main() {
       await open(tester, size: size, text: text);
       expect(tester.takeException(), isNull);
       expect(tester.getSize(find.byType(TextField)).width, lessThan(800));
+      server
+        ..out = 'removed'
+        ..nameThen = server.name
+        ..tell('group_changed');
+      await settle(tester);
+      await settle(tester);
+      expect(find.text('Delete chat'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   }
 }

@@ -41,6 +41,9 @@ import 'services/session_guard.dart';
 import 'services/session_token_store.dart';
 import 'services/tab_refresh.dart';
 import 'services/telemetry_service.dart';
+import 'trips/shared_trip_page.dart';
+import 'trips/trip_link_api.dart';
+import 'trips/trip_link_page.dart';
 import 'widgets/hold_to_refresh.dart';
 import 'widgets/offline_banner.dart';
 
@@ -351,6 +354,8 @@ class _MainScreenState extends State<MainScreen> {
     // to start first) and the listener takes it. Either way this runs after
     // _onAuthChanged's reset to Home, so that reset cannot undo it.
     _onOpenTab();
+    // One they opened before they signed in.
+    if (_isAuthenticated) unawaited(_openTripLink(forCard: false));
     await _refreshProfilePhoto();
     // Log this app-open in the device history, at most once every 12 hours.
     // A sign-in records itself in login_page.dart; this then finds that
@@ -408,6 +413,10 @@ class _MainScreenState extends State<MainScreen> {
       });
       return;
     }
+    if (target == NotificationTarget.tripLink) {
+      unawaited(_openTripLink());
+      return;
+    }
     if (!_isAuthenticated) {
       // A notification left in the shade from before a sign-out: there is
       // nothing of theirs to open. The chat it asked for goes too, or the
@@ -420,6 +429,7 @@ class _MainScreenState extends State<MainScreen> {
       AppRouting.consumeChatsList();
       AppRouting.consumeSupport();
       AppRouting.consumeGroup();
+      AppRouting.takeTrip();
       return;
     }
     if (target != NotificationTarget.stay) {
@@ -444,10 +454,60 @@ class _MainScreenState extends State<MainScreen> {
         // No tab change at all -- see _openSupportChat for why this case
         // looks nothing like the two above it.
         _openSupportChat();
+      case NotificationTarget.sharedTrip:
+        unawaited(_openTrip());
+      case NotificationTarget.planner:
+        setState(() {
+          _showSavedSpots = false;
+          _showItinerary = true;
+        });
       case NotificationTarget.stay:
       case NotificationTarget.explore:
+      case NotificationTarget.tripLink:
         break;
     }
+  }
+
+  /// The trip somebody asked for with a link, now that they are connected.
+  Future<void> _openTrip() async {
+    final ref = AppRouting.takeTrip();
+    final prefs = await SharedPreferences.getInstance();
+    if (ref == null || !mounted) return;
+    await Navigator.of(context, rootNavigator: true).push(
+        MaterialPageRoute<void>(
+            builder: (_) => SharedTripPage(
+                ref: ref,
+                email: prefs.getString('user_email') ?? '',
+                byLink: true)));
+  }
+
+  /// Open the link to a trip that waits, if one does. Somebody signed out is
+  /// sent to sign in, and it goes on waiting. [forCard] as in
+  /// [WaitingTripLink.take].
+  Future<void> _openTripLink({bool forCard = true}) async {
+    final token = await WaitingTripLink.take(forCard: forCard);
+    if (token == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    final email = prefs.getString('user_email') ?? '';
+    if (email.isEmpty) await WaitingTripLink.hold(token);
+    if (!mounted) return;
+    final navigator = Navigator.of(context, rootNavigator: true)
+      ..popUntil((route) => route.isFirst);
+    if (email.isEmpty) {
+      setState(() {
+        _showSavedSpots = false;
+        _showItinerary = false;
+        _selectedIndex = 3;
+      });
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+          content: Text('Sign in to open the trip you were sent.')));
+      return;
+    }
+    // The page waits for an answer, which arrives live. Otherwise only Connect
+    // listens, and they may not have been there.
+    ConnectService.instance.connect(email);
+    await navigator.push(MaterialPageRoute<void>(
+        builder: (_) => TripLinkPage(token: token, email: email)));
   }
 
   /// Open the conversation with us that a tapped notification asked for.

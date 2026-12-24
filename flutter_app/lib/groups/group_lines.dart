@@ -36,6 +36,9 @@ const String groupHiddenLine = 'Message from someone you blocked';
 
 const String groupDeletedLine = 'Message deleted';
 
+/// Instead of words that were changed after the reader was out of the group.
+const String groupChangedLine = 'Edited after you left';
+
 /// {a group's ref: its line in the chat list}, with the words opened. A group
 /// whose words cannot be read says that, and the others still say theirs.
 Future<Map<String, String>> groupPreviews(List<GroupSummary> groups) async {

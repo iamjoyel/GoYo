@@ -8,8 +8,10 @@ import '../api_config.dart';
 import 'app_routing.dart';
 import 'app_sync.dart';
 import 'secure_http.dart' as http;
+import '../trips/trip_link_api.dart' show WaitingTripLink;
 
 /// Share Place: a completed spot's public link, and opening one in the app.
+/// Links to a trip arrive here too ([tripTokenFromUri]).
 ///
 /// A link is `https://goyonders.com/p/<token>`, where the token is an opaque
 /// 16-character HMAC of the place id minted by the backend
@@ -26,12 +28,20 @@ final RegExp _token = RegExp(r'^[A-Za-z0-9_-]{16}$');
 /// The share token in a GoYo share link, or null for any other URI. Strict
 /// on purpose: whatever the platform delivers is matched against exactly
 /// the shape the backend mints, so no other link reaches the resolver.
-String? placeTokenFromUri(Uri uri) {
+String? placeTokenFromUri(Uri uri) => _tokenUnder('p', uri, _token);
+
+final RegExp _tripToken = RegExp(r'^[A-Za-z0-9_-]{22}$');
+
+/// The token in a link to a trip, `https://goyonders.com/t/<token>`, or null
+/// for any other URI. Only the server knows what is behind it, and for whom.
+String? tripTokenFromUri(Uri uri) => _tokenUnder('t', uri, _tripToken);
+
+String? _tokenUnder(String folder, Uri uri, RegExp shape) {
   if (uri.scheme != 'https' || uri.host != shareLinkHost) return null;
   if (uri.hasPort && uri.port != 443) return null;
   final segments = uri.pathSegments;
-  if (segments.length != 2 || segments[0] != 'p') return null;
-  return _token.hasMatch(segments[1]) ? segments[1] : null;
+  if (segments.length != 2 || segments[0] != folder) return null;
+  return shape.hasMatch(segments[1]) ? segments[1] : null;
 }
 
 /// What asking for a spot's share link came to.
@@ -196,7 +206,8 @@ class ShareLinkRouter {
   /// repeats a delivery cannot stack two sheets.
   @visibleForTesting
   Future<void> handle(Uri uri) async {
-    final token = placeTokenFromUri(uri);
+    final trip = tripTokenFromUri(uri);
+    final token = trip ?? placeTokenFromUri(uri);
     if (token == null) return;
     final now = DateTime.now();
     if (token == _lastToken &&
@@ -206,6 +217,12 @@ class ShareLinkRouter {
     }
     _lastToken = token;
     _lastAt = now;
+    if (trip != null) {
+      // Kept first: they may have to sign in before the shell can open it.
+      await WaitingTripLink.hold(trip);
+      AppRouting.openTab.value = NotificationTarget.tripLink;
+      return;
+    }
     switch (await _resolve(token)) {
       case SharedPlaceFound(:final placeId):
         ExploreFocus.instance.openPlace(placeId);

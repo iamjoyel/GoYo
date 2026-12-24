@@ -10,6 +10,7 @@ import '../app_theme.dart';
 import '../services/connect_service.dart';
 import '../services/server_time.dart';
 import '../widgets/action_popover.dart';
+import '../widgets/mute_actions.dart';
 import '../widgets/soft.dart';
 import '../widgets/user_avatar.dart';
 import 'close_page.dart';
@@ -172,21 +173,10 @@ class _GroupDetailsPageState extends State<GroupDetailsPage> {
       _do(() => _api.unmute(widget.ref));
       return;
     }
-    ActionPopover.show(
-      context: context,
+    askHowLongToMute(
+      context,
       anchorKey: _muteKey,
-      actions: [
-        for (final (label, hours) in const [
-          ('For 8 hours', 8.0),
-          ('For a week', 168.0),
-          ('Until I turn it back on', null),
-        ])
-          PopoverAction(
-            icon: Icons.notifications_off_rounded,
-            label: label,
-            onSelected: () => _do(() => _api.mute(widget.ref, hours: hours)),
-          ),
-      ],
+      onChosen: (hours) => _do(() => _api.mute(widget.ref, hours: hours)),
     );
   }
 
@@ -223,7 +213,8 @@ class _GroupDetailsPageState extends State<GroupDetailsPage> {
           onSelected: () async {
             if (await _confirm(
                     'Remove $name?',
-                    'They will no longer see this group or its messages.',
+                    'They get nothing new from the group and can no longer '
+                        'write in it. They can still read the chat up to now.',
                     'Remove') &&
                 mounted) {
               await _do(() => _api.removeMember(widget.ref, id));
@@ -267,8 +258,8 @@ class _GroupDetailsPageState extends State<GroupDetailsPage> {
     if (others.isEmpty) {
       if (!await _confirm(
           'Leave "${details.group.name}"?',
-          'You are the only one here, so the group and its messages are '
-              'deleted.',
+          'You are the only one here, so the group ends. You can read the '
+              'chat for another 30 days. Then it is deleted.',
           'Leave')) {
         return;
       }
@@ -278,9 +269,10 @@ class _GroupDetailsPageState extends State<GroupDetailsPage> {
       if (successor == null) return;
     } else if (!await _confirm(
         'Leave "${details.group.name}"?',
-        'You will no longer see its messages. To come back, somebody has to '
-            'invite you. Trips you shared here stay open to the group, unless '
-            'you stop sharing them first.',
+        'You get nothing new from it and can no longer write in it. The chat '
+            'up to now stays in your list, to read. To come back, somebody has '
+            'to invite you. Trips you shared here stay open to the group, '
+            'until you stop sharing them.',
         'Leave')) {
       return;
     }
@@ -599,8 +591,9 @@ class _SuccessorDialogState extends State<_SuccessorDialog> {
             children: [
               Text(
                   'You are the only admin. Choose who looks after the group '
-                  'when you leave. Trips you shared here stay open to the '
-                  'group, unless you stop sharing them first.',
+                  'when you leave. The chat up to now stays in your list, to '
+                  'read. Trips you shared here stay open to the group, until '
+                  'you stop sharing them.',
                   style: GoYoType.subtle),
               const SizedBox(height: GoYoSpace.sm),
               for (final member in widget.members)

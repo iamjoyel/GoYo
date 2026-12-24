@@ -12,12 +12,23 @@ import 'shared_trip.dart';
 /// The picture, the name, where and when, and the way in. On a surface of its
 /// own, so that it reads the same in the sender's bubble and the reader's.
 class TripCard extends StatelessWidget {
-  const TripCard({super.key, required this.trip, this.onOpen});
+  const TripCard({super.key, required this.trip, this.onOpen})
+      : cover = null,
+        _picture = false;
+
+  /// To be drawn as a picture: it fills the room it is given, and [cover] is a
+  /// photo that has been loaded.
+  const TripCard.picture({super.key, required this.trip, this.cover})
+      : onOpen = null,
+        _picture = true;
 
   final SharedTripCard trip;
 
   /// Null in a preview, which has nothing to open.
   final VoidCallback? onOpen;
+
+  final Widget? cover;
+  final bool _picture;
 
   static const double _coverHeight = 116;
 
@@ -27,7 +38,8 @@ class TripCard extends StatelessWidget {
     if (!trip.shared) return const _NoLongerShared();
     final when = trip.when;
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 300),
+      constraints:
+          BoxConstraints(maxWidth: _picture ? double.infinity : 300),
       child: Container(
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
@@ -36,10 +48,10 @@ class TripCard extends StatelessWidget {
           border: Border.all(color: GoYo.line),
         ),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisSize: _picture ? MainAxisSize.max : MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(
+            if (_picture) Expanded(child: cover ?? const _NoCover()) else SizedBox(
               height: _coverHeight,
               child: trip.coverUrl == null
                   ? const _NoCover()

@@ -260,8 +260,10 @@ class _VoiceBubbleState extends State<VoiceBubble> {
 class MessageBubble extends StatefulWidget {
   final Map<String, dynamic> message;
   final int matchId;
-  final VoidCallback onReply;
-  final VoidCallback onLike;
+
+  /// Null in a chat that is over, where neither can be done.
+  final VoidCallback? onReply;
+  final VoidCallback? onLike;
 
   /// Raises the context menu. Which actions it offers is decided by the chat
   /// from the message itself; what the bubble contributes is where it sits on
@@ -378,7 +380,7 @@ class _MessageBubbleState extends State<MessageBubble>
   }
 
   void _onDragEnd(DragEndDetails _) {
-    if (_dragX.abs() >= _replyThreshold) widget.onReply();
+    if (_dragX.abs() >= _replyThreshold) widget.onReply?.call();
     setState(() {
       _dragX = 0;
       _passedThreshold = false;
@@ -402,8 +404,8 @@ class _MessageBubbleState extends State<MessageBubble>
         widget.onMenu(rect, _lifted(context, rect));
       },
       onDoubleTap: widget.onLike,
-      onHorizontalDragUpdate: _onDragUpdate,
-      onHorizontalDragEnd: _onDragEnd,
+      onHorizontalDragUpdate: widget.onReply == null ? null : _onDragUpdate,
+      onHorizontalDragEnd: widget.onReply == null ? null : _onDragEnd,
       behavior: HitTestBehavior.opaque,
       child: Stack(
         alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
