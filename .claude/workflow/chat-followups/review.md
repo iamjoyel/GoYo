@@ -84,3 +84,5 @@ Checks at 9751756: app 2,640 passed, analyze clean; website 162 passed; server
 share page, a held message in a chat of two (light and dark, twice, the same
 link) and in a group. The share menu showed the picture and the link. Not tried:
 what WhatsApp itself does with them.
+
+The owner approved the privacy sentence about the picture on 2026-12-24.

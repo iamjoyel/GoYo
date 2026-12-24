@@ -55,7 +55,7 @@ void main() {
         'member who opens it sees your first name and photo and can ask '
         'to connect; the trip opens only for people you are connected '
         'with. A link works for 30 days or until you stop it.',
-    // Added with the picture that goes with a link. Not approved yet.
+    // Added with the picture that goes with a link, approved the same day
     'On Android the app sends a picture of the trip card along with the link. '
         'It shows the title, place, dates and photo of the trip to anyone who '
         'receives it, and they can pass it on.',
