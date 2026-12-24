@@ -192,8 +192,7 @@ case from before cases can still reach its owner; the owner's purge passes
 
 ### Group chat (social-travel PR 1, 2026-12-23)
 
-Server only so far; the app and the admin panel follow in their own PRs, and trip
-sharing is below. Design and plan: `.claude/workflow/social-travel/`. In `main.py` every
+No app shows groups yet; that follows in its own PR. Trip sharing is below. Design and plan: `.claude/workflow/social-travel/`. In `main.py` every
 part is a section headed `# ── Groups: …`; find them by that, not by line.
 
 | Section | What is there |
@@ -204,6 +203,7 @@ part is a section headed `# ── Groups: …`; find them by that, not by line.
 | making one · inviting · answering · leaving, removing, roles · details | `/api/connect/groups` and below. `_ensure_admin`, `_end_membership` (raises `key_version`), `_erase_group` |
 | when an account goes or comes back | `_groups_follow_account` (after the commit of a deletion, suspension or restore), `give_groups_an_admin` and `erase_closed_groups` (daily sweep; 30 days after closing), `_erase_from_groups` (inside `purge_personal_data`) |
 | keys · messages · reports | `_group_keys`, `_group_text` (opens and judges what is sent), `_group_message_out` (one viewer's version: needs their `first_message_id` and blocks), `_file_group_report` |
+| `# ── Admin: a reported group` | `POST /api/admin/safety/groups/{id}/reset-name`, `/reset-photo`, `/close` with a report about that group and a reason (`account.restrict`). `_moderate_group` saves the audit row in the same commit, and refuses (409) when `shown` is no longer what is there. The chat gets a line about nobody: `goyo_renamed`, `goyo_photo_removed`, `goyo_closed`. The report's detail has `group`, without name and photo for whoever may not view evidence. In the panel: `GroupPanel` in `Safety.tsx` |
 
 - `backend/social/groups.py` is pure: roles, status moves, limits, names. It has
   its own `COPY` line in the Dockerfile.
@@ -762,7 +762,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   when a route no longer starts/ends where it should) and
   `components/RouteEditor.tsx` (OSM / GPX / paste / draw tabs, preview before
   Save; Leaflet map in lazy `RouteMap.tsx`, its own chunk; GPX parsed in the
-  browser by `lib/trailPoints.ts`), `Safety.tsx` 859 (**reports queue, actions,
+  browser by `lib/trailPoints.ts`), `Safety.tsx` 1,123 (**reports queue, actions,
   appeals**: evidence words only through an audited POST with a written reason,
   rendered as plain text; the action form says when a restriction can reach an
   offline phone; appeals flag self-review), `ContentManager.tsx` 597,

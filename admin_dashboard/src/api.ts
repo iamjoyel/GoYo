@@ -437,6 +437,9 @@ export interface SafetyReport {
   reporter: string;
   reported_email: string | null;
   reported_key: string | null;
+  /** The group chat it is about, or that it was said in. Absent from a server
+   *  that has no groups yet. */
+  group_id?: number | null;
   evidence_count: number;
   evidence_verified: boolean;
   note?: string | null;
@@ -492,7 +495,23 @@ export interface SafetyReportDetail {
   report: SafetyReport;
   evidence: SafetyEvidenceMeta[];
   subject: SafetySubject;
+  /** Null when it is not about a group; absent from a server without groups. */
+  group?: SafetyGroup | null;
 }
+
+/** A reported group as it is now, not as it was reported. Once it is `erased`
+ *  nothing else is known of it, and the rest is null. Otherwise a null name
+ *  means that the name and photo are kept from this admin's role. */
+export interface SafetyGroup {
+  name: string | null;
+  photo_url: string | null;
+  people: number | null;
+  closed: boolean | null;
+  erased: boolean;
+}
+
+/** What a moderator can do to a reported group: the last word of each route. */
+export type GroupAction = 'reset-name' | 'reset-photo' | 'close';
 
 export interface SafetyReportList {
   items: SafetyReport[];
@@ -1842,6 +1861,14 @@ export const api = {
   revokeAction: (id: number, reason: string) =>
     axios.post<{ action: ModerationAction }>(`${ADMIN}/safety/actions/${id}/revoke`, { reason })
       .then(res => res.data.action),
+  // Always for a report about that very group. `shown` is the name or photo_url
+  // that goes, as it was on the screen: the server refuses if it is another by
+  // now. `changed` is false when there was nothing left to do.
+  moderateGroup: (
+    groupId: number, action: GroupAction, body: { report_id: number; reason: string; shown?: string },
+  ) =>
+    axios.post<{ changed: boolean; group: SafetyGroup }>(`${ADMIN}/safety/groups/${groupId}/${action}`, body)
+      .then(res => res.data),
   appeals: (query: { status?: string; page?: number; page_size?: number } = {}) =>
     axios.get<Paged<ModerationAppeal>>(`${ADMIN}/safety/appeals${queryString(query)}`).then(res => res.data),
   decideAppeal: (id: number, body: { status: 'Upheld' | 'Overturned'; decision_note: string }) =>

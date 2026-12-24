@@ -86,3 +86,38 @@ The reviews of single tasks found these besides, all fixed:
 - The whole CI backend list with Postgres: 4,329 passed, none failed or skipped
   (3,636 with PR 1 alone).
 - Not checked: a real push reaching a phone, and anything in the app.
+
+## PR 3 — Admin: reported groups
+
+`/code-review` at high, 2026-12-23, on `feat/social-travel-2-trips-api...feat/social-travel-3-admin`
+(756ac6a). The review found no important issues.
+
+The reviews of the two tasks found these, all fixed in 664c8af and e263000:
+
+- The audit row was written after the change, and a failure to write it was
+  passed over. It is saved with the change now.
+- A name or photo that was put right while the moderator was writing a reason
+  would have been taken off unseen. The panel now says what it was showing.
+- A read-only admin was shown the name and photo of a reported group.
+- A reason could be made of characters nobody can see.
+- A report that could not be loaded again took the open dialog, and the refusal
+  in it, off the screen.
+- Escape could close the report along with the dialog over it.
+- A message the server could not open was said to be read by it.
+
+### Known, and left as it is
+
+- Admins who may view evidence see the group's current name and photo as soon as
+  they open the report. What was reported stays behind the audited button.
+- A name is reset to "Group", which the group's own admins may change again.
+- Acting on the group leaves the report as it is, for the moderator to settle.
+- Resetting a photo deletes its file, so the report can no longer show it. The
+  dialog says so.
+
+### Checked at 756ac6a
+
+- The whole CI backend list with Postgres: 4,371 passed, none failed or skipped
+  (4,329 with PR 2).
+- Admin panel: lint clean, 523 passed (474 before), production build ok.
+- By hand in a browser against a local server, at 89aa207: the report window, the
+  evidence, all three actions, a read-only admin, and 375 px width.
