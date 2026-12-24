@@ -503,6 +503,9 @@ class _MainScreenState extends State<MainScreen> {
           content: Text('Sign in to open the trip you were sent.')));
       return;
     }
+    // The page waits for an answer, which arrives live. Otherwise only Connect
+    // listens, and they may not have been there.
+    ConnectService.instance.connect(email);
     await navigator.push(MaterialPageRoute<void>(
         builder: (_) => TripLinkPage(token: token, email: email)));
   }

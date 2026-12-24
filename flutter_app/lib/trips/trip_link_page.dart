@@ -43,7 +43,9 @@ class _TripLinkPageState extends State<TripLinkPage> {
     // Their request may be accepted while this waits here.
     _life = AppLifecycleListener(onResume: _lookAgain);
     _events = ConnectService.instance.events.listen((event) {
-      if (event['type'] == 'match') _lookAgain();
+      if (const {'match', ConnectService.ready}.contains(event['type'])) {
+        _lookAgain();
+      }
     });
   }
 

@@ -47,6 +47,7 @@ void main() {
       'if (email.isEmpty) {',
       '_selectedIndex = 3;',
       'return;',
+      'ConnectService.instance.connect(email);',
       'TripLinkPage(token: token, email: email)',
     ]);
   });

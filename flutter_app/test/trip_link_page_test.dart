@@ -133,6 +133,16 @@ void main() {
     expect(find.byType(SharedTripPage), findsOneWidget);
   });
 
+  testWidgets('what was missed while there was no connection is asked for',
+      (tester) async {
+    await open(tester);
+    await tap(tester, find.text('Ask to connect'));
+    answer = (_) => state('open');
+    ConnectService.instance.receive('{"type": "ready"}');
+    await settle(tester);
+    expect(find.text('Skye in spring'), findsOneWidget);
+  });
+
   testWidgets('asking too often says so, and can be tried again',
       (tester) async {
     await open(tester);
