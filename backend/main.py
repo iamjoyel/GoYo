@@ -1877,6 +1877,8 @@ class AdminBellSeen(Base):
     # records with an ordered key.
     last_signup_id = Column(Integer, nullable=True)
     last_deletion_id = Column(Integer, nullable=True)
+    last_report_id = Column(Integer, nullable=True)     # safety_reports
+    last_appeal_id = Column(Integer, nullable=True)     # moderation_appeals
 
 
 class TelemetryEvent(Base):
@@ -14795,6 +14797,24 @@ def _attention_counts(db: Session, role: str, mark) -> dict:
                 .filter(in_queue, VisitPhoto.id.notin_(in_a_counted_case))
                 .scalar() or 0)
 
+    # Safety's two queues: reports about people, and appeals against what was
+    # done. "Open" is nobody having picked it up, and is what both tabs open
+    # on, so each row's page shows the rows it counted. Not the photo cases
+    # above, which are reports about pictures and live in their own table.
+    if admin_roles.allows(role, "GET", "/api/admin/safety/reports"):
+        for name, table, seen_id in (
+                ("reports", SafetyReport, mark.last_report_id if mark else None),
+                ("appeals", ModerationAppeal,
+                 mark.last_appeal_id if mark else None)):
+            is_open = table.status == "Open"
+            group = {"open": (db.query(func.count(table.id))
+                              .filter(is_open).scalar() or 0)}
+            since = _since(db, table.id, seen_id, is_open)
+            if since is not None:
+                group["since_seen"] = since
+            out[name] = group
+            dot += group["open"]
+
     # The rest of the panel: Super Admin and Read-only only. A Moderator sent
     # to /api/admin/stats or /api/admin/feedback collects a 403, so a row
     # promising either would open a page that cannot load.
@@ -14886,6 +14906,8 @@ def admin_attention_seen(request: Request, actor: str = Depends(admin_actor),
         "last_feedback_id": top(AppFeedback.id),
         "last_photo_id": top(VisitPhoto.id),
         "last_deletion_id": top(DeletionRequest.id),
+        "last_report_id": top(SafetyReport.id),
+        "last_appeal_id": top(ModerationAppeal.id),
         # The whole audit log's high-water mark rather than the newest
         # signup's. Both give the same answer -- a later signup has a higher
         # id than every row before it -- and this is a MAX over the primary

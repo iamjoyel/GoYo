@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { Link, MemoryRouter } from 'react-router-dom';
 import Safety from './Safety';
 import { auth } from '../auth';
 import { API_ORIGIN } from '../api';
@@ -98,7 +99,7 @@ beforeEach(() => {
  */
 describe('reaching a safety report without a mouse', () => {
   it('offers a real, named control in the row', async () => {
-    render(<Safety />);
+    render(<MemoryRouter><Safety /></MemoryRouter>);
     const open = await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
     expect(open).toBeInTheDocument();
     // Reachable by tab, not just reachable by assistive technology.
@@ -108,7 +109,7 @@ describe('reaching a safety report without a mouse', () => {
 
   it('opens the report from the keyboard', async () => {
     const press = userEvent.setup();
-    render(<Safety />);
+    render(<MemoryRouter><Safety /></MemoryRouter>);
     const open = await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
 
     open.focus();
@@ -123,7 +124,7 @@ describe('reaching a safety report without a mouse', () => {
     // The mouse shortcut is a convenience worth keeping; it just cannot be
     // the only way in.
     const press = userEvent.setup();
-    render(<Safety />);
+    render(<MemoryRouter><Safety /></MemoryRouter>);
     await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
 
     // Scoped to the row: 'harassment' is also one of the filter options.
@@ -165,7 +166,7 @@ describe('the fifth action kind', () => {
       items: [RESTRICTION], total: 1, page: 1, page_size: 100,
     });
     const press = userEvent.setup();
-    render(<Safety />);
+    render(<MemoryRouter><Safety /></MemoryRouter>);
 
     await press.click(screen.getByRole('button', { name: 'Actions' }));
 
@@ -176,7 +177,7 @@ describe('the fifth action kind', () => {
 
   it('offers it on the form that issues an action', async () => {
     const press = userEvent.setup();
-    render(<Safety />);
+    render(<MemoryRouter><Safety /></MemoryRouter>);
     const open = await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
 
     open.focus();
@@ -196,7 +197,7 @@ describe('reaching an appeal without a mouse', () => {
     // that alone would have left the decision that is actually final
     // mouse-only.
     const press = userEvent.setup();
-    render(<Safety />);
+    render(<MemoryRouter><Safety /></MemoryRouter>);
     await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
 
     await press.click(screen.getByRole('button', { name: /^appeals$/i }));
@@ -208,7 +209,7 @@ describe('reaching an appeal without a mouse', () => {
 
   it('opens the appeal from the keyboard', async () => {
     const press = userEvent.setup();
-    render(<Safety />);
+    render(<MemoryRouter><Safety /></MemoryRouter>);
     await screen.findByRole('button', { name: new RegExp(`^Open report #${REPORT.id},`) });
     await press.click(screen.getByRole('button', { name: /^appeals$/i }));
     const open = await screen.findByRole('button', { name: new RegExp(`^Open appeal #${APPEAL.id},`) });
@@ -259,7 +260,7 @@ describe('a report about a group', () => {
         <PermsContext.Provider value={{
           me: null, permissions, can: perm => permissions.includes(perm), role: null,
         }}>
-          <Safety />
+          <MemoryRouter><Safety /></MemoryRouter>
         </PermsContext.Provider>
       </ToastProvider>,
     );
@@ -639,5 +640,32 @@ describe('a report about a group', () => {
     await open();
     expect(screen.getByText('No account')).toBeInTheDocument();
     expect(screen.queryByText(/^key/)).not.toBeInTheDocument();
+  });
+});
+
+describe('arriving from the bell', () => {
+  const at = (url: string) => render(
+    <MemoryRouter initialEntries={[url]}>
+      <Link to="/safety?tab=appeals">bell</Link>
+      <Safety />
+    </MemoryRouter>,
+  );
+  const tab = (name: string) => screen.getByRole('button', { name });
+
+  it('opens on the queue the link named', () => {
+    at('/safety?tab=appeals');
+    expect(tab('Appeals')).toHaveClass('active');
+  });
+
+  it('moves there when the page is already open', async () => {
+    at('/safety');
+    expect(tab('Reports')).toHaveClass('active');
+    await userEvent.setup().click(screen.getByText('bell'));
+    expect(tab('Appeals')).toHaveClass('active');
+  });
+
+  it('falls back to reports for a tab it does not have', () => {
+    at('/safety?tab=nonsense');
+    expect(tab('Reports')).toHaveClass('active');
   });
 });

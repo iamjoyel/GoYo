@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { Eye, Gavel, Scale, Search, ShieldAlert, ShieldCheck, Undo2 } from 'lucide-react';
 import {
@@ -114,10 +115,19 @@ const signatureLabel = (e: SafetyEvidenceItem) => {
   return e.sig_recheck ? 'signature checked again: valid' : 'signature not valid';
 };
 
-type Tab = 'reports' | 'appeals' | 'actions';
+const TABS = ['reports', 'appeals', 'actions'] as const;
+type Tab = (typeof TABS)[number];
 
 export default function Safety() {
-  const [tab, setTab] = useState<Tab>('reports');
+  // Keyed on the visit, as on the Feedback page: following a bell link while
+  // already here opens the queue it named, not the tab and filters left open.
+  const { key, search } = useLocation();
+  const asked = new URLSearchParams(search).get('tab');
+  return <SafetyTabs key={key} initial={TABS.find(t => t === asked) ?? 'reports'} />;
+}
+
+function SafetyTabs({ initial }: { initial: Tab }) {
+  const [tab, setTab] = useState<Tab>(initial);
   return (
     <div>
       <div className="page-header">

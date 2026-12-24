@@ -176,6 +176,20 @@ describe('the notification bell', () => {
     await waitFor(() => expect(mocks.attention).toHaveBeenCalledTimes(2));
   });
 
+  it.each([
+    [/3 safety reports to review . 1 new/i, '/safety'],
+    [/2 appeals to decide/i, '/safety?tab=appeals'],
+  ])('opens the Safety queue behind %s', async (name, to) => {
+    const view = full({ reports: { open: 3, since_seen: 1 }, appeals: { open: 2, since_seen: 0 } });
+    mocks.attention.mockResolvedValue(view);
+    mocks.attentionSeen.mockResolvedValue(view);
+    const press = userEvent.setup();
+    renderBell();
+    await press.click(bell());
+    await press.click(await screen.findByRole('button', { name }));
+    expect(screen.getByTestId('where').textContent).toBe(to);
+  });
+
   it('marks the bell read on opening, and takes that answer', async () => {
     const press = userEvent.setup();
     renderBell();

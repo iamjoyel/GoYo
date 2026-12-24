@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle, Bell, Images, Inbox, Menu, LogOut, MessageSquare, UserPlus, UserX,
+  AlertTriangle, Bell, Images, Inbox, Menu, LogOut, MessageSquare, Scale, ShieldAlert,
+  UserPlus, UserX,
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
@@ -149,6 +150,22 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
       <><strong>{a.cases.urgent}</strong> urgent case
         {a.cases.urgent > 1 ? 's' : ''} unsolved</>,
       '/moderation?priority=Urgent'));
+  }
+  if (a?.reports?.open) {
+    rows.push(row('reports',
+      <ShieldAlert size={16} style={{ color: 'var(--danger)', flexShrink: 0 }} />,
+      <><strong>{a.reports.open}</strong> safety report
+        {a.reports.open > 1 ? 's' : ''} to review
+        {newSuffix(a.reports.since_seen)}</>,
+      '/safety'));
+  }
+  if (a?.appeals?.open) {
+    rows.push(row('appeals',
+      <Scale size={16} style={{ color: 'var(--warning)', flexShrink: 0 }} />,
+      <><strong>{a.appeals.open}</strong> appeal
+        {a.appeals.open > 1 ? 's' : ''} to decide
+        {newSuffix(a.appeals.since_seen)}</>,
+      '/safety?tab=appeals'));
   }
   if (a?.support?.unread) {
     rows.push(row('support',

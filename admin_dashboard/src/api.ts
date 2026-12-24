@@ -243,6 +243,11 @@ export interface AdminAttention {
    *  on the reply rather than on a glance. */
   support?: { unread: number };
   photos?: { waiting: number; since_seen?: number };
+  /** Reports about people (the Safety page), not photo cases. Open ones only:
+   *  "Under review" is somebody's already. */
+  reports?: { open: number; since_seen?: number };
+  /** Appeals nobody has decided yet. */
+  appeals?: { open: number; since_seen?: number };
   feedback?: { new: number; since_seen?: number };
   deletions?: { pending: number; since_seen?: number };
   /** Only ever a delta: there is no backlog of people having joined. Empty

@@ -64,7 +64,7 @@ def _h(email):
 def _wipe(db):
     for model in (main.AdminBellSeen, main.PhotoReport, main.AppFeedback,
                   main.DeletionRequest, main.SupportMessage, main.AuditLog,
-                  main.VisitPhoto):
+                  main.VisitPhoto, main.SafetyReport, main.ModerationAppeal):
         db.query(model).delete()
     db.commit()
 
@@ -167,12 +167,12 @@ def _unread_support():
 # ── who is told what ─────────────────────────────────────────────────────────
 
 ALL_GROUPS = {"cases", "support", "photos", "travellers", "feedback",
-              "deletions"}
+              "deletions", "reports", "appeals"}
 
 VISIBLE = {
     SUPER: ALL_GROUPS,
     RO: ALL_GROUPS,
-    MOD: {"cases", "support", "photos"},
+    MOD: {"cases", "support", "photos", "reports", "appeals"},
     AGENT: {"cases", "support"},
 }
 
@@ -452,3 +452,58 @@ def test_two_first_looks_at_once_both_answer(world, monkeypatch):
 
     monkeypatch.setattr(main, "_attention_counts", overtaken)
     assert _seen()["cases"]["new"] == 1
+
+# ── Safety: reports about people, and appeals ────────────────────────────────
+
+def _safety_report(status="Open"):
+    db = _db()
+    db.add(main.SafetyReport(source="connect", reporter_email=TRAVELLER,
+                             reported_email="other@x.com", reason="harassment",
+                             created_at="2026-12-01T00:00:00", status=status))
+    db.commit()
+    db.close()
+
+
+def _appeal(action_id, status="Open"):
+    db = _db()
+    db.add(main.ModerationAppeal(action_id=action_id, user_email=TRAVELLER,
+                                 text="please look again", status=status,
+                                 created_at="2026-12-01T00:00:00"))
+    db.commit()
+    db.close()
+
+
+def test_a_report_about_a_person_is_work_waiting(world):
+    _safety_report()
+    _safety_report("Under review")          # somebody already has it
+    _safety_report("Dismissed")
+    body = _bell(MOD)
+    assert body["reports"] == {"open": 1}
+    assert body["dot"] == 1
+
+
+def test_an_appeal_is_work_until_it_is_decided(world):
+    _appeal(1)
+    _appeal(2, "Upheld")
+    body = _bell(MOD)
+    assert body["appeals"] == {"open": 1}
+    assert body["dot"] == 1
+
+
+def test_new_reports_and_appeals_are_told_apart(world):
+    """Two marks: reading one off the other's would only show once the two
+    tables had different numbers of rows, so they do here."""
+    _safety_report()
+    _safety_report()
+    _safety_report()
+    _appeal(1)
+    _seen(MOD)
+    _safety_report()
+    _safety_report("Dismissed")
+    _appeal(2)
+    _appeal(3)
+    body = _seen(MOD)
+    assert body["reports"] == {"open": 4, "since_seen": 1}
+    assert body["appeals"] == {"open": 3, "since_seen": 2}
+    assert _bell(MOD)["reports"]["since_seen"] == 0
+    assert _bell(MOD)["appeals"]["since_seen"] == 0
