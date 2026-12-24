@@ -12192,13 +12192,18 @@ def purge_personal_data(db: Session, email: str,
        .delete(synchronize_session=False))
 
     # Reports ABOUT this user lose their subject; reports BY this user keep
-    # their substance with the reporter anonymised.
+    # their substance with the reporter anonymised -- in connect_reports under
+    # an address of the row's own, because (reporter, reported) is unique: two
+    # erased travellers who reported the same person would otherwise collide,
+    # and the second one's purge would fail every time.
     _n("connect_reports", db.query(ConnectReport)
        .filter(_theirs(ConnectReport.reported_email))
        .delete(synchronize_session=False))
     _n("connect_reports_anonymised", db.query(ConnectReport)
        .filter(_theirs(ConnectReport.reporter_email))
-       .update({ConnectReport.reporter_email: ANONYMOUS_ACTOR},
+       .update({ConnectReport.reporter_email:
+                    literal("deleted-user-") + cast(ConnectReport.id, String)
+                    + literal("@goyo.invalid")},
                synchronize_session=False))
     _n("mesh_reports_anonymised", db.query(MeshReport)
        .filter(_theirs(MeshReport.reporter_email))

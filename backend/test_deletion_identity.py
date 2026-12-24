@@ -758,7 +758,7 @@ def _unplant():
         # An erase keeps reports its account made, without the reporter.
         for model in (main.ConnectReport, main.MeshReport, main.SafetyReport):
             db.query(model).filter(
-                model.reporter_email == main.ANONYMOUS_ACTOR,
+                model.reporter_email.like("deleted-user%@goyo.invalid"),
                 model.created_at.is_(None)).delete()
         db.query(main.Place).filter(main.Place.place_name == "Planted").delete()
         db.commit()
@@ -913,6 +913,38 @@ def test_purge_without_an_account_refuses_an_address_two_accounts_share(
             main.purge_personal_data(db, email)
         db.rollback()
         assert _left_at(db, email.title()) == _all_columns()
+
+
+def test_erased_travellers_who_reported_the_same_person_do_not_collide(
+        monkeypatch):
+    """Connect keeps one report per reporter and person. Every erased reporter
+    was renamed to the same address, so the second one's erase broke that rule
+    and rolled back, every day, for good."""
+    reported = _email("reported")
+    first, second = _email("first"), _email("second").title()
+    # The second reported them under both spellings of its own address, and
+    # one more reporter was erased before each report had a name of its own.
+    reporters = {main.ANONYMOUS_ACTOR: "earlier", first: "first",
+                 second: "second", second.lower(): "second again"}
+    with main.SessionLocal() as db:
+        accounts = [_account(db, first), _account(db, second)]
+        records = [_delete(db, first), _delete(db, second)]
+        for who, reason in reporters.items():
+            db.add(main.ConnectReport(reporter_email=who, reason=reason,
+                                      reported_email=reported,
+                                      created_at=main._now_str()))
+        db.commit()
+        _PLANTED.append((reported, -1))
+    _at(LATE, monkeypatch)
+    with main.SessionLocal() as db:
+        main.run_deletion_maintenance(db)
+    with main.SessionLocal() as db:
+        assert [_status(db, a) for a in accounts] == [None, None]
+        assert all(_record(db, rid)[1] for rid in records)
+        kept = db.query(main.ConnectReport).filter(
+            main.ConnectReport.reported_email == reported).all()
+        assert {k.reason for k in kept} == set(reporters.values())
+        assert all(k.reporter_email.endswith("@goyo.invalid") for k in kept)
 
 
 # ── Real Postgres: the sweep racing sign-ins ─────────────────────────────────
