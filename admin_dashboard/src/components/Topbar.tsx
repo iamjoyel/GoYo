@@ -9,6 +9,7 @@ import type { AdminAttention } from '../api';
 import { auth } from '../auth';
 import { titleFor } from '../nav';
 import { pollWhileVisible } from '../lib/poll';
+import { serverTime } from '../lib/time';
 
 interface TopbarProps {
   toggleSidebar: () => void;
@@ -24,7 +25,7 @@ const POLL_MS = 60_000;
  *  row ids, because the tables behind them disagree about local and UTC. */
 function sinceLabel(iso: string | null): string | null {
   if (!iso) return null;
-  const when = new Date(iso);
+  const when = serverTime(iso);
   if (Number.isNaN(when.getTime())) return null;
   const sameDay = when.toDateString() === new Date().toDateString();
   return sameDay
@@ -142,14 +143,14 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
       <Inbox size={16} style={{ color: 'var(--accent-hover)', flexShrink: 0 }} />,
       <><strong>{a.cases.new}</strong> new case{a.cases.new > 1 ? 's' : ''} to triage
         {newSuffix(a.cases.since_seen)}</>,
-      '/moderation?status=New'));
+      '/inbox?kind=case'));
   }
   if (a?.cases?.urgent) {
     rows.push(row('cases-urgent',
       <AlertTriangle size={16} style={{ color: 'var(--danger)', flexShrink: 0 }} />,
       <><strong>{a.cases.urgent}</strong> urgent case
         {a.cases.urgent > 1 ? 's' : ''} unsolved</>,
-      '/moderation?priority=Urgent'));
+      '/inbox?kind=case'));
   }
   if (a?.reports?.open) {
     rows.push(row('reports',
@@ -157,7 +158,7 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
       <><strong>{a.reports.open}</strong> safety report
         {a.reports.open > 1 ? 's' : ''} to review
         {newSuffix(a.reports.since_seen)}</>,
-      '/safety'));
+      '/inbox?kind=report'));
   }
   if (a?.appeals?.open) {
     rows.push(row('appeals',
@@ -165,14 +166,14 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
       <><strong>{a.appeals.open}</strong> appeal
         {a.appeals.open > 1 ? 's' : ''} to decide
         {newSuffix(a.appeals.since_seen)}</>,
-      '/safety?tab=appeals'));
+      '/inbox?kind=appeal'));
   }
   if (a?.support?.unread) {
     rows.push(row('support',
       <MessageSquare size={16} style={{ color: 'var(--accent-hover)', flexShrink: 0 }} />,
       <><strong>{a.support.unread}</strong> traveller
         {a.support.unread > 1 ? 's' : ''} waiting for a reply</>,
-      '/support'));
+      '/inbox'));
   }
   if (a?.photos?.waiting) {
     rows.push(row('photos',
@@ -180,7 +181,7 @@ export function Topbar({ toggleSidebar }: TopbarProps) {
       <><strong>{a.photos.waiting}</strong> photo
         {a.photos.waiting > 1 ? 's' : ''} waiting for review
         {newSuffix(a.photos.since_seen)}</>,
-      '/photo-review'));
+      '/inbox?view=photos'));
   }
   if (a?.feedback?.new) {
     rows.push(row('feedback',

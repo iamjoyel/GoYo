@@ -177,8 +177,8 @@ describe('the notification bell', () => {
   });
 
   it.each([
-    [/3 safety reports to review . 1 new/i, '/safety'],
-    [/2 appeals to decide/i, '/safety?tab=appeals'],
+    [/3 safety reports to review . 1 new/i, '/inbox?kind=report'],
+    [/2 appeals to decide/i, '/inbox?kind=appeal'],
   ])('opens the Safety queue behind %s', async (name, to) => {
     const view = full({ reports: { open: 3, since_seen: 1 }, appeals: { open: 2, since_seen: 0 } });
     mocks.attention.mockResolvedValue(view);
@@ -272,6 +272,6 @@ describe('the notification bell', () => {
     await waitFor(() => expect(mocks.attention).toHaveBeenCalled());
     await press.click(bell());
     await press.click(await screen.findByText(/new cases to triage/i));
-    expect(screen.getByTestId('where')).toHaveTextContent('/moderation?status=New');
+    expect(screen.getByTestId('where')).toHaveTextContent('/inbox?kind=case');
   });
 });

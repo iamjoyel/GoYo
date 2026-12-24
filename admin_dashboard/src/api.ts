@@ -94,6 +94,8 @@ export interface SupportMessage {
    */
   id: number;
   sender: 'user' | 'support';
+  /** The name one of ours went out under; null on a traveller's. */
+  sender_name: string | null;
   text: string;
   created_at: string;
   /**
@@ -258,6 +260,52 @@ export interface AdminAttention {
    *  disagree about whether a timestamp is local or UTC. */
   seen_at: string | null;
 }
+
+export type InboxKind = 'message' | 'case' | 'report' | 'appeal' | 'photo';
+export type InboxView = 'todo' | 'mine' | 'messages' | 'reports' | 'photos';
+
+/** One piece of work, whichever table it lives in. */
+export interface InboxItem {
+  kind: InboxKind;
+  id: number;
+  title: string;
+  /** The latest words, the reason, or where it came from, by kind. */
+  line: string;
+  status: string;
+  /** With its zone. When the wait began, or the last change once in hand. */
+  since: string | null;
+  urgent: boolean;
+  /** Somebody is owed an answer or a decision. False once it is in hand. */
+  waiting: boolean;
+  assignee_email: string | null;
+  unread?: number;
+  /** Cases: the reference a traveller would quote. */
+  ref?: string;
+  /** Messages: the address the thread is kept under. */
+  email?: string;
+  appeal?: ModerationAppeal;
+  photo?: PhotoReviewItem;
+}
+
+export interface InboxPage {
+  items: InboxItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  /** The whole To do count, whatever is being shown. The bell's is the same. */
+  todo: number;
+}
+
+export interface InboxQuery {
+  view: InboxView;
+  state?: 'open' | 'done';
+  kind?: InboxKind;
+  q?: string;
+  page?: number;
+}
+
+/** An answer kept ready. `{name}` is filled in before it is sent. */
+export interface SavedReply { id: number; title: string; text: string; sort_order: number }
 
 /** Every filter the thread list understands; all of them optional. */
 export interface SupportQuery {
@@ -1796,8 +1844,19 @@ export const api = {
       // hold a record either way.
       .patch<{ thread: SupportThreadRecord }>(`${ADMIN}/support/${encodeURIComponent(email)}`, patch)
       .then(res => res.data.thread),
-  supportReply: (email: string, text: string) =>
-    axios.post<{ status: string }>(`${ADMIN}/support/reply`, { email, text }).then(res => res.data),
+  supportReply: (email: string, body: Omit<CaseMessageBody, 'party'>) =>
+    axios.post<{ status: string }>(`${ADMIN}/support/reply`, { email, text: '', ...body })
+      .then(res => res.data),
+  inbox: (query: InboxQuery) =>
+    axios.get<InboxPage>(`${ADMIN}/inbox${queryString(query)}`).then(res => res.data),
+  savedReplies: () =>
+    axios.get<{ replies: SavedReply[] }>(`${ADMIN}/saved-replies`).then(res => res.data.replies),
+  addSavedReply: (body: { title: string; text: string }) =>
+    axios.post<{ reply: SavedReply }>(`${ADMIN}/saved-replies`, body).then(res => res.data.reply),
+  updateSavedReply: (id: number, body: Partial<Omit<SavedReply, 'id'>>) =>
+    axios.patch<{ reply: SavedReply }>(`${ADMIN}/saved-replies/${id}`, body).then(res => res.data.reply),
+  deleteSavedReply: (id: number) =>
+    axios.delete(`${ADMIN}/saved-replies/${id}`).then(() => undefined),
 
   // The same inbox's case conversations. Addressed by conversation id and not
   // by the traveller's address: one traveller can have several, and the

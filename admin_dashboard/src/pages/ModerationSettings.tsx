@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Flag, MessagesSquare } from 'lucide-react';
+import { Flag, MessageSquareText, MessagesSquare, Trash2 } from 'lucide-react';
 import { api, CASE_PRIORITIES, errorMessage } from '../api';
-import type { CasePriority, ReportCategory, SupportIdentity } from '../api';
+import type { CasePriority, ReportCategory, SavedReply, SupportIdentity } from '../api';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LoadError } from '../components/LoadError';
 import { usePerms } from '../components/perms-context';
 import { useToast } from '../components/toast-context';
@@ -39,8 +40,8 @@ export function ModerationSettings() {
     <div>
       <div className="page-header">
         <div>
-          <h1>Moderation setup</h1>
-          <p>The reasons a traveller can report a photo, and the names support messages go out under.</p>
+          <h1>Inbox setup</h1>
+          <p>Saved replies, the names messages go out under, and the reasons a traveller can report a photo.</p>
           {/* One line, not one per panel: both lists are behind the same
               permission, so saying it twice on one screen is noise -- the
               same reasoning the Moderation Centre uses for its notes box. */}
@@ -53,9 +54,132 @@ export function ModerationSettings() {
       </div>
 
       <div style={{ display: 'grid', gap: 16, maxWidth: 1040 }}>
-        <ReportCategoriesPanel writable={writable} />
+        <SavedRepliesPanel writable={writable} />
         <SupportIdentitiesPanel writable={writable} />
+        <ReportCategoriesPanel writable={writable} />
       </div>
+    </div>
+  );
+}
+
+/**
+ * Answers kept ready for the reply box.
+ *
+ * The one list here with a delete: a message keeps its own words, so nothing
+ * points back at the reply it was written from.
+ */
+function SavedRepliesPanel({ writable }: { writable: boolean }) {
+  const toast = useToast();
+  const [rows, setRows] = useState<SavedReply[] | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  /** The one being written: a saved reply's id, 'new', or nothing. */
+  const [editing, setEditing] = useState<number | 'new' | null>(null);
+  const [form, setForm] = useState({ title: '', text: '' });
+  const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState<SavedReply | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api.savedReplies().then(
+      list => { if (live) { setRows(list); setLoadError(''); } },
+      (err: unknown) => { if (live) setLoadError(errorMessage(err, 'Could not load the saved replies')); },
+    );
+    return () => { live = false; };
+  }, [attempt]);
+
+  const run = (work: Promise<void>, failed: string) => {
+    setBusy(true);
+    work.catch(err => toast.error(errorMessage(err, failed))).finally(() => setBusy(false));
+  };
+
+  const save = () => {
+    const body = { title: form.title.trim(), text: form.text.trim() };
+    run((editing === 'new' ? api.addSavedReply(body) : api.updateSavedReply(editing!, body))
+      .then(saved => {
+        setRows(was => (editing === 'new' ? [...(was ?? []), saved]
+          : (was ?? []).map(row => (row.id === saved.id ? saved : row))));
+        setEditing(null);
+      }), 'That reply was not saved');
+  };
+
+  const remove = (row: SavedReply) => {
+    setDeleting(null);
+    run(api.deleteSavedReply(row.id)
+      .then(() => setRows(was => (was ?? []).filter(other => other.id !== row.id))),
+    'That reply was not deleted');
+  };
+
+  const editor = (
+    <div className="reply-editor">
+      <div className="field">
+        <label htmlFor="reply-title">Title</label>
+        <input id="reply-title" className="input" value={form.title} maxLength={60} disabled={busy}
+               onChange={e => setForm({ ...form, title: e.target.value })} />
+      </div>
+      <div className="field">
+        <label htmlFor="reply-text">Reply</label>
+        <textarea id="reply-text" className="input" rows={4} value={form.text} maxLength={2000}
+                  disabled={busy} onChange={e => setForm({ ...form, text: e.target.value })} />
+        <p style={{ ...QUIET, marginTop: 6 }}>
+          Write {'{name}'} where the traveller&rsquo;s name should go. You can change the words before sending.
+        </p>
+      </div>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button className="btn btn-primary btn-sm" onClick={save}
+                disabled={busy || form.title.trim().length < 2 || !form.text.trim()}>
+          {busy ? 'Saving…' : 'Save reply'}
+        </button>
+        <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <MessageSquareText size={18} style={{ color: 'var(--accent-hover)' }} /> Saved replies
+        </h2>
+        {writable && rows !== null && !loadError && editing === null && (
+          <button className="btn btn-primary btn-sm"
+                  onClick={() => { setForm({ title: '', text: '' }); setEditing('new'); }}>
+            New reply
+          </button>
+        )}
+      </div>
+      <div className="panel-body">
+        {loadError ? <LoadError message={loadError} onRetry={() => setAttempt(n => n + 1)} />
+          : rows === null ? <div className="spinner" /> : (<>
+            {rows.length === 0 && editing === null && (
+              <p style={QUIET}>No saved replies yet. They appear beside the reply box in the Inbox.</p>
+            )}
+            {rows.map(row => (editing === row.id ? <div key={row.id}>{editor}</div> : (
+              <div key={row.id} className="reply-row">
+                <div>
+                  <strong>{row.title}</strong>
+                  <p>{row.text}</p>
+                </div>
+                {writable && (<>
+                  <button className="btn btn-ghost btn-sm" disabled={busy || editing !== null}
+                          aria-label={`Edit ${row.title}`}
+                          onClick={() => { setForm({ title: row.title, text: row.text }); setEditing(row.id); }}>
+                    Edit
+                  </button>
+                  <button className="icon-btn danger" disabled={busy || editing !== null}
+                          aria-label={`Delete ${row.title}`} onClick={() => setDeleting(row)}>
+                    <Trash2 size={16} />
+                  </button>
+                </>)}
+              </div>
+            )))}
+            {editing === 'new' && editor}
+          </>)}
+      </div>
+      <ConfirmDialog isOpen={deleting !== null} title="Delete this saved reply?"
+                     message={`“${deleting?.title ?? ''}” is taken off the list. Messages already sent keep their words.`}
+                     confirmLabel="Delete" onConfirm={() => { if (deleting) remove(deleting); }}
+                     onCancel={() => setDeleting(null)} />
     </div>
   );
 }

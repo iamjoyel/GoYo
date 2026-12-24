@@ -9,6 +9,10 @@ import { ToastContext } from '../components/toast-context';
 import type { AdminPermission } from '../lib/permissions';
 
 const mocks = vi.hoisted(() => ({
+  savedReplies: vi.fn(),
+  addSavedReply: vi.fn(),
+  updateSavedReply: vi.fn(),
+  deleteSavedReply: vi.fn(),
   reportCategories: vi.fn(),
   addReportCategory: vi.fn(),
   updateReportCategory: vi.fn(),
@@ -116,6 +120,9 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+  mocks.savedReplies.mockResolvedValue([
+    { id: 1, title: 'Date of birth', text: 'Hi {name}, what is the right date?', sort_order: 1 },
+  ]);
   mocks.reportCategories.mockResolvedValue([EXPLICIT, QUALITY]);
   mocks.supportIdentities.mockResolvedValue([SUPPORT, SAFETY, RETIRED]);
 });
@@ -411,5 +418,41 @@ describe('the default sender', () => {
     expect(screen.getByRole('radio', { name: 'Make goyo_support the default sender' }))
       .not.toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Offer goyo_support to admins' })).toBeEnabled();
+  });
+});
+
+describe('saved replies', () => {
+  it('adds, changes and deletes one, showing what the server kept', async () => {
+    const press = userEvent.setup();
+    mocks.addSavedReply.mockResolvedValue({ id: 2, title: 'Solved', text: 'Glad that is sorted', sort_order: 2 });
+    mocks.updateSavedReply.mockResolvedValue({ id: 2, title: 'All solved', text: 'Glad that is sorted', sort_order: 2 });
+    mocks.deleteSavedReply.mockResolvedValue(undefined);
+    renderPage();
+    expect(await screen.findByText('Date of birth')).toBeInTheDocument();
+
+    await press.click(screen.getByRole('button', { name: 'New reply' }));
+    expect(screen.getByRole('button', { name: 'Save reply' })).toBeDisabled();
+    await press.type(screen.getByLabelText('Title'), 'Solved');
+    await press.type(screen.getByLabelText('Reply'), 'Glad that is sorted');
+    await press.click(screen.getByRole('button', { name: 'Save reply' }));
+    expect(mocks.addSavedReply).toHaveBeenCalledWith({ title: 'Solved', text: 'Glad that is sorted' });
+
+    await press.click(await screen.findByRole('button', { name: 'Edit Solved' }));
+    await press.type(screen.getByLabelText('Title'), '!');
+    await press.click(screen.getByRole('button', { name: 'Save reply' }));
+    expect(mocks.updateSavedReply).toHaveBeenCalledWith(2, { title: 'Solved!', text: 'Glad that is sorted' });
+
+    await press.click(await screen.findByRole('button', { name: 'Delete All solved' }));
+    expect(mocks.deleteSavedReply).not.toHaveBeenCalled();
+    await press.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(mocks.deleteSavedReply).toHaveBeenCalledWith(2);
+    await waitFor(() => expect(screen.queryByText('All solved')).toBeNull());
+    expect(screen.getByText('Date of birth')).toBeInTheDocument();
+  });
+
+  it('shows them to a role that may not change them, with no controls', async () => {
+    renderPage({ permissions: ['case.view', 'case.message'] });
+    expect(await screen.findByText('Date of birth')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /new reply|edit|delete/i })).toBeNull();
   });
 });

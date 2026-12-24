@@ -13,6 +13,7 @@ import { useToast } from '../components/toast-context';
 import { LoadError } from '../components/LoadError';
 import { Modal } from '../components/Modal';
 import { lastPageOf } from '../lib/pager';
+import { serverTime } from '../lib/time';
 
 const STATUSES: FeedbackStatus[] = ['New', 'Planned', 'Fixed', "Won't fix"];
 
@@ -110,7 +111,7 @@ const withCurrent = (values: string[], current: string) =>
 
 /** "12 Sep" for an ISO timestamp; the full date and time sit in the tooltip. */
 const shortDate = (iso: string) => {
-  const d = new Date(iso);
+  const d = serverTime(iso);
   if (Number.isNaN(d.getTime())) return iso || '—';
   return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 };
@@ -119,7 +120,7 @@ const shortDate = (iso: string) => {
  *  things apart — an event log, or a tooltip over a duration. */
 const fullDate = (iso: string | null) => {
   if (!iso) return '—';
-  const d = new Date(iso);
+  const d = serverTime(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString(undefined, {
     day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',

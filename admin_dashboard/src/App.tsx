@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { ToastProvider } from './components/Toast';
 import { PermissionsProvider } from './components/PermissionsProvider';
@@ -12,14 +12,22 @@ import { ContentManager } from './pages/ContentManager';
 import { Locations } from './pages/Locations';
 import { Settings } from './pages/Settings';
 import Login from './pages/Login';
-import Support from './pages/Support';
+import { Inbox } from './pages/Inbox';
 import { Feedback } from './pages/Feedback';
 import Safety from './pages/Safety';
-import { PhotoReview } from './pages/PhotoReview';
 import { Moderation } from './pages/Moderation';
 import { ModerationSettings } from './pages/ModerationSettings';
 import { NotFound } from './pages/NotFound';
 import { auth } from './auth';
+import { usePerms } from './components/perms-context';
+import { canEnter } from './lib/permissions';
+
+/** The Dashboard, except for the roles it cannot load for: a Moderator and a
+ *  Support Agent used to sign in to a page that only answered 403. */
+function Home() {
+  const { role } = usePerms();
+  return role !== null && !canEnter(role, 'panel') ? <Navigate to="/inbox" replace /> : <Dashboard />;
+}
 
 function App() {
   const [session, setSession] = useState(auth.get());
@@ -48,17 +56,20 @@ function App() {
         <BrowserRouter>
           <Routes>
             <Route path="/" element={<Layout />}>
-              <Route index element={<Dashboard />} />
+              <Route index element={<Home />} />
               <Route path="analytics" element={<Analytics />} />
               <Route path="users" element={<Users />} />
               <Route path="coins" element={<Coins />} />
               <Route path="deletion-requests" element={<DeletionRequests />} />
               <Route path="content" element={<ContentManager />} />
               <Route path="locations" element={<Locations />} />
-              <Route path="support" element={<Support />} />
+              <Route path="inbox" element={<Inbox />} />
+              <Route path="inbox/:kind/:id" element={<Inbox />} />
+              {/* Addresses from before the Inbox, still in bookmarks. */}
+              <Route path="support" element={<Navigate to="/inbox?view=messages" replace />} />
+              <Route path="photo-review" element={<Navigate to="/inbox?view=photos" replace />} />
               <Route path="feedback" element={<Feedback />} />
               <Route path="safety" element={<Safety />} />
-              <Route path="photo-review" element={<PhotoReview />} />
               {/* Both the list and one case, same component: it reads :id
                   itself, so opening a case does not unmount the list around
                   it. The catch-all below would otherwise answer /moderation/42
