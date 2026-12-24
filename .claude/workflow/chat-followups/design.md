@@ -1,6 +1,6 @@
 # Chat follow-ups — design
 
-Status: waiting for the owner's approval. No code written. Branch `feat/chat-followups`, from main 7f698d0.
+Status: approved by the owner on 2026-12-24, with A, B and C as recommended. Branch `feat/chat-followups`, from main 7f698d0.
 
 ## Problem
 
