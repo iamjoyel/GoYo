@@ -145,17 +145,28 @@ export function Locations() {
   const [rejectReason, setRejectReason] = useState('');
   const [rejecting, setRejecting] = useState(false);
 
+  // Whether `places` holds the server's whole list, and which load may write
+  // it: a load that left before a spot was added answers without that spot.
+  const placesLoaded = useRef(false);
+  const placesSeq = useRef(0);
   const fetchPlaces = useCallback(() => {
+    const seq = ++placesSeq.current;
     api.getPlaces()
-      .then(list => { setPlaces(list); setLoadError(''); })
+      .then(list => {
+        if (seq !== placesSeq.current) return;
+        placesLoaded.current = true;
+        setPlaces(list);
+        setLoadError('');
+      })
       .catch(err => {
+        if (seq !== placesSeq.current) return;
         // Held in state, not only toasted. Once the toast faded this page
         // said "No locations yet. Add one..." while the backend was simply
         // unreachable -- an invitation to re-add places that already exist.
         setLoadError(errorMessage(err, 'Failed to load locations'));
         toast.error(errorMessage(err, 'Failed to load locations'));
       })
-      .finally(() => setLoading(false));
+      .finally(() => { if (seq === placesSeq.current) setLoading(false); });
   }, [toast]);
 
   // Remembered rather than swallowed. The category manager's empty state
@@ -246,9 +257,22 @@ export function Locations() {
   const safePage = clampPage(page, listedPlaces.length, PAGE_SIZE);
   const pageRows = listedPlaces.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
-  /** A review changes one spot, so the others are not loaded again. */
-  const putPlace = (saved: Place) =>
-    setPlaces(list => list.map(p => (p.id === saved.id ? saved : p)));
+  /**
+   * Applies a change to the list on screen instead of loading every spot
+   * again: the whole list is about 6 MB, and reloading it after each save
+   * used up the database's monthly traffic allowance in one bulk edit. Until
+   * the list has loaded there is nothing to apply it to, so that loads it.
+   */
+  const changePlaces = (change: (list: Place[]) => Place[]) => {
+    if (placesLoaded.current) setPlaces(change);
+    else fetchPlaces();
+  };
+
+  /** Replaces the spot the server just answered with, or adds a new one. */
+  const putPlace = (saved: Place) => changePlaces(list =>
+    list.some(p => p.id === saved.id)
+      ? list.map(p => (p.id === saved.id ? saved : p))
+      : [...list, saved]);
 
   const approvePlace = (place: Place) => {
     api.reviewPlace(place.id, 'approved')
@@ -418,10 +442,10 @@ export function Locations() {
 
     setSaving(true);
     const req = placeForm.id ? api.updatePlace(placeForm.id, payload) : api.createPlace(payload);
-    req.then(() => {
+    req.then(saved => {
       toast.success(placeForm.id ? 'Location updated' : 'Location added');
       setPlaceModal(false);
-      fetchPlaces();
+      putPlace(saved);
     })
       .catch(err => toast.error(errorMessage(err, 'Error saving location')))
       .finally(() => setSaving(false));
@@ -433,7 +457,7 @@ export function Locations() {
       .then(() => {
         toast.success(`Deleted ${deleteTarget.place_name}`);
         setDeleteTarget(null);
-        fetchPlaces();
+        changePlaces(list => list.filter(p => p.id !== deleteTarget.id));
       })
       .catch(err => {
         toast.error(errorMessage(err));
@@ -479,7 +503,13 @@ export function Locations() {
     setCatBusy(true);
     api.updateCategory(id, { name: v.name.trim(), default_spending_minutes: v.minutes, points: v.points,
                              large_area: v.largeArea })
-      .then(() => { toast.success('Category saved'); fetchCategories(); })
+      .then(saved => {
+        toast.success('Category saved');
+        fetchCategories();
+        // Each spot carries its own copy of its categories.
+        changePlaces(list => list.map(p => (p.categories?.some(c => c.id === id)
+          ? { ...p, categories: p.categories.map(c => (c.id === id ? saved : c)) } : p)));
+      })
       .catch(err => toast.error(errorMessage(err, 'Could not save category')))
       .finally(() => setCatBusy(false));
   };
@@ -493,7 +523,8 @@ export function Locations() {
           : 'Category deleted');
         setCatConfirmDel(null);
         fetchCategories();
-        fetchPlaces();
+        changePlaces(list => list.map(p => (p.categories?.some(c => c.id === id)
+          ? { ...p, categories: p.categories.filter(c => c.id !== id) } : p)));
       })
       .catch(err => toast.error(errorMessage(err, 'Could not delete category')))
       .finally(() => setCatBusy(false));

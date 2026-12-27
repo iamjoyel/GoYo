@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Locations } from './Locations';
 import type { Place, PlaceHourEntry } from '../api';
@@ -688,5 +688,130 @@ describe('the wide-area check-in flag', () => {
 
     expect(document.body.textContent).toContain('200 m');
     expect(document.body.textContent).toContain('150 m');
+  });
+});
+
+/**
+ * The whole list is about 6 MB. Loading it again after every save used up the
+ * database's monthly traffic allowance during one bulk edit, so a change is
+ * applied to the row it changed and the list is loaded once per visit.
+ */
+describe('a change loads nothing else again', () => {
+  const press = userEvent.setup();
+  const save = () => press.click(screen.getByRole('button', { name: /save location/i }));
+  const fillNew = async (name: string) => {
+    await press.click(screen.getByRole('button', { name: /add location/i }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(dialog.querySelector('input.input')!, { target: { value: name } });
+    fireEvent.change(screen.getByPlaceholderText('55.9444321'), { target: { value: '10' } });
+    fireEvent.change(screen.getByPlaceholderText('-3.1883749'), { target: { value: '76' } });
+    await save();
+  };
+
+  it('shows an edited spot as the server saved it', async () => {
+    mocks.updatePlace.mockResolvedValue({ ...FORT, place_name: 'Fort Kochi (saved)' });
+    render(<Locations />);
+    await openEditor(press, FORT.place_name);
+    await save();
+
+    expect(await screen.findByText('Fort Kochi (saved)')).toBeInTheDocument();
+    expect(screen.queryByText(FORT.place_name)).not.toBeInTheDocument();
+    expect(screen.getByText(BEACH.place_name)).toBeInTheDocument();
+    expect(mocks.getPlaces).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds a new spot to the list', async () => {
+    mocks.createPlace.mockResolvedValue(place(3, 'Bekal Fort'));
+    render(<Locations />);
+    await screen.findByText(FORT.place_name);
+    await fillNew('Bekal Fort');
+
+    expect(await screen.findByText('Bekal Fort')).toBeInTheDocument();
+    expect(screen.getByText(FORT.place_name)).toBeInTheDocument();
+    expect(mocks.getPlaces).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes a deleted spot out of the list', async () => {
+    mocks.deletePlace.mockResolvedValue({ status: 'success' });
+    render(<Locations />);
+    let row: HTMLElement | null = await screen.findByText(FORT.place_name);
+    while (row && !row.querySelector('button.icon-btn.danger')) row = row.parentElement;
+    await press.click(row!.querySelector<HTMLElement>('button.icon-btn.danger')!);
+    await press.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /delete location/i }));
+
+    await waitFor(() => expect(mocks.deletePlace).toHaveBeenCalledWith(FORT.id));
+    await waitFor(() => expect(screen.queryByText(FORT.place_name)).not.toBeInTheDocument());
+    expect(screen.getByText(BEACH.place_name)).toBeInTheDocument();
+    expect(mocks.getPlaces).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a spot added before the first load answered', async () => {
+    // That load left before the spot existed, so its answer is without it.
+    let first: (list: Place[]) => void = () => {};
+    mocks.getPlaces
+      .mockReturnValueOnce(new Promise<Place[]>(resolve => { first = resolve; }))
+      .mockResolvedValue([FORT, BEACH, place(3, 'Bekal Fort')]);
+    mocks.createPlace.mockResolvedValue(place(3, 'Bekal Fort'));
+    render(<Locations />);
+    await fillNew('Bekal Fort');
+    expect(await screen.findByText('Bekal Fort')).toBeInTheDocument();
+
+    await act(async () => { first([FORT, BEACH]); });
+    expect(screen.getByText('Bekal Fort')).toBeInTheDocument();
+    expect(screen.getByText(FORT.place_name)).toBeInTheDocument();
+  });
+
+  it('loads the list after a save when the first load had failed', async () => {
+    mocks.getPlaces.mockRejectedValueOnce(new Error('down')).mockResolvedValue([FORT, BEACH, place(3, 'Bekal Fort')]);
+    mocks.createPlace.mockResolvedValue(place(3, 'Bekal Fort'));
+    render(<Locations />);
+    await screen.findByRole('button', { name: /retry|try again/i });
+    await fillNew('Bekal Fort');
+
+    // Every spot, not a list holding only the new one.
+    expect(await screen.findByText(FORT.place_name)).toBeInTheDocument();
+    expect(screen.getByText('Bekal Fort')).toBeInTheDocument();
+  });
+
+  describe('for categories', () => {
+    const BEACHES = { id: 10, name: 'Beaches', icon_name: 'waves' };
+    const CHERAI = { ...place(1, 'Cherai'), categories: [BEACHES] };
+    beforeEach(() => {
+      mocks.getPlaces.mockResolvedValue([CHERAI, { ...place(2, 'Varkala'), categories: [BEACHES] }]);
+      mocks.getCategories.mockResolvedValue([BEACHES]);
+    });
+    const search = (q: string) =>
+      fireEvent.change(screen.getByPlaceholderText(/search locations/i), { target: { value: q } });
+
+    it('takes a deleted category off every spot', async () => {
+      mocks.deleteCategory.mockResolvedValue({ unlinked_places: 2 });
+      render(<Locations />);
+      await screen.findByText('Cherai');
+      await press.click(screen.getByRole('button', { name: /manage categories/i }));
+      await press.click(await screen.findByTitle('Delete category'));
+      mocks.getCategories.mockResolvedValue([]);
+      await press.click(await screen.findByRole('button', { name: /^delete$/i }));
+
+      expect(await screen.findByRole('option', { name: 'No category (2)' })).toBeInTheDocument();
+      expect(mocks.getPlaces).toHaveBeenCalledTimes(1);
+    });
+
+    it('renames a category on every spot', async () => {
+      mocks.updateCategory.mockResolvedValue({ ...BEACHES, name: 'Coast' });
+      render(<Locations />);
+      await screen.findByText('Cherai');
+      await press.click(screen.getByRole('button', { name: /manage categories/i }));
+      const field = await screen.findByDisplayValue('Beaches');
+      fireEvent.change(field, { target: { value: 'Coast' } });
+      let row: HTMLElement | null = field;
+      while (row && !row.querySelector('[title="Delete category"]')) row = row.parentElement;
+      await press.click(within(row!).getByRole('button', { name: /save/i }));
+      await waitFor(() => expect(mocks.updateCategory).toHaveBeenCalled());
+
+      search('coast');
+      expect(await screen.findByText('Cherai')).toBeInTheDocument();
+      expect(screen.getByText('Varkala')).toBeInTheDocument();
+      expect(mocks.getPlaces).toHaveBeenCalledTimes(1);
+    });
   });
 });
