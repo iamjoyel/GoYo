@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getConfig: vi.fn(),
   getPlaces: vi.fn(),
   saveConfig: vi.fn(),
+  toggleHighlight: vi.fn(),
 }));
 
 vi.mock('../api', async importOriginal => {
@@ -159,5 +160,28 @@ describe('when a list cannot be loaded', () => {
     // The sections that did load are untouched.
     expect(screen.getByText('Kochi')).toBeInTheDocument();
     expect(saveButton()).toBeInTheDocument();
+  });
+});
+
+describe('after a change', () => {
+  // The spots are only for picking from, and all of them are about 6 MB.
+  it('reloads the content but not every spot', async () => {
+    mocks.toggleHighlight.mockResolvedValue({});
+    const press = userEvent.setup();
+    render(<ContentManager />);
+    await press.click((await screen.findAllByTitle(/toggle visibility/i))[0]);
+
+    await waitFor(() => expect(mocks.getHighlights).toHaveBeenCalledTimes(2));
+    expect(mocks.getPlaces).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for the spots again while they have never loaded', async () => {
+    mocks.getPlaces.mockRejectedValueOnce(new Error('down'));
+    mocks.toggleHighlight.mockResolvedValue({});
+    const press = userEvent.setup();
+    render(<ContentManager />);
+    await press.click((await screen.findAllByTitle(/toggle visibility/i))[0]);
+
+    await waitFor(() => expect(mocks.getPlaces).toHaveBeenCalledTimes(2));
   });
 });

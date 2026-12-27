@@ -849,7 +849,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   on a failed tick), `Feedback.tsx` 1475 (**server-driven triage board**: the
   server filters, sorts, counts and pages, the browser holds one page; filter
   bar, sortable headers, bulk bar, detail sheet, CSV export fetched as a blob
-  with the Authorization header), `Locations.tsx` 1181 (place
+  with the Authorization header), `Locations.tsx` 1212 (place
   CRUD + review approve/reject; "Enable trailheads" box),
   `components/TrailheadsPanel.tsx` (a spot's trailheads + routes, drift warning
   when a route no longer starts/ends where it should) and
@@ -858,7 +858,7 @@ link like `/users` serves `index.html`), rebuilt by Workers Builds on push.
   browser by `lib/trailPoints.ts`), `Safety.tsx` (**Safety records**: reports, actions,
   appeals**: evidence words only through an audited POST with a written reason,
   rendered as plain text; the action form says when a restriction can reach an
-  offline phone; appeals flag self-review), `ContentManager.tsx` 597,
+  offline phone; appeals flag self-review), `ContentManager.tsx` 603,
   `ModerationSettings.tsx` (**Inbox setup**, `/settings/moderation`: saved replies,
   sender names and report reasons — lists the whole panel reads, so a page of its own
   rather than a section of Settings; keys are read-only, editing needs

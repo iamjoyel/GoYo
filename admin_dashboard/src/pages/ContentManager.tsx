@@ -66,6 +66,9 @@ export function ContentManager() {
   // the Save button with it. Only the newest batch may write. Same device as
   // Safety.tsx's requestSeq.
   const requestSeq = useRef(0);
+  // The spots are only for picking from and nothing here changes them, so
+  // they load once: all of them are about 6 MB, and a batch follows every save.
+  const placesLoaded = useRef(false);
 
   const fetchData = useCallback(() => {
     // Nothing is set before the requests go out: this runs straight from an
@@ -94,7 +97,10 @@ export function ContentManager() {
       settle('highlights', 'Failed to load highlights', api.getHighlights(), setHighlights),
       settle('destinations', 'Failed to load destinations', api.getDestinations(), setDestinations),
       settle('config', 'Failed to load the home page configuration', api.getConfig(), setConfig),
-      settle('places', 'Failed to load the added spots', api.getPlaces(), setPlaces),
+      placesLoaded.current || settle('places', 'Failed to load the added spots', api.getPlaces(), list => {
+        placesLoaded.current = true;
+        setPlaces(list);
+      }),
     ]).then(() => {
       if (seq !== requestSeq.current) return;
       setLoading(false);
